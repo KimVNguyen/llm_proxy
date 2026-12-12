@@ -33,6 +33,7 @@ class UpstreamAddressPolicy:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "UpstreamAddressPolicy":
+        """Build an UpstreamAddressPolicy from application Settings."""
         return cls(
             settings.parsed_upstream_allowed_cidrs(),
             allow_loopback=settings.allow_loopback_upstreams,
@@ -106,6 +107,7 @@ class GuardedBackend(httpcore.AnyIOBackend):
         local_address: str | None = None,
         socket_options: Iterable | None = None,
     ) -> httpcore.AsyncNetworkStream:
+        """Resolve host and connect only to policy-approved IP addresses."""
         addresses = await resolve_and_check(
             self._policy, host, port, resolver=self._resolver
         )

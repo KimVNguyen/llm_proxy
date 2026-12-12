@@ -14,15 +14,19 @@ class StatusSnapshotCache:
         self._instance_entries: dict[str, bool] = {}
 
     def get(self, node_name: str) -> tuple[bool, bool] | None:
+        """Return cached (online, llm_healthy) status for a node."""
         return self._entries.get(node_name)
 
     def set(self, node_name: str, online: bool, llm_healthy: bool) -> None:
+        """Store cached (online, llm_healthy) status for a node."""
         self._entries[node_name] = (online, llm_healthy)
 
     def get_instance(self, instance_name: str) -> bool | None:
+        """Return cached health status for an LLM instance."""
         return self._instance_entries.get(instance_name)
 
     def set_instance(self, instance_name: str, healthy: bool) -> None:
+        """Store cached health status for an LLM instance."""
         self._instance_entries[instance_name] = healthy
 
     async def refresh_node(
@@ -30,6 +34,7 @@ class StatusSnapshotCache:
         node: NodeRecord,
         power_manager: PowerManagerProtocol,
     ) -> tuple[bool, bool]:
+        """Probe a single node's reachability and LLM health and update cache."""
         async def _check_health_fast() -> bool:
             try:
                 return bool(
@@ -63,6 +68,7 @@ class StatusSnapshotCache:
         power_manager: PowerManagerProtocol,
         instances: list[InstanceRecord] | None = None,
     ) -> None:
+        """Refresh cached status for all nodes and optional child instances."""
         if not nodes:
             self._entries.clear()
             self._instance_entries.clear()

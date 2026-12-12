@@ -127,9 +127,11 @@ class ChatStreamManager:
         self._jobs: dict[int, ChatStreamJob] = {}
 
     def get_job(self, message_id: int) -> ChatStreamJob | None:
+        """Return the active or completed stream job for a message ID."""
         return self._jobs.get(message_id)
 
     def publish(self, job: ChatStreamJob, event: str, data: dict[str, Any]) -> None:
+        """Update job state and broadcast an SSE event to all subscribers."""
         if event == "status" and "text" in data:
             job.status_text = str(data["text"])
         elif event == "delta":
@@ -143,6 +145,7 @@ class ChatStreamManager:
             queue.put_nowait((event, data))
 
     def finish(self, job: ChatStreamJob) -> None:
+        """Mark a stream job complete and signal EOF to all subscribers."""
         job.done = True
         for queue in list(job.subscribers):
             queue.put_nowait(None)
@@ -151,6 +154,7 @@ class ChatStreamManager:
         self,
         message_id: int,
     ) -> tuple[ChatStreamJob, asyncio.Queue[tuple[str, dict[str, Any]] | None]] | None:
+        """Attach a new subscriber queue to an in-progress stream job."""
         job = self._jobs.get(message_id)
         if job is None or job.done:
             return None
@@ -159,6 +163,7 @@ class ChatStreamManager:
         return job, queue
 
     async def stop(self, message_id: int, db: DatabaseProtocol) -> bool:
+        """Cancel a running stream job or mark a stale streaming message stopped."""
         job = self._jobs.get(message_id)
         if job is not None and job.task is not None and not job.task.done():
             job.task.cancel()
