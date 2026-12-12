@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     mcp_allow_stdio: bool = False
     mcp_tool_timeout_seconds: float = 30.0
     mcp_max_tool_rounds: int = 5
+    memory_embedding_model: str = ""
+    memory_top_k: int = 5
+    memory_max_chars: int = 8000
 
     @field_validator("llm_proxy_port")
     @classmethod
@@ -68,6 +71,8 @@ class Settings(BaseSettings):
         "max_request_body_bytes",
         "max_ui_body_bytes",
         "mcp_max_tool_rounds",
+        "memory_top_k",
+        "memory_max_chars",
     )
     @classmethod
     def _validate_positive_int(cls, value: int) -> int:

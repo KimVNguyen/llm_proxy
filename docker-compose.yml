@@ -2,7 +2,7 @@ name: llm-proxy
 
 services:
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: llm-proxy-db
     restart: unless-stopped
     environment:

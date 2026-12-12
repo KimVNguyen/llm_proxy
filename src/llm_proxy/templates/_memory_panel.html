@@ -1,0 +1,121 @@
+{% from "_alert.html" import alert_box %}
+<section id="memory-panel" class="page-panel stack">
+  <div class="section-header">
+    <h1>Persistent Memory &amp; Lorebooks</h1>
+  </div>
+
+  {{ alert_box("error", memory_error) }}
+  {{ alert_box("success", memory_message) }}
+
+  <div class="card stack">
+    <h2>Create or Update Memory Collection</h2>
+    <form class="stack"
+          hx-post="{{ mount_path }}/partials/memory/collections"
+          hx-target="#memory-panel"
+          hx-swap="outerHTML">
+      <div class="form-grid">
+        <label class="field">
+          <span>Collection Slug</span>
+          <input type="text" name="collection_name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" placeholder="project-plan">
+        </label>
+        <label class="field">
+          <span>Title</span>
+          <input type="text" name="title" required placeholder="Project Plan">
+        </label>
+        <label class="field">
+          <span>Description</span>
+          <input type="text" name="description" placeholder="Architecture decisions, roadmap, or lorebook">
+        </label>
+      </div>
+      <label class="checkbox-field">
+        <input type="checkbox" name="enabled" checked>
+        <span>Enabled for chat retrieval</span>
+      </label>
+      <div class="card-actions">
+        <button type="submit" class="btn btn-primary">Save Collection</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="stack">
+    <h2>Memory Collections</h2>
+    {% if memory_collections %}
+      {% for col in memory_collections %}
+      <article class="card stack">
+        <div class="section-header">
+          <div>
+            <strong>{{ col.title }}</strong>
+            <code>{{ col.collection_name }}</code>
+            <span class="badge">{{ col.entry_count }} entries</span>
+          </div>
+          <div class="card-actions">
+            <button type="button"
+                    class="btn btn-danger"
+                    hx-post="{{ mount_path }}/partials/memory/collections/{{ col.collection_name }}/delete"
+                    hx-target="#memory-panel"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="this">Delete Collection</button>
+          </div>
+        </div>
+        {% if col.description %}
+          <p class="muted">{{ col.description }}</p>
+        {% endif %}
+
+        <form class="stack"
+              hx-post="{{ mount_path }}/partials/memory/collections/{{ col.collection_name }}/entries"
+              hx-target="#memory-panel"
+              hx-swap="outerHTML">
+          <div class="form-grid">
+            <label class="field">
+              <span>Entry Title</span>
+              <input type="text" name="title" required placeholder="Key fact or rule">
+            </label>
+            <label class="field">
+              <span>Trigger Keywords (comma-separated)</span>
+              <input type="text" name="keywords" placeholder="wol, harbor, roadmap">
+            </label>
+            <label class="field">
+              <span>Priority</span>
+              <input type="number" name="priority" value="0">
+            </label>
+          </div>
+          <label class="field">
+            <span>Content</span>
+            <textarea name="content" rows="2" required placeholder="Memory content injected into context when matched..."></textarea>
+          </label>
+          <label class="checkbox-field">
+            <input type="checkbox" name="always_include">
+            <span>Always include in prompt</span>
+          </label>
+          <div class="card-actions">
+            <button type="submit" class="btn btn-secondary">Add Entry</button>
+          </div>
+        </form>
+
+        {% set entries = memory_entries_map.get(col.collection_name, []) %}
+        {% if entries %}
+          <ul class="stack">
+            {% for entry in entries %}
+            <li>
+              <strong>{{ entry.title }}</strong>
+              {% if entry.always_include %}<span class="badge badge-online">Always</span>{% endif %}
+              {% if entry.keywords %}<span class="muted">({{ entry.keywords | join(", ") }})</span>{% endif %}
+              <p>{{ entry.content }}</p>
+              <button type="button"
+                      class="btn btn-danger"
+                      hx-post="{{ mount_path }}/partials/memory/collections/{{ col.collection_name }}/entries/{{ entry.id }}/delete"
+                      hx-target="#memory-panel"
+                      hx-swap="outerHTML">Delete</button>
+            </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="muted">No entries in this collection yet.</p>
+        {% endif %}
+      </article>
+      {% endfor %}
+    {% else %}
+      <p class="muted">No memory collections created yet.</p>
+    {% endif %}
+  </div>
+</section>

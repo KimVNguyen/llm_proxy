@@ -106,6 +106,13 @@
            hx-get="{{ mount_path }}/partials/mcp"
            hx-target="#tab-content"
            hx-push-url="{{ mount_path }}/?tab=mcp">MCP Tools</a>
+        <a href="{{ mount_path }}/?tab=memory"
+           data-tab="memory"
+           class="sidebar-link {% if active_tab == 'memory' %}active{% endif %}"
+           {% if active_tab == 'memory' %}aria-current="page"{% endif %}
+           hx-get="{{ mount_path }}/partials/memory"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=memory">Memory</a>
       </nav>
     </aside>
 
@@ -118,6 +125,8 @@
         {% include "_batch_panel.html" %}
       {% elif active_tab == "mcp" %}
         {% include "_mcp_panel.html" %}
+      {% elif active_tab == "memory" %}
+        {% include "_memory_panel.html" %}
       {% else %}
         {% include "_chat_panel.html" %}
       {% endif %}

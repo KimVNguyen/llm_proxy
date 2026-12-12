@@ -12,6 +12,10 @@ from llm_proxy.models import (
     InstanceUpsertRequest,
     McpServerRecord,
     McpServerUpsertRequest,
+    MemoryCollectionRecord,
+    MemoryCollectionUpsertRequest,
+    MemoryEntryRecord,
+    MemoryEntryUpsertRequest,
     NodeLease,
     NodeRecord,
     NodeUpsertRequest,
@@ -68,6 +72,42 @@ class DatabaseProtocol(Protocol):
         server_name: str,
         tools: list[dict[str, Any]],
     ) -> McpServerRecord: ...
+
+    async def upsert_memory_collection(
+        self,
+        collection_name: str,
+        payload: MemoryCollectionUpsertRequest,
+    ) -> MemoryCollectionRecord: ...
+    async def get_memory_collection(
+        self,
+        collection_name: str,
+    ) -> MemoryCollectionRecord | None: ...
+    async def list_memory_collections(self) -> list[MemoryCollectionRecord]: ...
+    async def delete_memory_collection(self, collection_name: str) -> bool: ...
+    async def upsert_memory_entry(
+        self,
+        collection_name: str,
+        payload: MemoryEntryUpsertRequest,
+        *,
+        entry_id: int | None = None,
+    ) -> MemoryEntryRecord: ...
+    async def list_memory_entries(
+        self,
+        collection_name: str,
+    ) -> list[MemoryEntryRecord]: ...
+    async def delete_memory_entry(self, collection_name: str, entry_id: int) -> bool: ...
+    async def set_memory_entry_embedding(
+        self,
+        entry_id: int,
+        embedding: list[float],
+    ) -> None: ...
+    async def search_memory_entries_lexical(
+        self,
+        collection_names: list[str],
+        query: str,
+        *,
+        limit: int = 20,
+    ) -> list[tuple[MemoryEntryRecord, float]]: ...
 
     async def acquire_lease(
         self,

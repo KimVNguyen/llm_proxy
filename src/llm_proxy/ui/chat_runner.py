@@ -12,6 +12,7 @@ import httpx
 from llm_proxy.config import Settings
 from llm_proxy.db import NodeSelector
 from llm_proxy.dispatch import acquire_and_prepare_upstream
+from llm_proxy.memory_rag import select_memory_context
 from llm_proxy.models import (
     ChatMessage,
     InstanceRecord,
@@ -78,6 +79,7 @@ class ChatTurnRunner:
         temperature: float,
         keep_awake: bool,
         mcp_servers: list[str] | None = None,
+        memory_collections: list[str] | None = None,
     ) -> None:
         """Execute target selection, wake, context compaction, streaming, and DB finalization."""
         stack = AsyncExitStack()
@@ -204,6 +206,7 @@ class ChatTurnRunner:
                     system_prompt=system_prompt,
                     instance=instance,
                     job=job,
+                    memory_collections=memory_collections,
                 )
 
                 log_payload: dict[str, Any] = {
@@ -371,6 +374,7 @@ class ChatTurnRunner:
         system_prompt: str,
         instance: InstanceRecord | None,
         job: ChatStreamJob,
+        memory_collections: list[str] | None = None,
     ) -> list[dict[str, str]]:
         context_length = (
             instance.model_context_lengths.get(chosen_model, 8192)
@@ -424,6 +428,28 @@ class ChatTurnRunner:
         api_messages: list[dict[str, str]] = []
         if system_prompt.strip():
             api_messages.append({"role": "system", "content": system_prompt.strip()})
+        if memory_collections:
+            latest_query = next(
+                (m.content for m in reversed(history) if m.role == "user"),
+                "",
+            )
+            memory_entries = await select_memory_context(
+                db=self.db,
+                collection_names=memory_collections,
+                query=latest_query,
+                settings=self.settings,
+                http_client=client,
+            )
+            if memory_entries:
+                formatted_mem = "\n\n".join(
+                    f"### {m.title}\n{m.content}" for m in memory_entries
+                )
+                api_messages.append(
+                    {
+                        "role": "system",
+                        "content": f"Relevant Persistent Memory:\n{formatted_mem}",
+                    }
+                )
         if active_summary.strip():
             api_messages.append(
                 {

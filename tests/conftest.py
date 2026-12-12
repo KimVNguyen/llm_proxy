@@ -20,6 +20,11 @@ from llm_proxy.models import (
     McpServerNotFoundError,
     McpServerRecord,
     McpServerUpsertRequest,
+    MemoryCollectionNotFoundError,
+    MemoryCollectionRecord,
+    MemoryCollectionUpsertRequest,
+    MemoryEntryRecord,
+    MemoryEntryUpsertRequest,
     NodeLease,
     NodeNotFoundError,
     NodeRecord,
@@ -115,6 +120,9 @@ class FakeDatabase:
         self.instance_upstream_models: dict[str, dict[str, str]] = {}
         self.mcp_servers: dict[str, McpServerRecord] = {}
         self.mcp_server_api_keys: dict[str, str] = {}
+        self.memory_collections: dict[str, MemoryCollectionRecord] = {}
+        self.memory_entries: dict[str, list[MemoryEntryRecord]] = {}
+        self._next_memory_entry_id = 1
         for inst in initial_instances or []:
             self.instances[inst.instance_name] = inst
         self.leases: dict[UUID, NodeLease] = {}
@@ -805,6 +813,142 @@ class FakeDatabase:
         )
         self.mcp_servers[server_name] = updated
         return updated
+
+    async def upsert_memory_collection(
+        self,
+        collection_name: str,
+        payload: MemoryCollectionUpsertRequest,
+    ) -> MemoryCollectionRecord:
+        existing_entries = self.memory_entries.get(collection_name, [])
+        record = MemoryCollectionRecord(
+            collection_name=collection_name,
+            title=payload.title,
+            description=payload.description.strip(),
+            enabled=payload.enabled,
+            entry_count=len(existing_entries),
+            updated_at=self.now_fn(),
+        )
+        self.memory_collections[collection_name] = record
+        self.memory_entries.setdefault(collection_name, [])
+        return record
+
+    async def get_memory_collection(
+        self,
+        collection_name: str,
+    ) -> MemoryCollectionRecord | None:
+        col = self.memory_collections.get(collection_name)
+        if col is None:
+            return None
+        return col.model_copy(
+            update={"entry_count": len(self.memory_entries.get(collection_name, []))}
+        )
+
+    async def list_memory_collections(self) -> list[MemoryCollectionRecord]:
+        return [
+            self.memory_collections[name].model_copy(
+                update={"entry_count": len(self.memory_entries.get(name, []))}
+            )
+            for name in sorted(self.memory_collections)
+        ]
+
+    async def delete_memory_collection(self, collection_name: str) -> bool:
+        self.memory_entries.pop(collection_name, None)
+        return self.memory_collections.pop(collection_name, None) is not None
+
+    async def upsert_memory_entry(
+        self,
+        collection_name: str,
+        payload: MemoryEntryUpsertRequest,
+        *,
+        entry_id: int | None = None,
+    ) -> MemoryEntryRecord:
+        if collection_name not in self.memory_collections:
+            raise MemoryCollectionNotFoundError(f"Unknown memory collection: {collection_name}")
+        entries = self.memory_entries.setdefault(collection_name, [])
+        clean_keywords = [k.strip().lower() for k in payload.keywords if k.strip()]
+        if entry_id is not None:
+            for idx, existing in enumerate(entries):
+                if existing.id == entry_id:
+                    updated = existing.model_copy(
+                        update={
+                            "title": payload.title,
+                            "content": payload.content,
+                            "keywords": clean_keywords,
+                            "always_include": payload.always_include,
+                            "priority": payload.priority,
+                            "updated_at": self.now_fn(),
+                        }
+                    )
+                    entries[idx] = updated
+                    return updated
+            raise MemoryCollectionNotFoundError(
+                f"Unknown memory entry {entry_id} in {collection_name}"
+            )
+        new_id = self._next_memory_entry_id
+        self._next_memory_entry_id += 1
+        created = MemoryEntryRecord(
+            id=new_id,
+            collection_name=collection_name,
+            title=payload.title,
+            content=payload.content,
+            keywords=clean_keywords,
+            always_include=payload.always_include,
+            priority=payload.priority,
+            embedding=None,
+            updated_at=self.now_fn(),
+        )
+        entries.append(created)
+        return created
+
+    async def list_memory_entries(self, collection_name: str) -> list[MemoryEntryRecord]:
+        entries = list(self.memory_entries.get(collection_name, []))
+        return sorted(entries, key=lambda e: (not e.always_include, -e.priority, e.id))
+
+    async def delete_memory_entry(self, collection_name: str, entry_id: int) -> bool:
+        entries = self.memory_entries.get(collection_name, [])
+        remaining = [e for e in entries if e.id != entry_id]
+        if len(remaining) == len(entries):
+            return False
+        self.memory_entries[collection_name] = remaining
+        return True
+
+    async def set_memory_entry_embedding(
+        self,
+        entry_id: int,
+        embedding: list[float],
+    ) -> None:
+        for entries in self.memory_entries.values():
+            for idx, entry in enumerate(entries):
+                if entry.id == entry_id:
+                    entries[idx] = entry.model_copy(update={"embedding": list(embedding)})
+                    return
+
+    async def search_memory_entries_lexical(
+        self,
+        collection_names: list[str],
+        query: str,
+        *,
+        limit: int = 20,
+    ) -> list[tuple[MemoryEntryRecord, float]]:
+        tokens = {
+            tok.strip(".,!?;:\"'()[]{}").lower()
+            for tok in query.split()
+            if len(tok.strip(".,!?;:\"'()[]{}")) >= 2
+        }
+        if not tokens:
+            return []
+        scored: list[tuple[MemoryEntryRecord, float]] = []
+        for name in collection_names:
+            col = self.memory_collections.get(name)
+            if col is None or not col.enabled:
+                continue
+            for entry in self.memory_entries.get(name, []):
+                haystack = f"{entry.title} {entry.content}".lower()
+                hits = sum(1 for t in tokens if t in haystack)
+                if hits > 0:
+                    scored.append((entry, float(hits) / len(tokens)))
+        scored.sort(key=lambda item: (-item[1], -item[0].priority, item[0].id))
+        return scored[: max(1, limit)]
 
 
 class FakePowerManager:

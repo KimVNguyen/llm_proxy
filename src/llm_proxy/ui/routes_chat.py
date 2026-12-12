@@ -66,6 +66,7 @@ async def build_chat_context(
         "model_options": model_options,
         "node_status_map": node_status_map,
         "mcp_servers": [s for s in await db.list_mcp_servers() if s.enabled and s.cached_tools],
+        "memory_collections": [c for c in await db.list_memory_collections() if c.enabled],
     }
 
 
@@ -214,6 +215,7 @@ def register_chat_routes(
         message: str = Form(""),
         keep_awake: str | None = Form(None),
         mcp_servers: Annotated[list[str] | None, Form()] = None,
+        memory_collections: Annotated[list[str] | None, Form()] = None,
     ) -> StreamingResponse:
         user_text = message.strip()
         selected_instance, chosen_model = parse_model_selection(model)
@@ -311,6 +313,7 @@ def register_chat_routes(
                     temperature=temp_val,
                     keep_awake=keep_awake is not None,
                     mcp_servers=mcp_servers,
+                    memory_collections=memory_collections,
                 )
 
             job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
@@ -337,6 +340,7 @@ def register_chat_routes(
         temperature: str,
         keep_awake: str | None,
         mcp_servers: list[str] | None = None,
+        memory_collections: list[str] | None = None,
     ) -> StreamingResponse:
         """Create a fresh assistant message for an existing conversation and stream SSE."""
         try:
@@ -390,6 +394,7 @@ def register_chat_routes(
                     temperature=temp_val,
                     keep_awake=keep_awake is not None,
                     mcp_servers=mcp_servers,
+                    memory_collections=memory_collections,
                 )
 
             job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)

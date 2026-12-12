@@ -8,6 +8,8 @@ from llm_proxy.models import (
     ChatMessage,
     InstanceRecord,
     McpServerRecord,
+    MemoryCollectionRecord,
+    MemoryEntryRecord,
     NodeLease,
     NodeRecord,
     RequestRecord,
@@ -48,6 +50,11 @@ _MCP_SERVER_COLUMNS = """
     server_name, transport, base_url, command, args, env_keys,
     enabled, allowed_tools, cached_tools, last_synced_at,
     (api_key_encrypted <> '') AS has_api_key, updated_at
+""".strip()
+
+_MEMORY_ENTRY_COLUMNS = """
+    id, collection_name, title, content, keywords, always_include,
+    priority, embedding::text, updated_at
 """.strip()
 
 SCHEMA_SQL: str = """
@@ -217,6 +224,37 @@ CREATE TABLE IF NOT EXISTS llm_mcp_servers (
     api_key_encrypted TEXT NOT NULL DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS llm_memory_collections (
+    collection_name TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS llm_memory_entries (
+    id BIGSERIAL PRIMARY KEY,
+    collection_name TEXT NOT NULL REFERENCES llm_memory_collections(collection_name) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    keywords JSONB NOT NULL DEFAULT '[]'::jsonb,
+    always_include BOOLEAN NOT NULL DEFAULT FALSE,
+    priority INTEGER NOT NULL DEFAULT 0,
+    search_tsv tsvector GENERATED ALWAYS AS (
+        to_tsvector('english', coalesce(title, '') || ' ' || coalesce(content, ''))
+    ) STORED,
+    embedding vector,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_memory_entries_tsv
+    ON llm_memory_entries USING GIN (search_tsv);
+
+CREATE INDEX IF NOT EXISTS idx_llm_memory_entries_col_prio
+    ON llm_memory_entries (collection_name, always_include DESC, priority DESC, id ASC);
 """.strip()
 
 
@@ -267,6 +305,40 @@ def _row_to_instance(row: tuple[Any, ...]) -> InstanceRecord:
         enabled=row[9],
         has_api_key=bool(row[10]),
         updated_at=row[11],
+    )
+
+
+def _parse_vector_text(raw: str | None) -> list[float] | None:
+    if not raw:
+        return None
+    stripped = raw.strip().strip("[]")
+    if not stripped:
+        return None
+    return [float(part) for part in stripped.split(",")]
+
+
+def _row_to_memory_collection(row: tuple[Any, ...]) -> MemoryCollectionRecord:
+    return MemoryCollectionRecord(
+        collection_name=row[0],
+        title=row[1],
+        description=str(row[2] or ""),
+        enabled=bool(row[3]),
+        entry_count=int(row[4] or 0),
+        updated_at=row[5],
+    )
+
+
+def _row_to_memory_entry(row: tuple[Any, ...]) -> MemoryEntryRecord:
+    return MemoryEntryRecord(
+        id=int(row[0]),
+        collection_name=row[1],
+        title=row[2],
+        content=row[3],
+        keywords=[str(k) for k in row[4]] if isinstance(row[4], list) else [],
+        always_include=bool(row[5]),
+        priority=int(row[6] or 0),
+        embedding=_parse_vector_text(row[7] if isinstance(row[7], str) else None),
+        updated_at=row[8],
     )
 
 
@@ -341,4 +413,38 @@ def _row_to_mcp_server(row: tuple[Any, ...]) -> McpServerRecord:
         last_synced_at=row[9],
         has_api_key=bool(row[10]),
         updated_at=row[11],
+    )
+
+
+def _parse_vector_text(raw: str | None) -> list[float] | None:
+    if not raw:
+        return None
+    stripped = raw.strip().strip("[]")
+    if not stripped:
+        return None
+    return [float(part) for part in stripped.split(",")]
+
+
+def _row_to_memory_collection(row: tuple[Any, ...]) -> MemoryCollectionRecord:
+    return MemoryCollectionRecord(
+        collection_name=row[0],
+        title=row[1],
+        description=str(row[2] or ""),
+        enabled=bool(row[3]),
+        entry_count=int(row[4] or 0),
+        updated_at=row[5],
+    )
+
+
+def _row_to_memory_entry(row: tuple[Any, ...]) -> MemoryEntryRecord:
+    return MemoryEntryRecord(
+        id=int(row[0]),
+        collection_name=row[1],
+        title=row[2],
+        content=row[3],
+        keywords=[str(k) for k in row[4]] if isinstance(row[4], list) else [],
+        always_include=bool(row[5]),
+        priority=int(row[6] or 0),
+        embedding=_parse_vector_text(row[7] if isinstance(row[7], str) else None),
+        updated_at=row[8],
     )

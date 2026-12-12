@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-12
+
+### Added
+- Phase 6 Persistent Memory & Hybrid RAG: `llm_memory_collections` and `llm_memory_entries` tables on `pgvector/pgvector:pg16` (`tsvector` GIN index + `vector` column + trigger keywords).
+- Bearer-authenticated `/api/memory/collections` and `/api/memory/collections/{name}/entries` CRUD API with audit logging.
+- Hybrid Reciprocal Rank Fusion (RRF) retriever (`src/llm_proxy/memory_rag.py`) combining `always_include` rules, keyword triggers, PostgreSQL lexical `tsvector` ranking, and optional `/v1/embeddings` cosine similarity with graceful fallback.
+- Dashboard **Memory** tab (`/ui/?tab=memory`, `/ui/partials/memory/*`) and per-chat **Memory Collections** toggles in the chat Harness drawer.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
@@ -48,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Side-bar / composer polish, inline node status badges (`Waking` / `Online` / `Sleeping`), consolidated `Export` dropdown, and `SECURITY.md` / MIT `LICENSE`.
 - Security hardening (CSP/CSRF, trusted-proxy auth, rate limiting, audit log, URL/IP/path error scrubbing, placeholder-secret rejection) and WCAG 2.1 AA accessibility support.
 
+[0.3.0]: https://github.com/KimVNguyen/llm_proxy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.1...v0.1.2

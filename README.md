@@ -30,6 +30,7 @@ flowchart LR
 - **Interactive Chat UI & Rolling Compaction:** Persistent multi-turn chat interface with SSE streaming, reconnect resume (`/ui/chat/stream/{message_id}`), live inline node status badges (`Waking` / `Online` / `Sleeping`), rolling context compaction, message edit/regenerate/delete, and Markdown/JSON export.
 - **OpenAI-Compatible Pass-Through:** Proxies `/v1/*` requests (streaming and non-streaming) with bounded per-instance queues, PostgreSQL advisory-lock concurrency slots shared between `server` and `worker`, upstream model ID mapping, and request/response logging.
 - **Durable Batch Queue:** Enqueues offline/batch OpenAI requests onto Procrastinate (`llm_batch`) executed by a dedicated `worker` service with pagination, retry, and cancel controls in the UI.
+- **Persistent Memory & Hybrid RAG:** Organize persistent instructions, roadmaps, and story lorebooks into **Memory Collections** backed by PostgreSQL (`pgvector/pgvector:pg16` + `tsvector` GIN index + trigger keywords), retrieved via Reciprocal Rank Fusion (RRF) within configurable `MEMORY_TOP_K` / `MEMORY_MAX_CHARS` budgets and toggled per chat.
 - **MCP Tools & Chat Tool Calling:** Register external MCP tool servers (`streamable_http`, `sse`, and setting-gated `stdio`) with Fernet-encrypted API keys, SSRF/command validation, tool discovery sync (`tools/list`), per-server `allowed_tools` allowlists, per-chat MCP toggles, and a bounded multi-round OpenAI `tool_calls` execution loop.
 - **Security & Accessibility:** Bearer API-key auth, optional trusted-proxy SSO (`X-Auth-Request-User`/`Email`) + CSRF guards, rate limiting, audit logging (`llm_audit_log`), URL/IP/path error scrubbing, strict CSP (`script-src 'self'`), and WCAG 2.1 AA keyboard/screen-reader support.
 
@@ -89,6 +90,7 @@ Every supported setting is documented in [.env.example](.env.example) and valida
 | `BOOT_TIMEOUT_SECONDS`, `DEFAULT_BROADCAST_IP`, `IDLE_CHECK_INTERVAL_SECONDS`, `LEASE_TTL_SECONDS`, `LEASE_HEARTBEAT_SECONDS` | Wake-on-LAN and lease timing parameters |
 | `WORKER_CONCURRENCY` | Procrastinate concurrency for batch job execution |
 | `MCP_ALLOW_STDIO`, `MCP_TOOL_TIMEOUT_SECONDS`, `MCP_MAX_TOOL_ROUNDS` | Optional `stdio` MCP subprocess toggle (`false` default), per-call timeout, and max tool-calling rounds |
+| `MEMORY_EMBEDDING_MODEL`, `MEMORY_TOP_K`, `MEMORY_MAX_CHARS` | Optional `/v1/embeddings` model for semantic RRF retrieval, top-K cap, and injected prompt character budget |
 
 ---
 
@@ -99,10 +101,11 @@ Every supported setting is documented in [.env.example](.env.example) and valida
 - `src/llm_proxy/security.py` & `src/llm_proxy/middleware.py`: Auth, trusted-proxy identity, CSRF guards, audit-actor resolution, security headers, body limits, and rate limiting.
 - `src/llm_proxy/dispatch.py` & `src/llm_proxy/catalog.py`: Shared upstream queue/slot/lease/wake dispatch pipeline and unified model catalog/matching.
 - `src/llm_proxy/upstream.py`: Upstream target resolution (URL, decrypted Bearer key, upstream model ID mapping) and SSE framing/parsing.
-- `src/llm_proxy/db/`: PostgreSQL repository package (`schema.py`, `nodes.py`, `requests.py`, `chat.py`, `mcp.py`, `selector.py`).
-- `src/llm_proxy/routes/`: API routers (`nodes.py`, `mcp.py`, `openai_proxy.py`, `sessions.py`, `batch.py`).
-- `src/llm_proxy/ui/`: Dashboard package (`chat_service.py`, `chat_runner.py`, `mcp_tools.py`, `status_cache.py`, `controller.py`, `routes_chat.py`, `routes_mcp.py`, `routes_nodes.py`, `routes_logs.py`).
+- `src/llm_proxy/db/`: PostgreSQL repository package (`schema.py`, `nodes.py`, `requests.py`, `chat.py`, `mcp.py`, `memory.py`, `selector.py`).
+- `src/llm_proxy/routes/`: API routers (`nodes.py`, `mcp.py`, `memory.py`, `openai_proxy.py`, `sessions.py`, `batch.py`).
+- `src/llm_proxy/ui/`: Dashboard package (`chat_service.py`, `chat_runner.py`, `mcp_tools.py`, `status_cache.py`, `controller.py`, `routes_chat.py`, `routes_mcp.py`, `routes_memory.py`, `routes_nodes.py`, `routes_logs.py`).
 - `src/llm_proxy/mcp_client.py`: JSON-RPC 2.0 MCP client (`streamable_http`, `sse`, gated `stdio`).
+- `src/llm_proxy/memory_rag.py`: Hybrid lexical (`tsvector`) + keyword + semantic (`pgvector`) Reciprocal Rank Fusion retriever.
 - `src/llm_proxy/static/htmx.min.js`: Vendored htmx `2.0.4` (`sha256:e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447`).
 - `src/llm_proxy/wol.py`, `ssh.py`, `health.py`, `model_sync.py`, `worker.py`, `server.py`, `crypto.py`, `config.py`.
 
@@ -110,12 +113,13 @@ Every supported setting is documented in [.env.example](.env.example) and valida
 
 ## Endpoints
 
-- **Dashboard UI:** `http://<host>:8004/ui/` (Chat, Nodes & Power, Request Log, Batch Queue, MCP Tools)
+- **Dashboard UI:** `http://<host>:8004/ui/` (Chat, Nodes & Power, Request Log, Batch Queue, MCP Tools, Memory)
 - **Health check:** `http://<host>:8004/healthz`
 - **API docs (when `UI_REQUIRE_AUTH=false`):** `http://<host>:8004/docs`
 - **OpenAI proxy (Bearer auth):** `ALL /v1/{path}`
 - **Nodes & Instances API (Bearer auth):** `GET/PUT/DELETE /api/nodes`, `POST /api/nodes/{node_name}/wake`, `GET /api/nodes/{node_name}/status`, `GET/PUT/DELETE /api/instances`, `POST /api/instances/sync`, `POST /api/instances/{instance_name}/sync`
 - **MCP Servers API (Bearer auth):** `GET/PUT/DELETE /api/mcp-servers`
+- **Memory Collections API (Bearer auth):** `GET/PUT/DELETE /api/memory/collections`, `GET/POST/DELETE /api/memory/collections/{collection_name}/entries`
 - **Sessions API (Bearer auth):** `POST/GET /api/sessions`, `POST /api/sessions/{session_id}/heartbeat`, `DELETE /api/sessions/{session_id}`
 - **Batch Queue API (Bearer auth):** `POST /api/batch/jobs`, `GET /api/batch/jobs/{job_id}`
 

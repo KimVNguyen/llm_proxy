@@ -9,7 +9,7 @@ from typing import Any, Literal
 from urllib.parse import unquote, urlparse
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 _HEX_MAC_RE = re.compile(r"^[0-9a-f]{12}$")
 _HOSTNAME_RE = re.compile(
@@ -353,6 +353,14 @@ class McpServerNotFoundError(LLMProxyError):
     """Raised when a requested MCP server does not exist."""
 
 
+class MemoryCollectionNotFoundError(LLMProxyError):
+    """Raised when a requested memory collection does not exist."""
+
+
+class MemoryEntryNotFoundError(LLMProxyError):
+    """Raised when a requested memory entry does not exist."""
+
+
 class NoNodesConfiguredError(LLMProxyError):
     """Raised when no GPU nodes are registered."""
 
@@ -636,3 +644,62 @@ def validate_mcp_server_upsert_request(
     for tool_name in payload.allowed_tools:
         if not tool_name.strip() or _has_control_or_whitespace(tool_name):
             raise ValueError("allowed_tools entries must be non-empty without whitespace")
+
+
+class MemoryCollectionUpsertRequest(BaseModel):
+    """Payload for creating or updating a persistent memory collection."""
+
+    title: str
+    description: str = ""
+    enabled: bool = True
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Memory collection title cannot be empty")
+        return cleaned[:120]
+
+
+class MemoryCollectionRecord(BaseModel):
+    """Persisted persistent-memory collection (e.g. project roadmap or lorebook)."""
+
+    collection_name: str
+    title: str
+    description: str = ""
+    enabled: bool = True
+    entry_count: int = 0
+    updated_at: datetime
+
+
+class MemoryEntryUpsertRequest(BaseModel):
+    """Payload for creating or updating a persistent memory entry inside a collection."""
+
+    title: str
+    content: str
+    keywords: list[str] = Field(default_factory=list)
+    always_include: bool = False
+    priority: int = 0
+
+    @field_validator("title", "content")
+    @classmethod
+    def _validate_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Memory entry title and content cannot be empty")
+        return cleaned
+
+
+class MemoryEntryRecord(BaseModel):
+    """Persisted memory entry with optional trigger keywords and embedding vector."""
+
+    id: int
+    collection_name: str
+    title: str
+    content: str
+    keywords: list[str] = Field(default_factory=list)
+    always_include: bool = False
+    priority: int = 0
+    embedding: list[float] | None = None
+    updated_at: datetime

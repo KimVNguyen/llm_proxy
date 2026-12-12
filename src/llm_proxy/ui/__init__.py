@@ -30,6 +30,7 @@ from llm_proxy.ui.routes_logs import (
     register_logs_routes,
 )
 from llm_proxy.ui.routes_mcp import build_mcp_context, register_mcp_routes
+from llm_proxy.ui.routes_memory import build_memory_context, register_memory_routes
 from llm_proxy.ui.routes_nodes import build_nodes_context, register_nodes_routes
 from llm_proxy.ui.status_cache import StatusSnapshotCache
 
@@ -91,7 +92,9 @@ def mount_ui(
         tab: str = "chat",
         conversation_id: int | None = None,
     ) -> HTMLResponse:
-        active_tab = tab if tab in {"chat", "nodes", "requests", "batch", "mcp"} else "chat"
+        active_tab = (
+            tab if tab in {"chat", "nodes", "requests", "batch", "mcp", "memory"} else "chat"
+        )
         context: dict[str, Any] = {
             "mount_path": mount_path,
             "active_tab": active_tab,
@@ -108,6 +111,8 @@ def mount_ui(
             "model_options": [],
             "node_status_map": {},
             "mcp_servers": [],
+            "memory_collections": [],
+            "memory_entries_map": {},
             "batch_jobs": [],
             "batch_model_options": [],
             "default_batch_model": "",
@@ -154,6 +159,9 @@ def mount_ui(
         elif active_tab == "mcp":
             context.update(await build_mcp_context(db, settings, mount_path=mount_path))
             context["conversations"] = await db.list_conversations()
+        elif active_tab == "memory":
+            context.update(await build_memory_context(db, mount_path=mount_path))
+            context["conversations"] = await db.list_conversations()
         return templates.TemplateResponse(request=request, name="base.html", context=context)
 
     register_nodes_routes(
@@ -185,6 +193,12 @@ def mount_ui(
         router,
         db=db,
         settings=settings,
+        templates=templates,
+        mount_path=mount_path,
+    )
+    register_memory_routes(
+        router,
+        db=db,
         templates=templates,
         mount_path=mount_path,
     )
