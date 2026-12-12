@@ -12,13 +12,16 @@ from llm_proxy.models import (
     InstanceUpsertRequest,
     McpServerRecord,
     McpServerUpsertRequest,
-    MemoryCollectionRecord,
-    MemoryCollectionUpsertRequest,
-    MemoryEntryRecord,
-    MemoryEntryUpsertRequest,
     NodeLease,
     NodeRecord,
     NodeUpsertRequest,
+    NotebookChunkRecord,
+    NotebookNoteCreateRequest,
+    NotebookNoteRecord,
+    NotebookRecord,
+    NotebookSourceCreateRequest,
+    NotebookSourceRecord,
+    NotebookUpsertRequest,
     RequestRecord,
 )
 
@@ -73,41 +76,49 @@ class DatabaseProtocol(Protocol):
         tools: list[dict[str, Any]],
     ) -> McpServerRecord: ...
 
-    async def upsert_memory_collection(
+    async def create_notebook(self, payload: NotebookUpsertRequest) -> NotebookRecord: ...
+    async def update_notebook(
         self,
-        collection_name: str,
-        payload: MemoryCollectionUpsertRequest,
-    ) -> MemoryCollectionRecord: ...
-    async def get_memory_collection(
+        notebook_id: int,
+        payload: NotebookUpsertRequest,
+    ) -> NotebookRecord | None: ...
+    async def get_notebook(self, notebook_id: int) -> NotebookRecord | None: ...
+    async def list_notebooks(self) -> list[NotebookRecord]: ...
+    async def delete_notebook(self, notebook_id: int) -> bool: ...
+    async def add_notebook_source(
         self,
-        collection_name: str,
-    ) -> MemoryCollectionRecord | None: ...
-    async def list_memory_collections(self) -> list[MemoryCollectionRecord]: ...
-    async def delete_memory_collection(self, collection_name: str) -> bool: ...
-    async def upsert_memory_entry(
+        notebook_id: int,
+        payload: NotebookSourceCreateRequest,
+    ) -> NotebookSourceRecord: ...
+    async def list_notebook_sources(self, notebook_id: int) -> list[NotebookSourceRecord]: ...
+    async def set_notebook_source_enabled(
         self,
-        collection_name: str,
-        payload: MemoryEntryUpsertRequest,
+        notebook_id: int,
+        source_id: int,
+        enabled: bool,
+    ) -> NotebookSourceRecord | None: ...
+    async def delete_notebook_source(self, notebook_id: int, source_id: int) -> bool: ...
+    async def list_notebook_chunks(
+        self,
+        notebook_id: int,
         *,
-        entry_id: int | None = None,
-    ) -> MemoryEntryRecord: ...
-    async def list_memory_entries(
+        source_id: int | None = None,
+    ) -> list[NotebookChunkRecord]: ...
+    async def set_notebook_chunk_embedding(self, chunk_id: int, embedding: list[float]) -> None: ...
+    async def search_notebook_chunks_lexical(
         self,
-        collection_name: str,
-    ) -> list[MemoryEntryRecord]: ...
-    async def delete_memory_entry(self, collection_name: str, entry_id: int) -> bool: ...
-    async def set_memory_entry_embedding(
-        self,
-        entry_id: int,
-        embedding: list[float],
-    ) -> None: ...
-    async def search_memory_entries_lexical(
-        self,
-        collection_names: list[str],
+        notebook_id: int,
         query: str,
         *,
         limit: int = 20,
-    ) -> list[tuple[MemoryEntryRecord, float]]: ...
+    ) -> list[tuple[NotebookChunkRecord, float]]: ...
+    async def add_notebook_note(
+        self,
+        notebook_id: int,
+        payload: NotebookNoteCreateRequest,
+    ) -> NotebookNoteRecord: ...
+    async def list_notebook_notes(self, notebook_id: int) -> list[NotebookNoteRecord]: ...
+    async def delete_notebook_note(self, notebook_id: int, note_id: int) -> bool: ...
 
     async def acquire_lease(
         self,
@@ -175,12 +186,15 @@ class DatabaseProtocol(Protocol):
         model: str = "",
         system_prompt: str = "",
         temperature: float = 0.7,
+        notebook_id: int | None = None,
     ) -> ChatConversation: ...
     async def list_conversations(
         self,
         limit: int = 50,
         offset: int = 0,
         query: str | None = None,
+        notebook_id: int | None = None,
+        standalone_only: bool = False,
     ) -> list[ChatConversation]: ...
     async def get_conversation(self, conversation_id: int) -> ChatConversation | None: ...
     async def update_conversation(

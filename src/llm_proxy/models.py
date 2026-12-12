@@ -353,12 +353,16 @@ class McpServerNotFoundError(LLMProxyError):
     """Raised when a requested MCP server does not exist."""
 
 
-class MemoryCollectionNotFoundError(LLMProxyError):
-    """Raised when a requested memory collection does not exist."""
+class NotebookNotFoundError(LLMProxyError):
+    """Raised when a requested Notebook does not exist."""
 
 
-class MemoryEntryNotFoundError(LLMProxyError):
-    """Raised when a requested memory entry does not exist."""
+class NotebookSourceNotFoundError(LLMProxyError):
+    """Raised when a requested Notebook source does not exist."""
+
+
+class NotebookNoteNotFoundError(LLMProxyError):
+    """Raised when a requested Notebook note does not exist."""
 
 
 class NoNodesConfiguredError(LLMProxyError):
@@ -551,6 +555,7 @@ class ChatConversation(BaseModel):
     temperature: float = 0.7
     summary: str = ""
     summary_through_message_id: int = 0
+    notebook_id: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -656,60 +661,107 @@ def validate_mcp_server_upsert_request(
             raise ValueError("allowed_tools entries must be non-empty without whitespace")
 
 
-class MemoryCollectionUpsertRequest(BaseModel):
-    """Payload for creating or updating a persistent memory collection."""
+NotebookSourceType = Literal["text", "markdown", "pdf"]
+NotebookNoteType = Literal["note", "summary", "faq", "briefing"]
+
+
+class NotebookUpsertRequest(BaseModel):
+    """Payload for creating or updating a NotebookLM-style workspace."""
 
     title: str
     description: str = ""
-    enabled: bool = True
 
     @field_validator("title")
     @classmethod
     def _validate_title(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
-            raise ValueError("Memory collection title cannot be empty")
+            raise ValueError("Notebook title cannot be empty")
         return cleaned[:120]
 
 
-class MemoryCollectionRecord(BaseModel):
-    """Persisted persistent-memory collection (e.g. project roadmap or lorebook)."""
+class NotebookRecord(BaseModel):
+    """Persisted Notebook workspace with source and note counts."""
 
-    collection_name: str
+    id: int
     title: str
     description: str = ""
-    enabled: bool = True
-    entry_count: int = 0
+    source_count: int = 0
+    note_count: int = 0
+    created_at: datetime
     updated_at: datetime
 
 
-class MemoryEntryUpsertRequest(BaseModel):
-    """Payload for creating or updating a persistent memory entry inside a collection."""
+class NotebookSourceCreateRequest(BaseModel):
+    """Payload for adding a text, Markdown, or PDF-extracted source to a Notebook."""
 
     title: str
     content: str
-    keywords: list[str] = Field(default_factory=list)
-    always_include: bool = False
-    priority: int = 0
+    source_type: NotebookSourceType = "text"
+    enabled: bool = True
 
     @field_validator("title", "content")
     @classmethod
     def _validate_non_empty(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
-            raise ValueError("Memory entry title and content cannot be empty")
+            raise ValueError("Source title and content cannot be empty")
         return cleaned
 
 
-class MemoryEntryRecord(BaseModel):
-    """Persisted memory entry with optional trigger keywords and embedding vector."""
+class NotebookSourceToggleRequest(BaseModel):
+    """Payload for enabling or disabling a source inside a Notebook."""
+
+    enabled: bool
+
+
+class NotebookSourceRecord(BaseModel):
+    """Persisted source document belonging to a Notebook."""
 
     id: int
-    collection_name: str
+    notebook_id: int
+    title: str
+    source_type: NotebookSourceType = "text"
+    content: str
+    enabled: bool = True
+    chunk_count: int = 0
+    created_at: datetime
+
+
+class NotebookChunkRecord(BaseModel):
+    """Indexed RAG chunk extracted from a Notebook source."""
+
+    id: int
+    notebook_id: int
+    source_id: int
+    chunk_index: int
     title: str
     content: str
-    keywords: list[str] = Field(default_factory=list)
-    always_include: bool = False
-    priority: int = 0
     embedding: list[float] | None = None
-    updated_at: datetime
+
+
+class NotebookNoteCreateRequest(BaseModel):
+    """Payload for saving or pinning a note or generated briefing in a Notebook."""
+
+    title: str
+    content: str
+    note_type: NotebookNoteType = "note"
+
+    @field_validator("title", "content")
+    @classmethod
+    def _validate_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Note title and content cannot be empty")
+        return cleaned
+
+
+class NotebookNoteRecord(BaseModel):
+    """Persisted note or studio briefing saved inside a Notebook."""
+
+    id: int
+    notebook_id: int
+    title: str
+    content: str
+    note_type: NotebookNoteType = "note"
+    created_at: datetime

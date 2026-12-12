@@ -124,10 +124,22 @@
           return;
         }
         if (
+          target.closest(".sidebar-notebook-link") ||
+          target.closest(".new-notebook-btn")
+        ) {
+          var newNbMenu = document.getElementById("sidebar-new-menu");
+          if (newNbMenu) newNbMenu.open = false;
+          setActiveTab("notebooks");
+          closeSidebar();
+          return;
+        }
+        if (
           target.closest(".sidebar-chat-link") ||
-          target.closest(".new-chat-btn") ||
+          target.closest(".sidebar-new-chat-item") ||
           target.closest(".sidebar-brand")
         ) {
+          var newChatMenu = document.getElementById("sidebar-new-menu");
+          if (newChatMenu) newChatMenu.open = false;
           setActiveTab("chat");
           closeSidebar();
         }
@@ -135,7 +147,16 @@
     }
 
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape") closeSidebar(true);
+      if (e.key === "Escape") {
+        var newMenu = document.getElementById("sidebar-new-menu");
+        if (newMenu && newMenu.open) {
+          newMenu.open = false;
+          var summary = newMenu.querySelector("summary");
+          if (summary instanceof HTMLElement) summary.focus();
+          return;
+        }
+        closeSidebar(true);
+      }
     });
 
     document.addEventListener("htmx:beforeRequest", function () {
@@ -161,6 +182,13 @@
     var target = e.target;
     if (!(target instanceof Element)) return;
 
+    var sidebarNewMenu = document.getElementById("sidebar-new-menu");
+    if (sidebarNewMenu && sidebarNewMenu.open) {
+      if (target.closest(".sidebar-new-item") || !sidebarNewMenu.contains(target)) {
+        sidebarNewMenu.open = false;
+      }
+    }
+
     var dismissBtn = target.closest("[data-dismiss-alert]");
     if (dismissBtn) {
       var alertEl = dismissBtn.closest(".alert");
@@ -168,20 +196,19 @@
       return;
     }
 
-    var renameBtn = target.closest(".sidebar-chat-rename");
-    if (renameBtn) {
+    function startInlineRename(renameBtn, opts) {
       var item = renameBtn.closest(".sidebar-chat-item");
       var linkEl = item ? item.querySelector(".sidebar-chat-link") : null;
-      var convId = renameBtn.getAttribute("data-conv-id") || "";
-      var current = renameBtn.getAttribute("data-conv-title") || "";
-      if (!item || !linkEl || !convId || item.querySelector(".sidebar-rename-input")) return;
+      var targetId = renameBtn.getAttribute(opts.idAttr) || "";
+      var current = renameBtn.getAttribute(opts.titleAttr) || "";
+      if (!item || !linkEl || !targetId || item.querySelector(".sidebar-rename-input")) return;
 
       linkEl.style.display = "none";
       var inp = document.createElement("input");
       inp.type = "text";
       inp.className = "sidebar-rename-input";
       inp.value = current;
-      inp.setAttribute("aria-label", "New conversation title");
+      inp.setAttribute("aria-label", opts.ariaLabel);
       item.insertBefore(inp, linkEl);
       inp.focus();
       inp.select();
@@ -197,7 +224,7 @@
         var next = inp.value.trim();
         cleanupRename();
         if (!next || next === current) return;
-        var url = mountPath + "/partials/chat/" + encodeURIComponent(convId) + "/rename";
+        var url = opts.urlPrefix + encodeURIComponent(targetId) + "/rename";
         if (window.htmx) {
           window.htmx.ajax("POST", url, {
             target: "#sidebar-chats",
@@ -218,6 +245,27 @@
         }
       });
       inp.addEventListener("blur", submitRename);
+    }
+
+    var nbRenameBtn = target.closest(".sidebar-notebook-rename");
+    if (nbRenameBtn) {
+      startInlineRename(nbRenameBtn, {
+        idAttr: "data-notebook-id",
+        titleAttr: "data-notebook-title",
+        ariaLabel: "New notebook title",
+        urlPrefix: mountPath + "/partials/notebooks/",
+      });
+      return;
+    }
+
+    var renameBtn = target.closest(".sidebar-chat-rename");
+    if (renameBtn) {
+      startInlineRename(renameBtn, {
+        idAttr: "data-conv-id",
+        titleAttr: "data-conv-title",
+        ariaLabel: "New conversation title",
+        urlPrefix: mountPath + "/partials/chat/",
+      });
     }
   });
 
@@ -384,6 +432,12 @@
     var convIdInput = document.getElementById("chat_conv_id");
     var harnessToggle = document.getElementById("chat-harness-toggle");
     var harnessDrawer = document.getElementById("chat-harness-drawer");
+    var memoryPill = document.getElementById("chat-memory-pill");
+    if (memoryPill && harnessToggle) {
+      memoryPill.addEventListener("click", function () {
+        harnessToggle.click();
+      });
+    }
     if (
       !form ||
       !input ||
@@ -577,10 +631,15 @@
       var sysEl = document.getElementById("chat_system_prompt");
       var tempEl = document.getElementById("chat_temperature");
       var awakeEl = document.getElementById("chat_keep_awake");
+      var nbInput = form.querySelector('input[name="notebook_id"]');
       fd.append("model", modelEl ? modelEl.value : "");
       fd.append("system_prompt", sysEl ? sysEl.value : "");
       fd.append("temperature", tempEl ? tempEl.value : "0.7");
       if (awakeEl && awakeEl.checked) fd.append("keep_awake", "on");
+      if (nbInput && nbInput.value) fd.append("notebook_id", nbInput.value);
+      form.querySelectorAll('input[name="mcp_servers"]:checked').forEach(function (cb) {
+        fd.append("mcp_servers", cb.value);
+      });
       return fd;
     }
 
@@ -905,6 +964,25 @@
             } else if (payload.text) {
               setTurnNodeBadge(assistantTurn, payload.text, stCls);
             }
+          } else if (evtName === "sources") {
+            var sourcesList = Array.isArray(payload.sources) ? payload.sources : [];
+            if (sourcesList.length > 0 && assistantTurn.prose && assistantTurn.prose.parentElement) {
+              var existingSources = assistantTurn.prose.parentElement.querySelector(".chat-sources-pill");
+              if (existingSources) existingSources.remove();
+              var details = document.createElement("details");
+              details.className = "chat-sources-pill chat-summary-pill";
+              var summary = document.createElement("summary");
+              summary.textContent = "Sources used (" + sourcesList.length + ")";
+              details.appendChild(summary);
+              var ul = document.createElement("ul");
+              sourcesList.forEach(function (src) {
+                var li = document.createElement("li");
+                li.textContent = "[" + src.index + "] " + src.title + " (" + src.collection + "): " + src.snippet;
+                ul.appendChild(li);
+              });
+              details.appendChild(ul);
+              assistantTurn.prose.parentElement.appendChild(details);
+            }
           } else if (evtName === "delta") {
             if (payload.reasoning) {
               assistantTurn.thinkingDetails.style.display = "block";
@@ -931,9 +1009,14 @@
               setTurnNodeBadge(assistantTurn, payload.node_name + " \u00b7 Online", "badge-healthy");
             }
             if (window.htmx && convIdInput && convIdInput.value) {
+              var nbHidden = form.querySelector('input[name="notebook_id"]');
+              var sbUrl = mountPath + "/partials/chat/sidebar?active_id=" + encodeURIComponent(convIdInput.value);
+              if (nbHidden && nbHidden.value) {
+                sbUrl += "&active_notebook_id=" + encodeURIComponent(nbHidden.value);
+              }
               window.htmx.ajax(
                 "GET",
-                mountPath + "/partials/chat/sidebar?active_id=" + encodeURIComponent(convIdInput.value),
+                sbUrl,
                 { target: "#sidebar-chats", swap: "outerHTML" }
               );
             }

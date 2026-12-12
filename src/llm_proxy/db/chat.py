@@ -24,11 +24,14 @@ class ChatRepositoryMixin:
         model: str = "",
         system_prompt: str = "",
         temperature: float = 0.7,
+        notebook_id: int | None = None,
     ) -> ChatConversation:
         """Create and persist a new chat conversation."""
         sql = f"""
-        INSERT INTO llm_chat_conversations (title, model, system_prompt, temperature)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO llm_chat_conversations (
+            title, model, system_prompt, temperature, notebook_id
+        )
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING {_CHAT_CONV_COLUMNS}
         """
         async with self._require_pool().connection() as conn:
@@ -40,6 +43,7 @@ class ChatRepositoryMixin:
                         sanitize_model_name(model),
                         system_prompt,
                         temperature,
+                        notebook_id,
                     ),
                 )
                 row = await cur.fetchone()
@@ -53,22 +57,29 @@ class ChatRepositoryMixin:
         limit: int = 50,
         offset: int = 0,
         query: str | None = None,
+        notebook_id: int | None = None,
+        standalone_only: bool = False,
     ) -> list[ChatConversation]:
         """List recent chat conversations ordered by most recently updated."""
         cleaned_q = (query or "").strip()
+        where_parts: list[str] = []
+        param_list: list[Any] = []
+        if notebook_id is not None:
+            where_parts.append("notebook_id = %s")
+            param_list.append(notebook_id)
+        elif standalone_only:
+            where_parts.append("notebook_id IS NULL")
         if cleaned_q:
-            sql = (
-                f"SELECT {_CHAT_CONV_COLUMNS} FROM llm_chat_conversations "
-                "WHERE title ILIKE %s "
-                "ORDER BY updated_at DESC, id DESC LIMIT %s OFFSET %s"
-            )
-            params: tuple[Any, ...] = (f"%{cleaned_q}%", limit, offset)
-        else:
-            sql = (
-                f"SELECT {_CHAT_CONV_COLUMNS} FROM llm_chat_conversations "
-                "ORDER BY updated_at DESC, id DESC LIMIT %s OFFSET %s"
-            )
-            params = (limit, offset)
+            where_parts.append("title ILIKE %s")
+            param_list.append(f"%{cleaned_q}%")
+        where_sql = f"WHERE {' AND '.join(where_parts)} " if where_parts else ""
+        sql = (
+            f"SELECT {_CHAT_CONV_COLUMNS} FROM llm_chat_conversations "
+            f"{where_sql}"
+            "ORDER BY updated_at DESC, id DESC LIMIT %s OFFSET %s"
+        )
+        param_list.extend([limit, offset])
+        params = tuple(param_list)
         async with self._require_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(sql, params)
             rows = await cur.fetchall()

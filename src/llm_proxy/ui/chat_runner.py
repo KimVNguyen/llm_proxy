@@ -12,7 +12,6 @@ import httpx
 from llm_proxy.config import Settings
 from llm_proxy.db import NodeSelector
 from llm_proxy.dispatch import acquire_and_prepare_upstream
-from llm_proxy.memory_rag import select_memory_context
 from llm_proxy.models import (
     ChatMessage,
     InstanceRecord,
@@ -25,6 +24,10 @@ from llm_proxy.models import (
     sanitize_error_text,
 )
 from llm_proxy.net import build_upstream_client
+from llm_proxy.notebooks_rag import (
+    format_notebook_prompt_block,
+    select_notebook_context,
+)
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 from llm_proxy.routes.openai_proxy import SSEStreamAccumulator
 from llm_proxy.ui.chat_service import (
@@ -79,7 +82,7 @@ class ChatTurnRunner:
         temperature: float,
         keep_awake: bool,
         mcp_servers: list[str] | None = None,
-        memory_collections: list[str] | None = None,
+        notebook_id: int | None = None,
     ) -> None:
         """Execute target selection, wake, context compaction, streaming, and DB finalization."""
         stack = AsyncExitStack()
@@ -206,7 +209,7 @@ class ChatTurnRunner:
                     system_prompt=system_prompt,
                     instance=instance,
                     job=job,
-                    memory_collections=memory_collections,
+                    notebook_id=notebook_id,
                 )
 
                 log_payload: dict[str, Any] = {
@@ -374,7 +377,7 @@ class ChatTurnRunner:
         system_prompt: str,
         instance: InstanceRecord | None,
         job: ChatStreamJob,
-        memory_collections: list[str] | None = None,
+        notebook_id: int | None = None,
     ) -> list[dict[str, str]]:
         context_length = (
             instance.model_context_lengths.get(chosen_model, 8192)
@@ -428,28 +431,22 @@ class ChatTurnRunner:
         api_messages: list[dict[str, str]] = []
         if system_prompt.strip():
             api_messages.append({"role": "system", "content": system_prompt.strip()})
-        if memory_collections:
+        if notebook_id is not None:
             latest_query = next(
                 (m.content for m in reversed(history) if m.role == "user"),
                 "",
             )
-            memory_entries = await select_memory_context(
+            chunks = await select_notebook_context(
                 db=self.db,
-                collection_names=memory_collections,
+                notebook_id=notebook_id,
                 query=latest_query,
                 settings=self.settings,
                 http_client=client,
             )
-            if memory_entries:
-                formatted_mem = "\n\n".join(
-                    f"### {m.title}\n{m.content}" for m in memory_entries
-                )
-                api_messages.append(
-                    {
-                        "role": "system",
-                        "content": f"Relevant Persistent Memory:\n{formatted_mem}",
-                    }
-                )
+            if chunks:
+                prompt_block, sources_meta = format_notebook_prompt_block(chunks)
+                api_messages.append({"role": "system", "content": prompt_block})
+                self.chat_manager.publish(job, "sources", {"sources": sources_meta})
         if active_summary.strip():
             api_messages.append(
                 {

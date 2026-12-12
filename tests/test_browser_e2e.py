@@ -223,7 +223,7 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                 )
                 try:
                     # 1. Visit every tab on desktop & mobile: zero horizontal overflow & valid heading
-                    for tab_name in ("chat", "nodes", "requests", "batch", "mcp", "memory"):
+                    for tab_name in ("chat", "nodes", "requests", "batch", "mcp", "notebooks"):
                         await page.set_viewport_size({"width": 1280, "height": 800})
                         await page.goto(f"{base_url}/ui/?tab={tab_name}", wait_until="networkidle")
                         assert await page.locator(".alert:visible").count() == 0, (
@@ -262,28 +262,74 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     await page.click("#mcp-panel button[type='submit']")
                     await page.wait_for_selector("#mcp-panel .alert-error", timeout=5000)
 
-                    # 3. Memory tab: HTMX collection + entry -> .alert-success, empty title -> .alert-error
-                    await page.goto(f"{base_url}/ui/?tab=memory", wait_until="networkidle")
-                    await page.fill("#memory-panel input[name='collection_name']", "story-lore")
-                    await page.fill("#memory-panel input[name='title']", "Story Lorebook")
-                    await page.click("#memory-panel button[type='submit']")
-                    await page.wait_for_selector("#memory-panel .alert-success", timeout=5000)
+                    # 3. Notebooks tab: create notebook + add source + save note in 3-pane workspace
+                    await page.goto(f"{base_url}/ui/?tab=notebooks", wait_until="networkidle")
+                    await page.fill("#notebooks-panel input[name='title']", "Research Notebook")
+                    await page.click("#notebooks-panel button:has-text('New Notebook')")
+                    await page.wait_for_selector("#notebooks-panel .alert-success", timeout=5000)
 
                     await page.fill(
-                        "#memory-panel input[name='title'][placeholder='Key fact or rule']",
-                        "Aldervale",
+                        "#notebooks-panel input[name='title'][placeholder='Spec, roadmap, or paper']",
+                        "Aldervale Spec",
                     )
                     await page.fill(
-                        "#memory-panel textarea[name='content']",
+                        "#notebooks-panel textarea[name='document_text']",
                         "Northern harbor city.",
                     )
-                    await page.click("#memory-panel button:has-text('Add Entry')")
-                    await page.wait_for_selector("text=Aldervale", timeout=5000)
+                    await page.click("#notebooks-panel button:has-text('Add Source')")
+                    await page.wait_for_selector("text=Aldervale Spec", timeout=5000)
 
-                    # 4. Chat Harness drawer shows enabled Memory Collection toggle
+                    await page.fill(
+                        "#notebooks-panel input[name='title'][placeholder='Note title']",
+                        "Key Takeaway",
+                    )
+                    await page.fill(
+                        "#notebooks-panel textarea[placeholder='Save a key takeaway…']",
+                        "Harbor city note.",
+                    )
+                    await page.click("#notebooks-panel button:has-text('Save Note')")
+                    await page.wait_for_selector("text=Key Takeaway", timeout=5000)
+
+                    # 4. Unified sidebar: + New dropdown -> Escape/focus + New Notebook + rename
                     await page.goto(f"{base_url}/ui/?tab=chat", wait_until="networkidle")
-                    await page.click("#chat-harness-toggle")
-                    assert await page.locator("input[name='memory_collections']").count() == 1
+                    new_summary = page.locator("#sidebar-new-menu > summary")
+                    new_summary_box = await new_summary.bounding_box()
+                    assert new_summary_box is not None and new_summary_box["height"] >= 44
+
+                    await new_summary.click()
+                    assert await page.locator("#sidebar-chats .new-notebook-btn").is_visible()
+                    await page.keyboard.press("Escape")
+                    assert not await page.locator("#sidebar-chats .new-notebook-btn").is_visible()
+                    assert await page.evaluate(
+                        "document.activeElement && document.activeElement.tagName === 'SUMMARY' && document.activeElement.closest('#sidebar-new-menu') !== null"
+                    ) is True
+
+                    await new_summary.click()
+                    await page.click("#sidebar-chats .new-notebook-btn")
+                    await page.wait_for_selector("#notebooks-panel", timeout=5000)
+                    await page.wait_for_selector("#sidebar-chats .sidebar-notebook-link", timeout=5000)
+                    assert "tab=notebooks&notebook_id=" in page.url
+
+                    await page.locator("#sidebar-chats .sidebar-notebook-rename").first.click()
+                    nb_rename_input = page.locator("#sidebar-chats .sidebar-rename-input")
+                    await nb_rename_input.fill("Sidebar Renamed Notebook")
+                    await nb_rename_input.press("Enter")
+                    await page.wait_for_selector(
+                        "#sidebar-chats .sidebar-notebook-link:has-text('Sidebar Renamed Notebook')",
+                        timeout=5000,
+                    )
+
+                    overflow_nb = await page.evaluate(
+                        "document.documentElement.scrollWidth > window.innerWidth"
+                    )
+                    assert not overflow_nb
+
+                    await page.set_viewport_size({"width": 390, "height": 844})
+                    overflow_nb_mobile = await page.evaluate(
+                        "document.documentElement.scrollWidth > window.innerWidth"
+                    )
+                    assert not overflow_nb_mobile
+                    await page.set_viewport_size({"width": 1280, "height": 800})
 
                     # 5. All visible form controls have accessible label or aria-label
                     unlabelled = await page.evaluate(

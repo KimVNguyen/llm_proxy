@@ -8,10 +8,12 @@ from llm_proxy.models import (
     ChatMessage,
     InstanceRecord,
     McpServerRecord,
-    MemoryCollectionRecord,
-    MemoryEntryRecord,
     NodeLease,
     NodeRecord,
+    NotebookChunkRecord,
+    NotebookNoteRecord,
+    NotebookRecord,
+    NotebookSourceRecord,
     RequestRecord,
     normalize_instance_model_catalog,
     sanitize_model_name,
@@ -39,7 +41,7 @@ _REQUEST_COLUMNS = """
 
 _CHAT_CONV_COLUMNS = """
     id, title, model, system_prompt, temperature, summary, summary_through_message_id,
-    created_at, updated_at
+    notebook_id, created_at, updated_at
 """.strip()
 
 _CHAT_MSG_COLUMNS = """
@@ -52,9 +54,18 @@ _MCP_SERVER_COLUMNS = """
     (api_key_encrypted <> '') AS has_api_key, updated_at
 """.strip()
 
-_MEMORY_ENTRY_COLUMNS = """
-    id, collection_name, title, content, keywords, always_include,
-    priority, embedding::text, updated_at
+_NOTEBOOK_SOURCE_COLUMNS = """
+    s.id, s.notebook_id, s.title, s.source_type, s.content, s.enabled,
+    (SELECT COUNT(*) FROM llm_notebook_chunks c WHERE c.source_id = s.id) AS chunk_count,
+    s.created_at
+""".strip()
+
+_NOTEBOOK_CHUNK_COLUMNS = """
+    id, notebook_id, source_id, chunk_index, title, content, embedding::text
+""".strip()
+
+_NOTEBOOK_NOTE_COLUMNS = """
+    id, notebook_id, title, content, note_type, created_at
 """.strip()
 
 SCHEMA_SQL: str = """
@@ -179,6 +190,8 @@ ALTER TABLE llm_chat_conversations
     ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
 ALTER TABLE llm_chat_conversations
     ADD COLUMN IF NOT EXISTS summary_through_message_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE llm_chat_conversations
+    ADD COLUMN IF NOT EXISTS notebook_id BIGINT;
 
 CREATE TABLE IF NOT EXISTS llm_chat_messages (
     id BIGSERIAL PRIMARY KEY,
@@ -227,34 +240,54 @@ CREATE TABLE IF NOT EXISTS llm_mcp_servers (
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
-CREATE TABLE IF NOT EXISTS llm_memory_collections (
-    collection_name TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS llm_notebooks (
+    id BIGSERIAL PRIMARY KEY,
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS llm_memory_entries (
+CREATE TABLE IF NOT EXISTS llm_notebook_sources (
     id BIGSERIAL PRIMARY KEY,
-    collection_name TEXT NOT NULL REFERENCES llm_memory_collections(collection_name) ON DELETE CASCADE,
+    notebook_id BIGINT NOT NULL REFERENCES llm_notebooks(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'text',
+    content TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS llm_notebook_chunks (
+    id BIGSERIAL PRIMARY KEY,
+    notebook_id BIGINT NOT NULL REFERENCES llm_notebooks(id) ON DELETE CASCADE,
+    source_id BIGINT NOT NULL REFERENCES llm_notebook_sources(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL DEFAULT 0,
     title TEXT NOT NULL,
     content TEXT NOT NULL,
-    keywords JSONB NOT NULL DEFAULT '[]'::jsonb,
-    always_include BOOLEAN NOT NULL DEFAULT FALSE,
-    priority INTEGER NOT NULL DEFAULT 0,
     search_tsv tsvector GENERATED ALWAYS AS (
         to_tsvector('english', coalesce(title, '') || ' ' || coalesce(content, ''))
     ) STORED,
-    embedding vector,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    embedding vector
 );
 
-CREATE INDEX IF NOT EXISTS idx_llm_memory_entries_tsv
-    ON llm_memory_entries USING GIN (search_tsv);
+CREATE INDEX IF NOT EXISTS idx_llm_notebook_chunks_tsv
+    ON llm_notebook_chunks USING GIN (search_tsv);
 
-CREATE INDEX IF NOT EXISTS idx_llm_memory_entries_col_prio
-    ON llm_memory_entries (collection_name, always_include DESC, priority DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_llm_notebook_chunks_nb_src
+    ON llm_notebook_chunks (notebook_id, source_id, chunk_index ASC);
+
+CREATE TABLE IF NOT EXISTS llm_notebook_notes (
+    id BIGSERIAL PRIMARY KEY,
+    notebook_id BIGINT NOT NULL REFERENCES llm_notebooks(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    note_type TEXT NOT NULL DEFAULT 'note',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_notebook_notes_nb_id
+    ON llm_notebook_notes (notebook_id, id DESC);
 """.strip()
 
 
@@ -317,28 +350,51 @@ def _parse_vector_text(raw: str | None) -> list[float] | None:
     return [float(part) for part in stripped.split(",")]
 
 
-def _row_to_memory_collection(row: tuple[Any, ...]) -> MemoryCollectionRecord:
-    return MemoryCollectionRecord(
-        collection_name=row[0],
-        title=row[1],
+def _row_to_notebook(row: tuple[Any, ...]) -> NotebookRecord:
+    return NotebookRecord(
+        id=int(row[0]),
+        title=str(row[1]),
         description=str(row[2] or ""),
-        enabled=bool(row[3]),
-        entry_count=int(row[4] or 0),
-        updated_at=row[5],
+        source_count=int(row[3] or 0),
+        note_count=int(row[4] or 0),
+        created_at=row[5],
+        updated_at=row[6],
     )
 
 
-def _row_to_memory_entry(row: tuple[Any, ...]) -> MemoryEntryRecord:
-    return MemoryEntryRecord(
+def _row_to_notebook_source(row: tuple[Any, ...]) -> NotebookSourceRecord:
+    return NotebookSourceRecord(
         id=int(row[0]),
-        collection_name=row[1],
-        title=row[2],
-        content=row[3],
-        keywords=[str(k) for k in row[4]] if isinstance(row[4], list) else [],
-        always_include=bool(row[5]),
-        priority=int(row[6] or 0),
-        embedding=_parse_vector_text(row[7] if isinstance(row[7], str) else None),
-        updated_at=row[8],
+        notebook_id=int(row[1]),
+        title=str(row[2]),
+        source_type=row[3],
+        content=str(row[4]),
+        enabled=bool(row[5]),
+        chunk_count=int(row[6] or 0),
+        created_at=row[7],
+    )
+
+
+def _row_to_notebook_chunk(row: tuple[Any, ...]) -> NotebookChunkRecord:
+    return NotebookChunkRecord(
+        id=int(row[0]),
+        notebook_id=int(row[1]),
+        source_id=int(row[2]),
+        chunk_index=int(row[3] or 0),
+        title=str(row[4]),
+        content=str(row[5]),
+        embedding=_parse_vector_text(row[6] if isinstance(row[6], str) else None),
+    )
+
+
+def _row_to_notebook_note(row: tuple[Any, ...]) -> NotebookNoteRecord:
+    return NotebookNoteRecord(
+        id=int(row[0]),
+        notebook_id=int(row[1]),
+        title=str(row[2]),
+        content=str(row[3]),
+        note_type=row[4],
+        created_at=row[5],
     )
 
 
@@ -380,8 +436,9 @@ def _row_to_chat_conversation(row: tuple[Any, ...]) -> ChatConversation:
         temperature=float(row[4]),
         summary=str(row[5] or ""),
         summary_through_message_id=int(row[6] or 0),
-        created_at=row[7],
-        updated_at=row[8],
+        notebook_id=int(row[7]) if row[7] is not None else None,
+        created_at=row[8],
+        updated_at=row[9],
     )
 
 
@@ -425,26 +482,49 @@ def _parse_vector_text(raw: str | None) -> list[float] | None:
     return [float(part) for part in stripped.split(",")]
 
 
-def _row_to_memory_collection(row: tuple[Any, ...]) -> MemoryCollectionRecord:
-    return MemoryCollectionRecord(
-        collection_name=row[0],
-        title=row[1],
+def _row_to_notebook(row: tuple[Any, ...]) -> NotebookRecord:
+    return NotebookRecord(
+        id=int(row[0]),
+        title=str(row[1]),
         description=str(row[2] or ""),
-        enabled=bool(row[3]),
-        entry_count=int(row[4] or 0),
-        updated_at=row[5],
+        source_count=int(row[3] or 0),
+        note_count=int(row[4] or 0),
+        created_at=row[5],
+        updated_at=row[6],
     )
 
 
-def _row_to_memory_entry(row: tuple[Any, ...]) -> MemoryEntryRecord:
-    return MemoryEntryRecord(
+def _row_to_notebook_source(row: tuple[Any, ...]) -> NotebookSourceRecord:
+    return NotebookSourceRecord(
         id=int(row[0]),
-        collection_name=row[1],
-        title=row[2],
-        content=row[3],
-        keywords=[str(k) for k in row[4]] if isinstance(row[4], list) else [],
-        always_include=bool(row[5]),
-        priority=int(row[6] or 0),
-        embedding=_parse_vector_text(row[7] if isinstance(row[7], str) else None),
-        updated_at=row[8],
+        notebook_id=int(row[1]),
+        title=str(row[2]),
+        source_type=row[3],
+        content=str(row[4]),
+        enabled=bool(row[5]),
+        chunk_count=int(row[6] or 0),
+        created_at=row[7],
+    )
+
+
+def _row_to_notebook_chunk(row: tuple[Any, ...]) -> NotebookChunkRecord:
+    return NotebookChunkRecord(
+        id=int(row[0]),
+        notebook_id=int(row[1]),
+        source_id=int(row[2]),
+        chunk_index=int(row[3] or 0),
+        title=str(row[4]),
+        content=str(row[5]),
+        embedding=_parse_vector_text(row[6] if isinstance(row[6], str) else None),
+    )
+
+
+def _row_to_notebook_note(row: tuple[Any, ...]) -> NotebookNoteRecord:
+    return NotebookNoteRecord(
+        id=int(row[0]),
+        notebook_id=int(row[1]),
+        title=str(row[2]),
+        content=str(row[3]),
+        note_type=row[4],
+        created_at=row[5],
     )

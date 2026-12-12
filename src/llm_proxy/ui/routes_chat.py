@@ -17,6 +17,7 @@ from llm_proxy.db import NodeSelector
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 from llm_proxy.ui.chat_runner import ChatTurnRunner
 from llm_proxy.ui.chat_service import ChatStreamJob, ChatStreamManager
+from llm_proxy.ui.sidebar import build_sidebar_context
 from llm_proxy.upstream import format_sse_event
 
 
@@ -30,13 +31,15 @@ async def build_chat_context(
     status_cache: Any = None,
 ) -> dict[str, Any]:
     """Assemble Chat panel template context with model options and conversation history."""
-    resolved_limit = max(1, min(500, chat_limit))
-    conversations, instances = await asyncio.gather(
-        db.list_conversations(limit=resolved_limit + 1, query=chat_query or None),
+    instances, sidebar_ctx = await asyncio.gather(
         db.list_instances(),
+        build_sidebar_context(
+            db,
+            chat_limit=chat_limit,
+            chat_query=chat_query,
+        ),
     )
-    chat_has_more = len(conversations) > resolved_limit
-    conversations = conversations[:resolved_limit]
+    conversations = sidebar_ctx["conversations"]
     catalog = build_model_catalog(instances, disambiguate_duplicates=True)
     model_options = [{"id": entry.option_id, "label": entry.label} for entry in catalog]
 
@@ -45,6 +48,7 @@ async def build_chat_context(
         active_conv = await db.get_conversation(self_conv_id)
     if active_conv is None and conversations:
         active_conv = conversations[0]
+    sidebar_ctx["active_conversation"] = active_conv
 
     messages = await db.list_chat_messages(active_conv.id) if active_conv is not None else []
     node_status_map: dict[str, tuple[bool, bool]] = {}
@@ -57,16 +61,12 @@ async def build_chat_context(
                 node_status_map[n] = snap
     return {
         "mount_path": mount_path,
-        "conversations": conversations,
-        "chat_limit": resolved_limit,
-        "chat_query": chat_query,
-        "chat_has_more": chat_has_more,
-        "active_conversation": active_conv,
+        "active_tab": "chat",
+        **sidebar_ctx,
         "messages": messages,
         "model_options": model_options,
         "node_status_map": node_status_map,
         "mcp_servers": [s for s in await db.list_mcp_servers() if s.enabled and s.cached_tools],
-        "memory_collections": [c for c in await db.list_memory_collections() if c.enabled],
     }
 
 
@@ -86,31 +86,37 @@ def register_chat_routes(
     async def chat_sidebar_partial(
         request: Request,
         active_id: int | None = None,
+        active_notebook_id: int | None = None,
         limit: int = 50,
         q: str = "",
     ) -> HTMLResponse:
-        resolved_limit = max(1, min(500, limit))
-        conversations = await db.list_conversations(
-            limit=resolved_limit + 1,
-            query=q.strip() or None,
+        sidebar_ctx = await build_sidebar_context(
+            db,
+            chat_limit=limit,
+            chat_query=q,
         )
-        chat_has_more = len(conversations) > resolved_limit
-        conversations = conversations[:resolved_limit]
-        active_conv = (
-            await db.get_conversation(active_id)
-            if active_id is not None
-            else (conversations[0] if conversations else None)
+        conversations = sidebar_ctx["conversations"]
+        active_notebook = (
+            await db.get_notebook(active_notebook_id)
+            if active_notebook_id is not None
+            else None
         )
+        active_conv = None
+        if active_notebook is None:
+            active_conv = (
+                await db.get_conversation(active_id)
+                if active_id is not None
+                else (conversations[0] if conversations else None)
+            )
+        sidebar_ctx["active_conversation"] = active_conv
+        sidebar_ctx["active_notebook"] = active_notebook
         return templates.TemplateResponse(
             request=request,
             name="_sidebar_chats.html",
             context={
                 "mount_path": mount_path,
-                "conversations": conversations,
-                "chat_limit": resolved_limit,
-                "chat_query": q.strip(),
-                "chat_has_more": chat_has_more,
-                "active_conversation": active_conv,
+                "active_tab": "notebooks" if active_notebook is not None else "chat",
+                **sidebar_ctx,
                 "oob": False,
             },
         )
@@ -174,15 +180,15 @@ def register_chat_routes(
         cleaned_title = title.strip()[:120]
         if cleaned_title:
             await db.update_conversation(conversation_id, title=cleaned_title)
-        conversations = await db.list_conversations()
         active_conv = await db.get_conversation(conversation_id)
+        sidebar_ctx = await build_sidebar_context(db, active_conversation=active_conv)
         return templates.TemplateResponse(
             request=request,
             name="_sidebar_chats.html",
             context={
                 "mount_path": mount_path,
-                "conversations": conversations,
-                "active_conversation": active_conv,
+                "active_tab": "chat",
+                **sidebar_ctx,
                 "oob": False,
             },
         )
@@ -215,7 +221,7 @@ def register_chat_routes(
         message: str = Form(""),
         keep_awake: str | None = Form(None),
         mcp_servers: Annotated[list[str] | None, Form()] = None,
-        memory_collections: Annotated[list[str] | None, Form()] = None,
+        notebook_id: Annotated[str, Form()] = "",
     ) -> StreamingResponse:
         user_text = message.strip()
         selected_instance, chosen_model = parse_model_selection(model)
@@ -234,6 +240,8 @@ def register_chat_routes(
                 yield format_sse_event("error", {"message": "Message cannot be empty."})
                 return
 
+            parsed_notebook_id = int(notebook_id.strip()) if notebook_id.strip().isdigit() else None
+
             conv = None
             if conversation_id.strip().isdigit():
                 conv = await db.get_conversation(int(conversation_id.strip()))
@@ -244,6 +252,7 @@ def register_chat_routes(
                     model=stored_conv_model,
                     system_prompt=system_prompt,
                     temperature=temp_val,
+                    notebook_id=parsed_notebook_id,
                 )
             else:
                 updated_title = (
@@ -300,6 +309,8 @@ def register_chat_routes(
             conv_summary = conv.summary
             conv_summary_through = conv.summary_through_message_id
 
+            conv_notebook_id = conv.notebook_id if conv.notebook_id is not None else parsed_notebook_id
+
             async def _run_background(job: ChatStreamJob) -> None:
                 await runner.run(
                     job,
@@ -313,7 +324,7 @@ def register_chat_routes(
                     temperature=temp_val,
                     keep_awake=keep_awake is not None,
                     mcp_servers=mcp_servers,
-                    memory_collections=memory_collections,
+                    notebook_id=conv_notebook_id,
                 )
 
             job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
@@ -340,7 +351,6 @@ def register_chat_routes(
         temperature: str,
         keep_awake: str | None,
         mcp_servers: list[str] | None = None,
-        memory_collections: list[str] | None = None,
     ) -> StreamingResponse:
         """Create a fresh assistant message for an existing conversation and stream SSE."""
         try:
@@ -394,7 +404,7 @@ def register_chat_routes(
                     temperature=temp_val,
                     keep_awake=keep_awake is not None,
                     mcp_servers=mcp_servers,
-                    memory_collections=memory_collections,
+                    notebook_id=conv.notebook_id,
                 )
 
             job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)

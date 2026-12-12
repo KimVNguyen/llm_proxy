@@ -165,19 +165,6 @@
           </div>
         </div>
         {% endif %}
-        {% if memory_collections %}
-        <div class="field">
-          <span>Memory Collections</span>
-          <div class="mcp-toggle-list">
-            {% for col in memory_collections %}
-            <label class="checkbox-field">
-              <input type="checkbox" name="memory_collections" value="{{ col.collection_name }}">
-              <span>{{ col.title }} ({{ col.entry_count }})</span>
-            </label>
-            {% endfor %}
-          </div>
-        </div>
-        {% endif %}
       </div>
     </div>
 

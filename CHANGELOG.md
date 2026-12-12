@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-12
+
+### Added
+- **Gemini / NotebookLM-Style Notebooks Workspace (Unified Sidebar):**
+  - Unified **Chats** and **Notebooks** inside the main navigation sidebar (consolidated `+ New ▾` dropdown for `New Chat` and `New Notebook`, live search filtering, inline notebook/chat rename, delete, and isolated standalone vs. notebook conversation histories).
+  - Dedicated 3-pane workspace (`/ui/?tab=notebooks&notebook_id=...`): **Sources** (upload `.md`/`.txt`/`.pdf` or paste text with per-source enable/disable checkboxes), **Notebook Chat** (scoped conversations with `[1]`, `[2]` grounded citations and collapsible `Sources used (N)` pills), and **Notes & Studio** (one-click **Summarize**, **FAQ**, **Briefing** generation + pinned notes).
+  - Multi-layer upload security gauntlet in `src/llm_proxy/notebooks_rag.py` (filename traversal/null-byte checks, 5 MiB limit, executable/archive magic-byte rejection, PDF active-content blocking for `/JavaScript`/`/JS`/`/Launch`/`/EmbeddedFile`/`/OpenAction`/`/AA`/`/RichMedia`, page cap, and decompression-bomb char cap).
+  - PostgreSQL schema (`llm_notebooks`, `llm_notebook_sources`, `llm_notebook_chunks` with `tsvector` GIN + `pgvector`, `llm_notebook_notes`, and `llm_chat_conversations.notebook_id`) and Bearer-authenticated `/api/notebooks` CRUD + upload API.
+
+### Removed
+- Replaced the earlier `llm_memory_collections` / `llm_memory_entries` prototype with the Notebooks workspace.
+
 ## [0.3.1] - 2026-12-12
 
 ### Added
@@ -69,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Side-bar / composer polish, inline node status badges (`Waking` / `Online` / `Sleeping`), consolidated `Export` dropdown, and `SECURITY.md` / MIT `LICENSE`.
 - Security hardening (CSP/CSRF, trusted-proxy auth, rate limiting, audit log, URL/IP/path error scrubbing, placeholder-secret rejection) and WCAG 2.1 AA accessibility support.
 
+[0.4.0]: https://github.com/KimVNguyen/llm_proxy/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/KimVNguyen/llm_proxy/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/KimVNguyen/llm_proxy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.3...v0.2.0

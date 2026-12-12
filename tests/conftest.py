@@ -20,15 +20,18 @@ from llm_proxy.models import (
     McpServerNotFoundError,
     McpServerRecord,
     McpServerUpsertRequest,
-    MemoryCollectionNotFoundError,
-    MemoryCollectionRecord,
-    MemoryCollectionUpsertRequest,
-    MemoryEntryRecord,
-    MemoryEntryUpsertRequest,
     NodeLease,
     NodeNotFoundError,
     NodeRecord,
     NodeUpsertRequest,
+    NotebookChunkRecord,
+    NotebookNoteCreateRequest,
+    NotebookNoteRecord,
+    NotebookNotFoundError,
+    NotebookRecord,
+    NotebookSourceCreateRequest,
+    NotebookSourceRecord,
+    NotebookUpsertRequest,
     RequestRecord,
     normalize_instance_model_catalog,
     sanitize_model_name,
@@ -120,9 +123,14 @@ class FakeDatabase:
         self.instance_upstream_models: dict[str, dict[str, str]] = {}
         self.mcp_servers: dict[str, McpServerRecord] = {}
         self.mcp_server_api_keys: dict[str, str] = {}
-        self.memory_collections: dict[str, MemoryCollectionRecord] = {}
-        self.memory_entries: dict[str, list[MemoryEntryRecord]] = {}
-        self._next_memory_entry_id = 1
+        self.notebooks: dict[int, NotebookRecord] = {}
+        self.notebook_sources: dict[int, list[NotebookSourceRecord]] = {}
+        self.notebook_chunks: dict[int, list[NotebookChunkRecord]] = {}
+        self.notebook_notes: dict[int, list[NotebookNoteRecord]] = {}
+        self._next_notebook_id = 1
+        self._next_source_id = 1
+        self._next_chunk_id = 1
+        self._next_note_id = 1
         for inst in initial_instances or []:
             self.instances[inst.instance_name] = inst
         self.leases: dict[UUID, NodeLease] = {}
@@ -284,6 +292,7 @@ class FakeDatabase:
         model: str = "",
         system_prompt: str = "",
         temperature: float = 0.7,
+        notebook_id: int | None = None,
     ) -> ChatConversation:
         now = self.now_fn()
         conv_id = self._next_conv_id
@@ -294,6 +303,7 @@ class FakeDatabase:
             model=sanitize_model_name(model),
             system_prompt=system_prompt,
             temperature=temperature,
+            notebook_id=notebook_id,
             created_at=now,
             updated_at=now,
         )
@@ -306,12 +316,18 @@ class FakeDatabase:
         limit: int = 50,
         offset: int = 0,
         query: str | None = None,
+        notebook_id: int | None = None,
+        standalone_only: bool = False,
     ) -> list[ChatConversation]:
         items = sorted(
             self.conversations.values(),
             key=lambda c: (c.updated_at, c.id),
             reverse=True,
         )
+        if notebook_id is not None:
+            items = [c for c in items if c.notebook_id == notebook_id]
+        elif standalone_only:
+            items = [c for c in items if c.notebook_id is None]
         q = (query or "").strip().lower()
         if q:
             items = [c for c in items if q in c.title.lower()]
@@ -814,122 +830,158 @@ class FakeDatabase:
         self.mcp_servers[server_name] = updated
         return updated
 
-    async def upsert_memory_collection(
-        self,
-        collection_name: str,
-        payload: MemoryCollectionUpsertRequest,
-    ) -> MemoryCollectionRecord:
-        existing_entries = self.memory_entries.get(collection_name, [])
-        record = MemoryCollectionRecord(
-            collection_name=collection_name,
+    async def create_notebook(self, payload: NotebookUpsertRequest) -> NotebookRecord:
+        now = self.now_fn()
+        nb_id = self._next_notebook_id
+        self._next_notebook_id += 1
+        nb = NotebookRecord(
+            id=nb_id,
             title=payload.title,
             description=payload.description.strip(),
-            enabled=payload.enabled,
-            entry_count=len(existing_entries),
-            updated_at=self.now_fn(),
+            created_at=now,
+            updated_at=now,
         )
-        self.memory_collections[collection_name] = record
-        self.memory_entries.setdefault(collection_name, [])
-        return record
+        self.notebooks[nb_id] = nb
+        self.notebook_sources[nb_id] = []
+        self.notebook_chunks[nb_id] = []
+        self.notebook_notes[nb_id] = []
+        return nb
 
-    async def get_memory_collection(
+    async def update_notebook(
         self,
-        collection_name: str,
-    ) -> MemoryCollectionRecord | None:
-        col = self.memory_collections.get(collection_name)
-        if col is None:
+        notebook_id: int,
+        payload: NotebookUpsertRequest,
+    ) -> NotebookRecord | None:
+        existing = self.notebooks.get(notebook_id)
+        if existing is None:
             return None
-        return col.model_copy(
-            update={"entry_count": len(self.memory_entries.get(collection_name, []))}
+        updated = existing.model_copy(
+            update={
+                "title": payload.title,
+                "description": payload.description.strip(),
+                "updated_at": self.now_fn(),
+            }
+        )
+        self.notebooks[notebook_id] = updated
+        return await self.get_notebook(notebook_id)
+
+    async def get_notebook(self, notebook_id: int) -> NotebookRecord | None:
+        nb = self.notebooks.get(notebook_id)
+        if nb is None:
+            return None
+        return nb.model_copy(
+            update={
+                "source_count": len(self.notebook_sources.get(notebook_id, [])),
+                "note_count": len(self.notebook_notes.get(notebook_id, [])),
+            }
         )
 
-    async def list_memory_collections(self) -> list[MemoryCollectionRecord]:
-        return [
-            self.memory_collections[name].model_copy(
-                update={"entry_count": len(self.memory_entries.get(name, []))}
-            )
-            for name in sorted(self.memory_collections)
-        ]
+    async def list_notebooks(self) -> list[NotebookRecord]:
+        items = [await self.get_notebook(nid) for nid in self.notebooks]
+        return sorted(
+            [n for n in items if n is not None],
+            key=lambda n: (n.updated_at, n.id),
+            reverse=True,
+        )
 
-    async def delete_memory_collection(self, collection_name: str) -> bool:
-        self.memory_entries.pop(collection_name, None)
-        return self.memory_collections.pop(collection_name, None) is not None
+    async def delete_notebook(self, notebook_id: int) -> bool:
+        self.notebook_sources.pop(notebook_id, None)
+        self.notebook_chunks.pop(notebook_id, None)
+        self.notebook_notes.pop(notebook_id, None)
+        return self.notebooks.pop(notebook_id, None) is not None
 
-    async def upsert_memory_entry(
+    async def add_notebook_source(
         self,
-        collection_name: str,
-        payload: MemoryEntryUpsertRequest,
-        *,
-        entry_id: int | None = None,
-    ) -> MemoryEntryRecord:
-        if collection_name not in self.memory_collections:
-            raise MemoryCollectionNotFoundError(f"Unknown memory collection: {collection_name}")
-        entries = self.memory_entries.setdefault(collection_name, [])
-        clean_keywords = [k.strip().lower() for k in payload.keywords if k.strip()]
-        if entry_id is not None:
-            for idx, existing in enumerate(entries):
-                if existing.id == entry_id:
-                    updated = existing.model_copy(
-                        update={
-                            "title": payload.title,
-                            "content": payload.content,
-                            "keywords": clean_keywords,
-                            "always_include": payload.always_include,
-                            "priority": payload.priority,
-                            "updated_at": self.now_fn(),
-                        }
-                    )
-                    entries[idx] = updated
-                    return updated
-            raise MemoryCollectionNotFoundError(
-                f"Unknown memory entry {entry_id} in {collection_name}"
+        notebook_id: int,
+        payload: NotebookSourceCreateRequest,
+    ) -> NotebookSourceRecord:
+        from llm_proxy.notebooks_rag import chunk_document_text
+
+        if notebook_id not in self.notebooks:
+            raise NotebookNotFoundError(f"Unknown notebook: {notebook_id}")
+        src_id = self._next_source_id
+        self._next_source_id += 1
+        chunks = chunk_document_text(payload.title, payload.content)
+        chunk_list = self.notebook_chunks.setdefault(notebook_id, [])
+        for idx, (c_title, c_body) in enumerate(chunks):
+            cid = self._next_chunk_id
+            self._next_chunk_id += 1
+            chunk_list.append(
+                NotebookChunkRecord(
+                    id=cid,
+                    notebook_id=notebook_id,
+                    source_id=src_id,
+                    chunk_index=idx,
+                    title=c_title,
+                    content=c_body,
+                )
             )
-        new_id = self._next_memory_entry_id
-        self._next_memory_entry_id += 1
-        created = MemoryEntryRecord(
-            id=new_id,
-            collection_name=collection_name,
+        src = NotebookSourceRecord(
+            id=src_id,
+            notebook_id=notebook_id,
             title=payload.title,
+            source_type=payload.source_type,
             content=payload.content,
-            keywords=clean_keywords,
-            always_include=payload.always_include,
-            priority=payload.priority,
-            embedding=None,
-            updated_at=self.now_fn(),
+            enabled=payload.enabled,
+            chunk_count=len(chunks),
+            created_at=self.now_fn(),
         )
-        entries.append(created)
-        return created
+        self.notebook_sources.setdefault(notebook_id, []).append(src)
+        return src
 
-    async def list_memory_entries(self, collection_name: str) -> list[MemoryEntryRecord]:
-        entries = list(self.memory_entries.get(collection_name, []))
-        return sorted(entries, key=lambda e: (not e.always_include, -e.priority, e.id))
+    async def list_notebook_sources(self, notebook_id: int) -> list[NotebookSourceRecord]:
+        return list(self.notebook_sources.get(notebook_id, []))
 
-    async def delete_memory_entry(self, collection_name: str, entry_id: int) -> bool:
-        entries = self.memory_entries.get(collection_name, [])
-        remaining = [e for e in entries if e.id != entry_id]
-        if len(remaining) == len(entries):
+    async def set_notebook_source_enabled(
+        self,
+        notebook_id: int,
+        source_id: int,
+        enabled: bool,
+    ) -> NotebookSourceRecord | None:
+        sources = self.notebook_sources.get(notebook_id, [])
+        for idx, src in enumerate(sources):
+            if src.id == source_id:
+                updated = src.model_copy(update={"enabled": enabled})
+                sources[idx] = updated
+                return updated
+        return None
+
+    async def delete_notebook_source(self, notebook_id: int, source_id: int) -> bool:
+        sources = self.notebook_sources.get(notebook_id, [])
+        remaining = [s for s in sources if s.id != source_id]
+        if len(remaining) == len(sources):
             return False
-        self.memory_entries[collection_name] = remaining
+        self.notebook_sources[notebook_id] = remaining
+        self.notebook_chunks[notebook_id] = [
+            c for c in self.notebook_chunks.get(notebook_id, []) if c.source_id != source_id
+        ]
         return True
 
-    async def set_memory_entry_embedding(
+    async def list_notebook_chunks(
         self,
-        entry_id: int,
-        embedding: list[float],
-    ) -> None:
-        for entries in self.memory_entries.values():
-            for idx, entry in enumerate(entries):
-                if entry.id == entry_id:
-                    entries[idx] = entry.model_copy(update={"embedding": list(embedding)})
+        notebook_id: int,
+        *,
+        source_id: int | None = None,
+    ) -> list[NotebookChunkRecord]:
+        chunks = self.notebook_chunks.get(notebook_id, [])
+        if source_id is not None:
+            return [c for c in chunks if c.source_id == source_id]
+        return list(chunks)
+
+    async def set_notebook_chunk_embedding(self, chunk_id: int, embedding: list[float]) -> None:
+        for chunks in self.notebook_chunks.values():
+            for idx, ch in enumerate(chunks):
+                if ch.id == chunk_id:
+                    chunks[idx] = ch.model_copy(update={"embedding": list(embedding)})
                     return
 
-    async def search_memory_entries_lexical(
+    async def search_notebook_chunks_lexical(
         self,
-        collection_names: list[str],
+        notebook_id: int,
         query: str,
         *,
         limit: int = 20,
-    ) -> list[tuple[MemoryEntryRecord, float]]:
+    ) -> list[tuple[NotebookChunkRecord, float]]:
         tokens = {
             tok.strip(".,!?;:\"'()[]{}").lower()
             for tok in query.split()
@@ -937,18 +989,50 @@ class FakeDatabase:
         }
         if not tokens:
             return []
-        scored: list[tuple[MemoryEntryRecord, float]] = []
-        for name in collection_names:
-            col = self.memory_collections.get(name)
-            if col is None or not col.enabled:
+        enabled_ids = {
+            s.id for s in self.notebook_sources.get(notebook_id, []) if s.enabled
+        }
+        scored: list[tuple[NotebookChunkRecord, float]] = []
+        for ch in self.notebook_chunks.get(notebook_id, []):
+            if ch.source_id not in enabled_ids:
                 continue
-            for entry in self.memory_entries.get(name, []):
-                haystack = f"{entry.title} {entry.content}".lower()
-                hits = sum(1 for t in tokens if t in haystack)
-                if hits > 0:
-                    scored.append((entry, float(hits) / len(tokens)))
-        scored.sort(key=lambda item: (-item[1], -item[0].priority, item[0].id))
+            haystack = f"{ch.title} {ch.content}".lower()
+            hits = sum(1 for t in tokens if t in haystack)
+            if hits > 0:
+                scored.append((ch, float(hits) / len(tokens)))
+        scored.sort(key=lambda item: (-item[1], item[0].source_id, item[0].chunk_index))
         return scored[: max(1, limit)]
+
+    async def add_notebook_note(
+        self,
+        notebook_id: int,
+        payload: NotebookNoteCreateRequest,
+    ) -> NotebookNoteRecord:
+        if notebook_id not in self.notebooks:
+            raise NotebookNotFoundError(f"Unknown notebook: {notebook_id}")
+        nid = self._next_note_id
+        self._next_note_id += 1
+        note = NotebookNoteRecord(
+            id=nid,
+            notebook_id=notebook_id,
+            title=payload.title,
+            content=payload.content,
+            note_type=payload.note_type,
+            created_at=self.now_fn(),
+        )
+        self.notebook_notes.setdefault(notebook_id, []).insert(0, note)
+        return note
+
+    async def list_notebook_notes(self, notebook_id: int) -> list[NotebookNoteRecord]:
+        return list(self.notebook_notes.get(notebook_id, []))
+
+    async def delete_notebook_note(self, notebook_id: int, note_id: int) -> bool:
+        notes = self.notebook_notes.get(notebook_id, [])
+        remaining = [n for n in notes if n.id != note_id]
+        if len(remaining) == len(notes):
+            return False
+        self.notebook_notes[notebook_id] = remaining
+        return True
 
 
 class FakePowerManager:

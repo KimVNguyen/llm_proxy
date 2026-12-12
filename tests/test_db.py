@@ -346,9 +346,12 @@ async def _connect_pg_for_integration() -> tuple[Database, str]:
 
     from llm_proxy.crypto import SecretBox
 
-    dsn = os.environ.get(
-        "DATABASE_URL",
-        "postgresql://llm_proxy:llm_proxy_dev@127.0.0.1:5435/llm_proxy",
+    dsn = (
+        os.environ.get("TEST_DATABASE_URL", "").strip()
+        or os.environ.get(
+            "DATABASE_URL",
+            "postgresql://llm_proxy:llm_proxy_dev@127.0.0.1:5435/llm_proxy",
+        )
     )
     try:
         async with await psycopg.AsyncConnection.connect(dsn, connect_timeout=2) as conn:
@@ -359,6 +362,7 @@ async def _connect_pg_for_integration() -> tuple[Database, str]:
     box = SecretBox(Fernet.generate_key().decode("ascii"))
     db = Database(dsn, secret_box=box)
     await db.open()
+    await db.run_migrations()
     return db, uuid.uuid4().hex[:10]
 
 
@@ -505,18 +509,20 @@ async def test_postgres_integration_leases_slots_batch_prune_rotate_and_chat_rec
         await db.close()
 
 
-async def test_mcp_and_memory_repository_sql_paths() -> None:
-    """McpRepositoryMixin and MemoryRepositoryMixin issue expected parameterized SQL."""
+async def test_mcp_and_notebooks_repository_sql_paths() -> None:
+    """McpRepositoryMixin and NotebooksRepositoryMixin issue expected parameterized SQL."""
     from llm_proxy.models import (
         McpServerUpsertRequest,
-        MemoryCollectionUpsertRequest,
+        NotebookUpsertRequest,
     )
 
     now = datetime(2026, 12, 12, tzinfo=UTC)
     assert "CREATE TABLE IF NOT EXISTS llm_mcp_servers" in SCHEMA_SQL
     assert "CREATE EXTENSION IF NOT EXISTS vector" in SCHEMA_SQL
-    assert "CREATE TABLE IF NOT EXISTS llm_memory_collections" in SCHEMA_SQL
-    assert "CREATE TABLE IF NOT EXISTS llm_memory_entries" in SCHEMA_SQL
+    assert "CREATE TABLE IF NOT EXISTS llm_notebooks" in SCHEMA_SQL
+    assert "CREATE TABLE IF NOT EXISTS llm_notebook_sources" in SCHEMA_SQL
+    assert "CREATE TABLE IF NOT EXISTS llm_notebook_chunks" in SCHEMA_SQL
+    assert "CREATE TABLE IF NOT EXISTS llm_notebook_notes" in SCHEMA_SQL
 
     mcp_row = (
         "infravision",
@@ -532,8 +538,8 @@ async def test_mcp_and_memory_repository_sql_paths() -> None:
         False,
         now,
     )
-    mem_col_row = ("story-lore", "Story Lore", "World", True, 0, now)
-    cursor = FakeAsyncCursor(script=[[mcp_row], [], [mem_col_row], []])
+    nb_row = (1, "Story Lore", "World", 0, 0, now, now)
+    cursor = FakeAsyncCursor(script=[[mcp_row], [(1,)], [nb_row], []])
     db = Database("postgresql://user:pass@localhost/db", pool=FakeAsyncPool(cursor))
 
     saved_mcp = await db.upsert_mcp_server(
@@ -547,13 +553,12 @@ async def test_mcp_and_memory_repository_sql_paths() -> None:
     assert saved_mcp.server_name == "infravision"
     assert "INSERT INTO llm_mcp_servers" in cursor.executed[0][0]
 
-    saved_col = await db.upsert_memory_collection(
-        "story-lore",
-        MemoryCollectionUpsertRequest(title="Story Lore", description="World"),
+    saved_nb = await db.create_notebook(
+        NotebookUpsertRequest(title="Story Lore", description="World"),
     )
-    assert saved_col.collection_name == "story-lore"
-    assert "INSERT INTO llm_memory_collections" in cursor.executed[1][0]
+    assert saved_nb.id == 1
+    assert "INSERT INTO llm_notebooks" in cursor.executed[1][0]
 
-    hits = await db.search_memory_entries_lexical(["story-lore"], "aldervale")
+    hits = await db.search_notebook_chunks_lexical(1, "aldervale")
     assert hits == []
     assert "websearch_to_tsquery" in cursor.executed[3][0]

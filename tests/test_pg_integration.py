@@ -10,9 +10,10 @@ from llm_proxy.db import Database
 from llm_proxy.models import (
     InstanceUpsertRequest,
     McpServerUpsertRequest,
-    MemoryCollectionUpsertRequest,
-    MemoryEntryUpsertRequest,
     NodeUpsertRequest,
+    NotebookNoteCreateRequest,
+    NotebookSourceCreateRequest,
+    NotebookUpsertRequest,
 )
 from llm_proxy.worker import create_procrastinate_app, ensure_procrastinate_schema
 
@@ -35,7 +36,7 @@ async def test_postgres_migrations_crud_pgvector_tsvector_and_procrastinate() ->
     node_name = f"int-node-{suffix}"
     inst_name = f"int-inst-{suffix}"
     mcp_name = f"int-mcp-{suffix}"
-    col_name = f"int-col-{suffix}"
+    nb_id: int | None = None
 
     await db.open()
     try:
@@ -82,24 +83,30 @@ async def test_postgres_migrations_crud_pgvector_tsvector_and_procrastinate() ->
         assert await db.get_mcp_server_api_key(mcp_name) == "mcp-secret-456"
         await db.set_mcp_server_tools(mcp_name, [{"name": "get_metrics", "description": "Metrics"}])
 
-        await db.upsert_memory_collection(
-            col_name,
-            MemoryCollectionUpsertRequest(title="Integration Lore", enabled=True),
-        )
-        entry = await db.upsert_memory_entry(
-            col_name,
-            MemoryEntryUpsertRequest(
+        nb = await db.create_notebook(NotebookUpsertRequest(title=f"Integration NB {suffix}"))
+        nb_id = nb.id
+        src = await db.add_notebook_source(
+            nb.id,
+            NotebookSourceCreateRequest(
                 title="Harbor Charter",
                 content="Aldervale harbor is guarded by twin stone lighthouses.",
-                keywords=["aldervale", "harbor"],
+                source_type="markdown",
             ),
         )
-        await db.set_memory_entry_embedding(entry.id, [0.1, 0.2, 0.3])
-        hits = await db.search_memory_entries_lexical([col_name], "stone lighthouses")
+        chunks = await db.list_notebook_chunks(nb.id, source_id=src.id)
+        await db.set_notebook_chunk_embedding(chunks[0].id, [0.1, 0.2, 0.3])
+        hits = await db.search_notebook_chunks_lexical(nb.id, "stone lighthouses")
         assert len(hits) == 1
-        assert hits[0][0].id == entry.id
+        assert hits[0][0].source_id == src.id
+
+        note = await db.add_notebook_note(
+            nb.id,
+            NotebookNoteCreateRequest(title="Summary", content="Lighthouses guard Aldervale."),
+        )
+        assert note.notebook_id == nb.id
     finally:
-        await db.delete_memory_collection(col_name)
+        if nb_id is not None:
+            await db.delete_notebook(nb_id)
         await db.delete_mcp_server(mcp_name)
         await db.delete_instance(inst_name)
         await db.delete_node(node_name)

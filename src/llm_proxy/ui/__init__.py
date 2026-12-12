@@ -30,8 +30,12 @@ from llm_proxy.ui.routes_logs import (
     register_logs_routes,
 )
 from llm_proxy.ui.routes_mcp import build_mcp_context, register_mcp_routes
-from llm_proxy.ui.routes_memory import build_memory_context, register_memory_routes
 from llm_proxy.ui.routes_nodes import build_nodes_context, register_nodes_routes
+from llm_proxy.ui.routes_notebooks import (
+    build_notebooks_context,
+    register_notebooks_routes,
+)
+from llm_proxy.ui.sidebar import build_sidebar_context
 from llm_proxy.ui.status_cache import StatusSnapshotCache
 
 _UI_ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -91,9 +95,10 @@ def mount_ui(
         request: Request,
         tab: str = "chat",
         conversation_id: int | None = None,
+        notebook_id: int | None = None,
     ) -> HTMLResponse:
         active_tab = (
-            tab if tab in {"chat", "nodes", "requests", "batch", "mcp", "memory"} else "chat"
+            tab if tab in {"chat", "nodes", "requests", "batch", "mcp", "notebooks"} else "chat"
         )
         context: dict[str, Any] = {
             "mount_path": mount_path,
@@ -111,8 +116,10 @@ def mount_ui(
             "model_options": [],
             "node_status_map": {},
             "mcp_servers": [],
-            "memory_collections": [],
-            "memory_entries_map": {},
+            "notebooks": [],
+            "active_notebook": None,
+            "notebook_sources": [],
+            "notebook_notes": [],
             "batch_jobs": [],
             "batch_model_options": [],
             "default_batch_model": "",
@@ -133,7 +140,7 @@ def mount_ui(
                     mount_path=mount_path,
                 )
             )
-            context["conversations"] = await db.list_conversations()
+            context.update(await build_sidebar_context(db))
         elif active_tab == "chat":
             context.update(
                 await build_chat_context(
@@ -152,16 +159,21 @@ def mount_ui(
                     status=None,
                 )
             )
-            context["conversations"] = await db.list_conversations()
+            context.update(await build_sidebar_context(db))
         elif active_tab == "batch":
             context.update(await build_batch_context(db, mount_path=mount_path))
-            context["conversations"] = await db.list_conversations()
+            context.update(await build_sidebar_context(db))
         elif active_tab == "mcp":
             context.update(await build_mcp_context(db, settings, mount_path=mount_path))
-            context["conversations"] = await db.list_conversations()
-        elif active_tab == "memory":
-            context.update(await build_memory_context(db, mount_path=mount_path))
-            context["conversations"] = await db.list_conversations()
+            context.update(await build_sidebar_context(db))
+        elif active_tab == "notebooks":
+            context.update(
+                await build_notebooks_context(
+                    db,
+                    mount_path=mount_path,
+                    notebook_id=notebook_id,
+                )
+            )
         return templates.TemplateResponse(request=request, name="base.html", context=context)
 
     register_nodes_routes(
@@ -196,9 +208,11 @@ def mount_ui(
         templates=templates,
         mount_path=mount_path,
     )
-    register_memory_routes(
+    register_notebooks_routes(
         router,
         db=db,
+        power_manager=power_manager,
+        settings=settings,
         templates=templates,
         mount_path=mount_path,
     )

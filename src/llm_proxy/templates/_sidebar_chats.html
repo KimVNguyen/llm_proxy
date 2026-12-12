@@ -1,36 +1,84 @@
 <div id="sidebar-chats"
      class="sidebar-chats"
      {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
-  <button type="button"
-          class="new-chat-btn"
-          hx-post="{{ mount_path }}/partials/chat/new"
-          hx-target="#tab-content"
-          hx-push-url="{{ mount_path }}/?tab=chat"
-          hx-disabled-elt="this">
-    <span>+ New Chat</span>
-  </button>
+  <details id="sidebar-new-menu" class="sidebar-new-menu">
+    <summary class="new-chat-btn sidebar-new-summary" aria-label="Create new chat or notebook">
+      <span>+ New &#9662;</span>
+    </summary>
+    <div class="sidebar-new-dropdown" role="menu">
+      <button type="button"
+              role="menuitem"
+              class="sidebar-new-item sidebar-new-chat-item"
+              aria-label="New Chat"
+              hx-post="{{ mount_path }}/partials/chat/new"
+              hx-target="#tab-content"
+              hx-push-url="{{ mount_path }}/?tab=chat"
+              hx-disabled-elt="this">New Chat</button>
+      <button type="button"
+              role="menuitem"
+              class="sidebar-new-item new-notebook-btn"
+              aria-label="New Notebook"
+              hx-post="{{ mount_path }}/partials/notebooks/new"
+              hx-target="#tab-content"
+              hx-disabled-elt="this">New Notebook</button>
+    </div>
+  </details>
 
-  {% if conversations or chat_query %}
+  {% if conversations or notebooks or chat_query %}
     <input type="search"
            id="sidebar-chat-search"
            name="q"
            value="{{ chat_query or '' }}"
            class="sidebar-search"
-           placeholder="Search chats…"
-           aria-label="Filter conversations"
+           placeholder="Search chats &amp; notebooks…"
+           aria-label="Filter chats and notebooks"
            hx-get="{{ mount_path }}/partials/chat/sidebar"
            hx-target="#sidebar-chats"
            hx-swap="outerHTML"
            hx-sync="this:replace"
            hx-trigger="input changed delay:300ms, search"
-           hx-vals='{"active_id": "{{ active_conversation.id if active_conversation else "" }}", "limit": "{{ chat_limit or 50 }}"}'>
+           hx-vals='{"active_id": "{{ active_conversation.id if active_conversation else "" }}", "active_notebook_id": "{{ active_notebook.id if active_notebook else "" }}", "limit": "{{ chat_limit or 50 }}"}'>
+  {% endif %}
+
+  {% set is_notebook_view = (active_tab == 'notebooks') or (active_notebook is not none) %}
+
+  {% if notebooks %}
+    <div class="sidebar-section">Notebooks</div>
+    <div class="sidebar-notebook-list">
+      {% for nb in notebooks %}
+        <div class="sidebar-chat-item sidebar-notebook-item {% if is_notebook_view and active_notebook and nb.id == active_notebook.id %}active{% endif %}">
+          <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}"
+             class="sidebar-chat-link sidebar-notebook-link"
+             {% if is_notebook_view and active_notebook and nb.id == active_notebook.id %}aria-current="true"{% endif %}
+             hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}"
+             hx-target="#tab-content"
+             hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}">{{ nb.title }}</a>
+          <button type="button"
+                  class="sidebar-chat-rename sidebar-notebook-rename"
+                  title="Rename notebook"
+                  aria-label="Rename notebook: {{ nb.title }}"
+                  data-notebook-id="{{ nb.id }}"
+                  data-notebook-title="{{ nb.title }}">&#9998;</button>
+          <button type="button"
+                  class="sidebar-chat-del"
+                  title="Delete notebook"
+                  aria-label="Delete notebook: {{ nb.title }}"
+                  hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/delete"
+                  hx-target="#tab-content"
+                  hx-confirm="Delete this notebook?">&times;</button>
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  {% if conversations %}
     <div class="sidebar-section">Recent</div>
     <div class="sidebar-chat-list">
       {% for conv in conversations %}
-        <div class="sidebar-chat-item {% if active_conversation and conv.id == active_conversation.id %}active{% endif %}">
+        <div class="sidebar-chat-item {% if (not is_notebook_view) and active_conversation and conv.id == active_conversation.id %}active{% endif %}">
           <a href="{{ mount_path }}/?tab=chat&amp;conversation_id={{ conv.id }}"
              class="sidebar-chat-link"
-             {% if active_conversation and conv.id == active_conversation.id %}aria-current="true"{% endif %}
+             {% if (not is_notebook_view) and active_conversation and conv.id == active_conversation.id %}aria-current="true"{% endif %}
              hx-get="{{ mount_path }}/partials/chat?conversation_id={{ conv.id }}"
              hx-target="#tab-content"
              hx-push-url="{{ mount_path }}/?tab=chat&amp;conversation_id={{ conv.id }}">{{ conv.title }}</a>
@@ -53,7 +101,7 @@
         <button type="button"
                 class="btn btn-secondary btn-sm"
                 style="margin-top: 6px; width: 100%;"
-                hx-get="{{ mount_path }}/partials/chat/sidebar?limit={{ (chat_limit or 50) + 50 }}&amp;q={{ (chat_query or '') | urlencode }}&amp;active_id={{ active_conversation.id if active_conversation else '' }}"
+                hx-get="{{ mount_path }}/partials/chat/sidebar?limit={{ (chat_limit or 50) + 50 }}&amp;q={{ (chat_query or '') | urlencode }}&amp;active_id={{ active_conversation.id if active_conversation else '' }}&amp;active_notebook_id={{ active_notebook.id if active_notebook else '' }}"
                 hx-target="#sidebar-chats"
                 hx-swap="outerHTML">Load more</button>
       {% endif %}

@@ -1,11 +1,8 @@
 name: CI/CD Pipeline
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
-    branches: [main]
+  # Automatic GitHub Actions triggers disabled; run manually or via Infravision.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
