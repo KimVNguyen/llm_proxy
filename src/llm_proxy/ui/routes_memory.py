@@ -39,6 +39,14 @@ async def build_memory_context(
     }
 
 
+def _clean_form_error(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        errors = exc.errors()
+        if errors:
+            return str(errors[0].get("msg", "Invalid input"))
+    return str(exc)
+
+
 def register_memory_routes(
     router: APIRouter,
     *,
@@ -82,7 +90,7 @@ def register_memory_routes(
                 enabled=enabled,
             )
         except (ValueError, ValidationError) as exc:
-            return await _render_panel(request, error=str(exc))
+            return await _render_panel(request, error=_clean_form_error(exc))
 
         await db.upsert_memory_collection(col_name, payload)
         await db.record_audit_event(
@@ -142,7 +150,7 @@ def register_memory_routes(
             )
             saved = await db.upsert_memory_entry(col_name, payload)
         except (ValueError, ValidationError, MemoryCollectionNotFoundError) as exc:
-            return await _render_panel(request, error=str(exc))
+            return await _render_panel(request, error=_clean_form_error(exc))
 
         await db.record_audit_event(
             actor=actor_from_request(request),

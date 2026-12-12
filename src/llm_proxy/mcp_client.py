@@ -7,9 +7,15 @@ from typing import Any
 
 import httpx
 
-from llm_proxy.models import LLMProxyError, McpServerRecord, sanitize_error_text
+from llm_proxy.models import (
+    LLMProxyError,
+    McpServerRecord,
+    is_forbidden_stdio_env_key,
+    sanitize_error_text,
+)
 
 _MAX_TOOL_RESULT_CHARS = 32_768
+_MAX_RPC_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 class McpClientError(LLMProxyError):
@@ -27,10 +33,24 @@ def build_mcp_headers(api_key: str = "") -> dict[str, str]:
     return headers
 
 
+def _extract_jsonrpc_result(payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate and extract the result dict from a JSON-RPC 2.0 response payload."""
+    if "error" in payload and payload["error"] is not None:
+        err = payload["error"]
+        msg = err.get("message", "MCP tool error") if isinstance(err, dict) else str(err)
+        raise McpClientError(sanitize_error_text(str(msg)) or "MCP tool error")
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        raise McpClientError("MCP server response missing JSON-RPC result")
+    return result
+
+
 def _parse_jsonrpc_response(resp: httpx.Response) -> dict[str, Any]:
-    """Parse a JSON-RPC 2.0 response from JSON or SSE body."""
+    """Parse a bounded JSON-RPC 2.0 response from JSON or SSE body."""
     if resp.status_code >= 400:
         raise McpClientError(f"MCP server returned HTTP {resp.status_code}")
+    if len(resp.content) > _MAX_RPC_RESPONSE_BYTES:
+        raise McpClientError("MCP server response exceeded maximum allowed size")
     content_type = resp.headers.get("content-type", "").lower()
     payload: dict[str, Any] | None = None
     if "text/event-stream" in content_type:
@@ -40,7 +60,10 @@ def _parse_jsonrpc_response(resp: httpx.Response) -> dict[str, Any]:
             raw_data = line[5:].strip()
             if not raw_data or raw_data == "[DONE]":
                 continue
-            candidate = json.loads(raw_data)
+            try:
+                candidate = json.loads(raw_data)
+            except json.JSONDecodeError:
+                continue
             if isinstance(candidate, dict) and ("result" in candidate or "error" in candidate):
                 payload = candidate
                 break
@@ -51,14 +74,7 @@ def _parse_jsonrpc_response(resp: httpx.Response) -> dict[str, Any]:
 
     if payload is None:
         raise McpClientError("MCP server returned an invalid JSON-RPC payload")
-    if "error" in payload and payload["error"] is not None:
-        err = payload["error"]
-        msg = err.get("message", "MCP tool error") if isinstance(err, dict) else str(err)
-        raise McpClientError(sanitize_error_text(str(msg)) or "MCP tool error")
-    result = payload.get("result")
-    if not isinstance(result, dict):
-        raise McpClientError("MCP server response missing JSON-RPC result")
-    return result
+    return _extract_jsonrpc_result(payload)
 
 
 async def _stdio_jsonrpc_call(
@@ -71,7 +87,7 @@ async def _stdio_jsonrpc_call(
     """Execute a single-shot JSON-RPC request over a scrubbed stdio subprocess."""
     env: dict[str, str] = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")}
     for key in server.env_keys:
-        if key in os.environ:
+        if not is_forbidden_stdio_env_key(key) and key in os.environ:
             env[key] = os.environ[key]
 
     proc = await asyncio.create_subprocess_exec(
@@ -79,7 +95,7 @@ async def _stdio_jsonrpc_call(
         *server.args,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
         env=env,
     )
     try:
@@ -112,14 +128,7 @@ async def _stdio_jsonrpc_call(
                     continue
                 msg = json.loads(line)
                 if isinstance(msg, dict) and msg.get("id") == 1:
-                    if msg.get("error") is not None:
-                        err = msg["error"]
-                        err_msg = err.get("message", "MCP tool error") if isinstance(err, dict) else str(err)
-                        raise McpClientError(sanitize_error_text(str(err_msg)) or "MCP tool error")
-                    result = msg.get("result")
-                    if not isinstance(result, dict):
-                        raise McpClientError("MCP stdio response missing result object")
-                    return result
+                    return _extract_jsonrpc_result(msg)
 
         return await asyncio.wait_for(_read_result(), timeout=timeout_seconds)
     finally:

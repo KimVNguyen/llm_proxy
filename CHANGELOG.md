@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-12
+
+### Added
+- Staged GitHub Actions CI/CD pipeline (`.github/workflows/ci.yml`): `fast-gate` (`ruff` + unit/BDD/smoke), `integration-postgres` (`pgvector/pgvector:pg16`), `browser-e2e` (Playwright Chromium), `security-scan` (`gitleaks` + `pip-audit`), `container-smoke` (`runtime` Docker build + `trivy` + live `/healthz` & `/ui/` check), and `release-ready` gate.
+- Real PostgreSQL + `pgvector` integration test suite (`tests/test_pg_integration.py`, `@pytest.mark.integration`).
+- Playwright UI/CSP/layout/A11Y validation test (`test_playwright_ui_validation_tabs_alerts_layout_and_a11y` in `tests/test_browser_e2e.py`) and regression assertions for alerts and embeddings.
+
+### Fixed
+- Ambiguous `collection_name` column reference in `MemoryRepositoryMixin.search_memory_entries_lexical` (`src/llm_proxy/db/memory.py`) caught by the new `pgvector` integration test.
+- `alert_box(message, kind)` argument order and empty-message guards in `_mcp_panel.html` and `_memory_panel.html`.
+- CSP `EvalError` (`htmx:evalDisallowedError`) on `hx-trigger` auto-refresh filters in `_batch_jobs_list.html` / `_nodes_cards.html` (moved to `htmx:beforeRequest` in `ui.js` with `allowEval: false` in `base.html`) and Chromium `v`-flag regex escaping in slug `pattern` attributes.
+- Blocked reserved `LLM_PROXY_*`, `DATABASE_URL`, `POSTGRES_*`, `SSH_*`, `AWS_*`, and `LD_*` env keys from `stdio` MCP subprocesses (`models.py`, `mcp_client.py`), bounded MCP HTTP JSON-RPC responses, and scrubbed `ValidationError` UI alerts (`routes_memory.py`).
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -56,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Side-bar / composer polish, inline node status badges (`Waking` / `Online` / `Sleeping`), consolidated `Export` dropdown, and `SECURITY.md` / MIT `LICENSE`.
 - Security hardening (CSP/CSRF, trusted-proxy auth, rate limiting, audit log, URL/IP/path error scrubbing, placeholder-secret rejection) and WCAG 2.1 AA accessibility support.
 
+[0.3.1]: https://github.com/KimVNguyen/llm_proxy/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/KimVNguyen/llm_proxy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.2...v0.1.3

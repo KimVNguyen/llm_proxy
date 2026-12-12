@@ -149,6 +149,7 @@ async def test_playwright_chat_harness_sse_export_rename_mobile_and_nodes_modal(
 
                     # Mobile viewport: sidebar inert + Escape restores focus to #sidebar-toggle
                     await page.set_viewport_size({"width": 390, "height": 844})
+                    await page.wait_for_timeout(100)
                     assert await page.locator("#app-sidebar").evaluate("el => el.inert") is True
                     await page.click("#sidebar-toggle")
                     assert await page.locator("#app-sidebar").evaluate("el => el.inert") is False
@@ -168,5 +169,141 @@ async def test_playwright_chat_harness_sse_export_rename_mobile_and_nodes_modal(
                     await page.wait_for_selector("#node-modal .alert-error", timeout=5000)
 
                     assert page_errors == []
+                finally:
+                    await browser.close()
+
+
+@pytest.mark.e2e
+async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Validate all UI tabs for zero console/asset errors, alert guards, layout, and A11Y."""
+    from playwright.async_api import async_playwright
+
+    await fake_db.upsert_instance(
+        "ui-vllm",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+
+    ui_settings = test_settings.model_copy(update={"ui_require_auth": False})
+    async with httpx.AsyncClient() as upstream:
+        with _running_isolated_server(
+            settings=ui_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            batch_enqueue=fake_batch_enqueue,
+            http_client=upstream,
+        ) as base_url:
+            async with async_playwright() as pw:
+                browser = await pw.chromium.launch(headless=True)
+                context = await browser.new_context(viewport={"width": 1280, "height": 800})
+                page = await context.new_page()
+                page_errors: list[str] = []
+                console_errors: list[str] = []
+                asset_errors: list[str] = []
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text)
+                    if msg.type == "error"
+                    else None,
+                )
+                page.on(
+                    "response",
+                    lambda resp: asset_errors.append(f"{resp.status} {resp.url}")
+                    if "/ui/static/" in resp.url and resp.status >= 400
+                    else None,
+                )
+                try:
+                    # 1. Visit every tab on desktop & mobile: zero horizontal overflow & valid heading
+                    for tab_name in ("chat", "nodes", "requests", "batch", "mcp", "memory"):
+                        await page.set_viewport_size({"width": 1280, "height": 800})
+                        await page.goto(f"{base_url}/ui/?tab={tab_name}", wait_until="networkidle")
+                        assert await page.locator(".alert:visible").count() == 0, (
+                            f"Unexpected visible alert on initial {tab_name} load"
+                        )
+                        assert await page.locator("h1").count() >= 1, (
+                            f"Missing <h1> on {tab_name} tab"
+                        )
+                        overflow_desktop = await page.evaluate(
+                            "document.documentElement.scrollWidth > window.innerWidth"
+                        )
+                        assert not overflow_desktop, f"Horizontal overflow on desktop {tab_name}"
+
+                        await page.set_viewport_size({"width": 390, "height": 844})
+                        overflow_mobile = await page.evaluate(
+                            "document.documentElement.scrollWidth > window.innerWidth"
+                        )
+                        assert not overflow_mobile, f"Horizontal overflow on mobile {tab_name}"
+                        toggle_box = await page.locator("#sidebar-toggle").bounding_box()
+                        assert toggle_box is not None and toggle_box["height"] >= 44
+
+                    # 2. MCP Tools tab: HTMX save -> .alert-success, invalid loopback URL -> .alert-error
+                    await page.set_viewport_size({"width": 1280, "height": 800})
+                    await page.goto(f"{base_url}/ui/?tab=mcp", wait_until="networkidle")
+                    await page.fill("#mcp-panel input[name='server_name']", "infravision")
+                    await page.fill(
+                        "#mcp-panel input[name='base_url']", "http://192.168.1.50:8080/mcp"
+                    )
+                    await page.click("#mcp-panel button[type='submit']")
+                    await page.wait_for_selector("#mcp-panel .alert-success", timeout=5000)
+
+                    await page.fill("#mcp-panel input[name='server_name']", "bad-loopback")
+                    await page.fill(
+                        "#mcp-panel input[name='base_url']", "http://127.0.0.1:8080/mcp"
+                    )
+                    await page.click("#mcp-panel button[type='submit']")
+                    await page.wait_for_selector("#mcp-panel .alert-error", timeout=5000)
+
+                    # 3. Memory tab: HTMX collection + entry -> .alert-success, empty title -> .alert-error
+                    await page.goto(f"{base_url}/ui/?tab=memory", wait_until="networkidle")
+                    await page.fill("#memory-panel input[name='collection_name']", "story-lore")
+                    await page.fill("#memory-panel input[name='title']", "Story Lorebook")
+                    await page.click("#memory-panel button[type='submit']")
+                    await page.wait_for_selector("#memory-panel .alert-success", timeout=5000)
+
+                    await page.fill(
+                        "#memory-panel input[name='title'][placeholder='Key fact or rule']",
+                        "Aldervale",
+                    )
+                    await page.fill(
+                        "#memory-panel textarea[name='content']",
+                        "Northern harbor city.",
+                    )
+                    await page.click("#memory-panel button:has-text('Add Entry')")
+                    await page.wait_for_selector("text=Aldervale", timeout=5000)
+
+                    # 4. Chat Harness drawer shows enabled Memory Collection toggle
+                    await page.goto(f"{base_url}/ui/?tab=chat", wait_until="networkidle")
+                    await page.click("#chat-harness-toggle")
+                    assert await page.locator("input[name='memory_collections']").count() == 1
+
+                    # 5. All visible form controls have accessible label or aria-label
+                    unlabelled = await page.evaluate(
+                        """() => {
+                            const els = document.querySelectorAll('button, input, select, textarea');
+                            const bad = [];
+                            for (const el of els) {
+                                if (el.type === 'hidden' || el.offsetParent === null) continue;
+                                const hasAria = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby');
+                                const hasLabel = el.closest('label') || (el.id && document.querySelector(`label[for="${el.id}"]`));
+                                const hasText = (el.tagName === 'BUTTON' || el.tagName === 'SUMMARY') && el.innerText.trim().length > 0;
+                                if (!hasAria && !hasLabel && !hasText) bad.push(el.outerHTML.slice(0, 80));
+                            }
+                            return bad;
+                        }"""
+                    )
+                    assert unlabelled == [], f"Unlabelled interactive elements: {unlabelled}"
+
+                    assert page_errors == []
+                    assert console_errors == []
+                    assert asset_errors == []
                 finally:
                     await browser.close()

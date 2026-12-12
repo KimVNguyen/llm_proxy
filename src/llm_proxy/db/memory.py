@@ -239,6 +239,7 @@ class MemoryRepositoryMixin:
         """Rank entries in selected enabled collections using PostgreSQL tsvector ts_rank_cd."""
         if not collection_names or not query.strip():
             return []
+        bounded_query = query.strip()[:1000]
         normalized = [normalize_node_name(n) for n in collection_names]
         pool = self._require_pool()
         async with pool.connection() as conn, conn.cursor() as cur:
@@ -247,14 +248,16 @@ class MemoryRepositoryMixin:
                 SELECT {_MEMORY_ENTRY_COLUMNS},
                        ts_rank_cd(e.search_tsv, websearch_to_tsquery('english', %s)) AS rank
                 FROM llm_memory_entries e
-                JOIN llm_memory_collections c ON c.collection_name = e.collection_name
-                WHERE c.enabled = TRUE
+                WHERE EXISTS (
+                    SELECT 1 FROM llm_memory_collections c
+                    WHERE c.collection_name = e.collection_name AND c.enabled = TRUE
+                )
                   AND e.collection_name = ANY(%s)
                   AND e.search_tsv @@ websearch_to_tsquery('english', %s)
                 ORDER BY rank DESC, e.priority DESC, e.id ASC
                 LIMIT %s
                 """,
-                (query, normalized, query, max(1, limit)),
+                (bounded_query, normalized, bounded_query, max(1, limit)),
             )
             rows = await cur.fetchall()
         return [(_row_to_memory_entry(row[:9]), float(row[9] or 0.0)) for row in rows]

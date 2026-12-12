@@ -2,7 +2,7 @@
 <div id="batch-jobs-list"
      class="stack"
      hx-get="{{ mount_path }}/partials/batch?list_only=1&amp;page={{ batch_page or 1 }}"
-     hx-trigger="every 10s [document.visibilityState === 'visible' && !document.querySelector('#batch-jobs-list details[open]')]"
+     hx-trigger="every 10s"
      hx-swap="outerHTML"
      hx-sync="this:drop">
   {% if batch_jobs %}

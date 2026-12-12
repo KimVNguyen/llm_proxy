@@ -1019,5 +1019,25 @@
     initChatPanel();
   }
 
+  document.body.addEventListener("htmx:beforeRequest", function (evt) {
+    var elt = evt.detail && evt.detail.elt;
+    if (!elt) return;
+    if (elt.id === "batch-jobs-list") {
+      if (
+        document.visibilityState !== "visible" ||
+        document.querySelector("#batch-jobs-list details[open]")
+      ) {
+        evt.preventDefault();
+      }
+    } else if (elt.id === "nodes-cards") {
+      if (
+        document.visibilityState !== "visible" ||
+        document.querySelector("#nodes-cards .alert")
+      ) {
+        evt.preventDefault();
+      }
+    }
+  });
+
   initDynamicPanels();
 })();

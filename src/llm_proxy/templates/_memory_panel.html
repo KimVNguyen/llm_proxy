@@ -4,8 +4,8 @@
     <h1>Persistent Memory &amp; Lorebooks</h1>
   </div>
 
-  {{ alert_box("error", memory_error) }}
-  {{ alert_box("success", memory_message) }}
+  {% if memory_error %}{{ alert_box(memory_error, "error", true) }}{% endif %}
+  {% if memory_message %}{{ alert_box(memory_message, "success", true) }}{% endif %}
 
   <div class="card stack">
     <h2>Create or Update Memory Collection</h2>
@@ -16,7 +16,7 @@
       <div class="form-grid">
         <label class="field">
           <span>Collection Slug</span>
-          <input type="text" name="collection_name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" placeholder="project-plan">
+          <input type="text" name="collection_name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}" placeholder="project-plan">
         </label>
         <label class="field">
           <span>Title</span>

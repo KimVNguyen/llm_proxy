@@ -12,6 +12,7 @@ from llm_proxy.memory_rag import (
     select_memory_context,
 )
 from llm_proxy.models import (
+    InstanceUpsertRequest,
     MemoryCollectionRecord,
     MemoryCollectionUpsertRequest,
     MemoryEntryRecord,
@@ -226,3 +227,61 @@ async def test_hybrid_rag_selects_relevant_entries_and_degrades_when_embeddings_
     assert "Wake-on-LAN Spec" in titles
     assert "Unrelated Recipe" not in titles
     assert e_relevant.id in [m.id for m in selected]
+
+
+@respx.mock
+async def test_hybrid_rag_uses_embeddings_and_degrades_on_embedding_500(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+) -> None:
+    """Semantic /v1/embeddings matches zero-keyword entries and degrades cleanly on HTTP 500."""
+    await fake_db.upsert_instance(
+        "embed-inst",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="bge-m3",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    await fake_db.upsert_memory_collection(
+        "lore",
+        MemoryCollectionUpsertRequest(title="Lore", enabled=True),
+    )
+    sem_entry = await fake_db.upsert_memory_entry(
+        "lore",
+        MemoryEntryUpsertRequest(
+            title="Ancient Treaty",
+            content="Signed beneath the silver moon.",
+            keywords=[],
+        ),
+    )
+    await fake_db.set_memory_entry_embedding(sem_entry.id, [1.0, 0.0, 0.0])
+
+    embed_settings = test_settings.model_copy(update={"memory_embedding_model": "bge-m3"})
+    respx.post("http://192.168.1.150:8000/v1/embeddings").mock(
+        return_value=httpx.Response(200, json={"data": [{"embedding": [1.0, 0.0, 0.0]}]})
+    )
+
+    async with httpx.AsyncClient() as client:
+        selected = await select_memory_context(
+            db=fake_db,
+            collection_names=["lore"],
+            query="completely different phrasing",
+            settings=embed_settings,
+            http_client=client,
+        )
+        assert [m.id for m in selected] == [sem_entry.id]
+
+    # Expected failure: /v1/embeddings returns 500 -> graceful fallback without raising
+    respx.post("http://192.168.1.150:8000/v1/embeddings").mock(
+        return_value=httpx.Response(500, json={"error": "embed down"})
+    )
+    async with httpx.AsyncClient() as client:
+        fallback = await select_memory_context(
+            db=fake_db,
+            collection_names=["lore"],
+            query="silver moon",
+            settings=embed_settings,
+            http_client=client,
+        )
+        assert [m.id for m in fallback] == [sem_entry.id]

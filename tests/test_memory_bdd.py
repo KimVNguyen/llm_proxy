@@ -54,6 +54,7 @@ async def test_bdd_admin_manages_memory_collections_and_entries_in_ui(
         tab = await client.get("/ui/?tab=memory")
         assert tab.status_code == 200
         assert "Memory" in tab.text
+        assert 'class="alert' not in tab.text
 
         saved_col = await client.post(
             "/ui/partials/memory/collections",
@@ -66,6 +67,7 @@ async def test_bdd_admin_manages_memory_collections_and_entries_in_ui(
         )
         assert saved_col.status_code == 200
         assert "Story Lorebook" in saved_col.text
+        assert 'class="alert alert-success"' in saved_col.text
 
         saved_entry = await client.post(
             "/ui/partials/memory/collections/story-lore/entries",
@@ -84,6 +86,7 @@ async def test_bdd_admin_manages_memory_collections_and_entries_in_ui(
             data={"collection_name": "bad$slug", "title": "Bad"},
         )
         assert bad_col.status_code == 200
+        assert 'class="alert alert-error"' in bad_col.text
         assert "Invalid" in bad_col.text
 
 

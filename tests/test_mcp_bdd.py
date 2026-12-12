@@ -74,6 +74,7 @@ async def test_bdd_admin_registers_syncs_mcp_server_and_handles_unreachable(
 
         tab = await client.get("/ui/?tab=mcp")
         assert tab.status_code == 200
+        assert 'class="alert' not in tab.text
 
         saved = await client.post(
             "/ui/partials/mcp",
@@ -86,6 +87,7 @@ async def test_bdd_admin_registers_syncs_mcp_server_and_handles_unreachable(
         )
         assert saved.status_code == 200
         assert "infravision" in saved.text
+        assert 'class="alert alert-success"' in saved.text
 
         synced = await client.post("/ui/partials/mcp/infravision/sync")
         assert synced.status_code == 200
@@ -101,6 +103,7 @@ async def test_bdd_admin_registers_syncs_mcp_server_and_handles_unreachable(
         )
         failed_sync = await client.post("/ui/partials/mcp/broken-mcp/sync")
         assert failed_sync.status_code == 200
+        assert 'class="alert alert-error"' in failed_sync.text
         assert "192.168.1.51" not in failed_sync.text
         assert "http://" not in failed_sync.text
 

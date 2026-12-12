@@ -15,6 +15,7 @@ Follow this workflow, engineering discipline, and verification standard for ever
    - Ask for clarification when requirements are ambiguous or involve breaking schema/API changes.
 3. **Write unit tests first:**
    - Author deterministic unit tests covering expected behavior, boundary conditions, and error paths before implementing the feature.
+   - Whenever a bug is discovered and fixed, add a regression test covering the exact failure mode before marking the fix complete.
 4. **Implement features one by one:**
    - Build one focused vertical slice at a time. Do not bundle unrelated changes or start the next feature until the current one passes all gates.
 5. **Run the full verification gate before moving to the next feature:**
@@ -67,7 +68,9 @@ Follow this workflow, engineering discipline, and verification standard for ever
 Before marking a feature or task complete:
 - [ ] Plan approved/clear and implemented one feature at a time.
 - [ ] Unit, integration, smoke, and E2E tests pass after the **final** edit.
+- [ ] New features and runtime/configuration changes are rebuilt and deployed to the active environment, and service health is verified before completion.
 - [ ] Inline docstrings, architecture diagrams, feature instructions, and `CHANGELOG.md` are updated for the change.
+- [ ] Full architectural review completed (maintainability, DRY, security, edge cases, usability/accessibility, and test coverage) with all **High** and **Medium** findings remediated.
 - [ ] Linters and security/secret scans pass with zero issues.
 - [ ] No tests or validation gates were weakened or bypassed.
 - [ ] Final summary cites only directly observed file paths, symbols, and command outputs.

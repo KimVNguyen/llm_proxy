@@ -503,3 +503,57 @@ async def test_postgres_integration_leases_slots_batch_prune_rotate_and_chat_rec
                 )
             await conn.commit()
         await db.close()
+
+
+async def test_mcp_and_memory_repository_sql_paths() -> None:
+    """McpRepositoryMixin and MemoryRepositoryMixin issue expected parameterized SQL."""
+    from llm_proxy.models import (
+        McpServerUpsertRequest,
+        MemoryCollectionUpsertRequest,
+    )
+
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    assert "CREATE TABLE IF NOT EXISTS llm_mcp_servers" in SCHEMA_SQL
+    assert "CREATE EXTENSION IF NOT EXISTS vector" in SCHEMA_SQL
+    assert "CREATE TABLE IF NOT EXISTS llm_memory_collections" in SCHEMA_SQL
+    assert "CREATE TABLE IF NOT EXISTS llm_memory_entries" in SCHEMA_SQL
+
+    mcp_row = (
+        "infravision",
+        "streamable_http",
+        "http://192.168.1.50:8080/mcp",
+        "",
+        [],
+        [],
+        True,
+        ["get_metrics"],
+        [],
+        None,
+        False,
+        now,
+    )
+    mem_col_row = ("story-lore", "Story Lore", "World", True, 0, now)
+    cursor = FakeAsyncCursor(script=[[mcp_row], [], [mem_col_row], []])
+    db = Database("postgresql://user:pass@localhost/db", pool=FakeAsyncPool(cursor))
+
+    saved_mcp = await db.upsert_mcp_server(
+        "infravision",
+        McpServerUpsertRequest(
+            transport="streamable_http",
+            base_url="http://192.168.1.50:8080/mcp",
+            allowed_tools=["get_metrics"],
+        ),
+    )
+    assert saved_mcp.server_name == "infravision"
+    assert "INSERT INTO llm_mcp_servers" in cursor.executed[0][0]
+
+    saved_col = await db.upsert_memory_collection(
+        "story-lore",
+        MemoryCollectionUpsertRequest(title="Story Lore", description="World"),
+    )
+    assert saved_col.collection_name == "story-lore"
+    assert "INSERT INTO llm_memory_collections" in cursor.executed[1][0]
+
+    hits = await db.search_memory_entries_lexical(["story-lore"], "aldervale")
+    assert hits == []
+    assert "websearch_to_tsquery" in cursor.executed[3][0]

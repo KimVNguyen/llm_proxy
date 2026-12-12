@@ -68,11 +68,14 @@ async def fetch_query_embedding(
         )
         if resp.status_code >= 400:
             return None
-        data = resp.json().get("data", [])
+        parsed = resp.json()
+        data = parsed.get("data", []) if isinstance(parsed, dict) else []
         if isinstance(data, list) and data and isinstance(data[0], dict):
             vec = data[0].get("embedding")
             if isinstance(vec, list) and vec:
-                return [float(x) for x in vec]
+                floats = [float(x) for x in vec]
+                if all(math.isfinite(f) for f in floats):
+                    return floats
     except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
         logger.debug("Embedding lookup failed; falling back to lexical RAG: %s", type(exc).__name__)
     return None

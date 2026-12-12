@@ -1,0 +1,146 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fast-gate:
+    name: Stage 1 - Lint & Unit/BDD/Smoke Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run ruff check src tests
+      - run: uv run pytest -m "not e2e and not integration" -q
+
+  integration-postgres:
+    name: Stage 2a - PostgreSQL + pgvector Integration
+    needs: fast-gate
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: llm_proxy
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: llm_proxy_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U llm_proxy -d llm_proxy_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - name: Run real PostgreSQL + pgvector integration tests
+        env:
+          TEST_DATABASE_URL: postgresql://llm_proxy:ci_test_password@127.0.0.1:5432/llm_proxy_test
+        run: uv run pytest -m integration -v
+
+  browser-e2e:
+    name: Stage 2b - Playwright Chromium E2E & A11Y
+    needs: fast-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run playwright install --with-deps chromium
+      - run: uv run pytest -m e2e -v
+
+  security-scan:
+    name: Stage 2c - Secret & Dependency Audit
+    needs: fast-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv export --frozen --no-hashes -o /tmp/req.txt && uvx pip-audit -r /tmp/req.txt
+
+  container-smoke:
+    name: Stage 3 - Build Runtime Image, Trivy Scan & Live Smoke
+    needs: [integration-postgres, browser-e2e, security-scan]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production runtime container
+        run: docker build --target runtime -t llm-proxy:ci .
+      - name: Trivy vulnerability scan (runtime image)
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image-ref: llm-proxy:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+      - name: Boot runtime container with pgvector and verify /healthz + /ui/
+        run: |
+          set -euo pipefail
+          docker network create ci-net
+          trap 'docker rm -f ci-server ci-db >/dev/null 2>&1 || true; docker network rm ci-net >/dev/null 2>&1 || true' EXIT
+          docker run -d --name ci-db --network ci-net \
+            -e POSTGRES_USER=llm_proxy \
+            -e POSTGRES_PASSWORD=ci_smoke_pw \
+            -e POSTGRES_DB=llm_proxy \
+            pgvector/pgvector:pg16
+          for _ in $(seq 1 20); do
+            if docker exec ci-db pg_isready -U llm_proxy -d llm_proxy >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker run -d --name ci-server --network ci-net -p 127.0.0.1:18004:8004 \
+            -e DATABASE_URL=postgresql://llm_proxy:ci_smoke_pw@ci-db:5432/llm_proxy \
+            -e LLM_PROXY_API_KEY=ci-smoke-api-key-1234567890 \
+            -e LLM_PROXY_ENCRYPTION_KEY=ci-smoke-enc-key-1234567890 \
+            -e UI_REQUIRE_AUTH=false \
+            llm-proxy:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18004/healthz | grep -q '"ok"'; then
+              curl -fsS -o /dev/null http://127.0.0.1:18004/ui/
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs ci-server
+          exit 1
+
+  release-ready:
+    name: Production Release Gate
+    needs: [container-smoke]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "All CI stages passed; commit ${{ github.sha }} is production-release ready."

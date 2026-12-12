@@ -4,8 +4,8 @@
     <h1>MCP Tools</h1>
   </div>
 
-  {{ alert_box("error", mcp_error) }}
-  {{ alert_box("success", mcp_message) }}
+  {% if mcp_error %}{{ alert_box(mcp_error, "error", true) }}{% endif %}
+  {% if mcp_message %}{{ alert_box(mcp_message, "success", true) }}{% endif %}
 
   <div class="card stack">
     <h2>Add or Update MCP Server</h2>
@@ -16,7 +16,7 @@
       <div class="form-grid">
         <label class="field">
           <span>Server Name</span>
-          <input type="text" name="server_name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" placeholder="infravision">
+          <input type="text" name="server_name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}" placeholder="infravision">
         </label>
         <label class="field">
           <span>Transport</span>

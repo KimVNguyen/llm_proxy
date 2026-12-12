@@ -585,6 +585,14 @@ McpTransport = Literal["streamable_http", "sse", "stdio"]
 _STDIO_COMMAND_RE = re.compile(r"^[a-zA-Z0-9._/@:+-]+$")
 _STDIO_ARG_FORBIDDEN_RE = re.compile(r"[;&|`$><\r\n\x00]")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_FORBIDDEN_STDIO_ENV_EXACT = frozenset({"DATABASE_URL", "HOME", "PYTHONPATH"})
+_FORBIDDEN_STDIO_ENV_PREFIXES = ("LLM_PROXY_", "POSTGRES_", "SSH_", "AWS_", "LD_")
+
+
+def is_forbidden_stdio_env_key(key: str) -> bool:
+    """Return True if an environment variable name exposes proxy, DB, or loader internals."""
+    upper = key.strip().upper()
+    return upper in _FORBIDDEN_STDIO_ENV_EXACT or upper.startswith(_FORBIDDEN_STDIO_ENV_PREFIXES)
 
 
 class McpServerUpsertRequest(BaseModel):
@@ -641,6 +649,8 @@ def validate_mcp_server_upsert_request(
         for key in payload.env_keys:
             if not _ENV_KEY_RE.fullmatch(key):
                 raise ValueError("env_keys entries must be valid environment variable names")
+            if is_forbidden_stdio_env_key(key):
+                raise ValueError(f"env_keys entry '{key}' is reserved and cannot be exposed")
     for tool_name in payload.allowed_tools:
         if not tool_name.strip() or _has_control_or_whitespace(tool_name):
             raise ValueError("allowed_tools entries must be non-empty without whitespace")

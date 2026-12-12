@@ -2,7 +2,7 @@
 <div id="nodes-cards"
      class="stack"
      hx-get="{{ mount_path }}/partials/nodes?cards_only=1"
-     hx-trigger="every 15s [document.visibilityState === 'visible' && !document.querySelector('#nodes-cards .alert')]"
+     hx-trigger="every 15s"
      hx-swap="outerHTML"
      hx-sync="this:drop">
   {% if error and not form_values %}

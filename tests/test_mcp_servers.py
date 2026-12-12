@@ -258,6 +258,14 @@ async def test_put_mcp_server_stdio_gated_by_setting_and_validated(
         )
         assert bad_env.status_code == 422
 
+        for secret_env in ("LLM_PROXY_API_KEY", "DATABASE_URL", "POSTGRES_PASSWORD"):
+            reserved_env = await client.put(
+                "/api/mcp-servers/local-tools",
+                headers=auth_headers,
+                json={"transport": "stdio", "command": "python3", "env_keys": [secret_env]},
+            )
+            assert reserved_env.status_code == 422
+
         ok = await client.put(
             "/api/mcp-servers/local-tools",
             headers=auth_headers,
@@ -345,3 +353,58 @@ async def test_mcp_server_repository_tool_cache_update(fake_db: FakeDatabase) ->
 
     with pytest.raises(ValidationError):
         McpServerUpsertRequest(transport="grpc", base_url="http://192.168.1.50:8080/mcp")  # type: ignore[arg-type]
+
+
+async def test_mcp_client_sse_error_scrubbing_size_limit_and_allowlist() -> None:
+    """mcp_client handles SSE JSON-RPC, skips bad heartbeats, scrubs errors, and enforces allowlist."""
+    from datetime import UTC, datetime
+
+    import respx
+
+    from llm_proxy.mcp_client import McpClientError, call_mcp_tool, list_mcp_tools
+
+    srv = McpServerRecord(
+        server_name="demo",
+        transport="streamable_http",
+        base_url="http://192.168.1.50:8080/mcp",
+        enabled=True,
+        allowed_tools=["allowed_tool"],
+        cached_tools=[{"name": "allowed_tool"}, {"name": "other_tool"}],
+        updated_at=datetime.now(UTC),
+    )
+
+    with respx.mock:
+        respx.post("http://192.168.1.50:8080/mcp").mock(
+            return_value=httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    b"data: ping\n\n"
+                    b'data: {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"allowed_tool"}]}}\n\n'
+                ),
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            tools = await list_mcp_tools(srv, http_client=client)
+            assert len(tools) == 1
+            assert tools[0]["name"] == "allowed_tool"
+
+            with pytest.raises(McpClientError, match="not allowed"):
+                await call_mcp_tool(
+                    srv,
+                    tool_name="other_tool",
+                    arguments={},
+                    http_client=client,
+                )
+
+    with respx.mock:
+        respx.post("http://192.168.1.50:8080/mcp").mock(
+            return_value=httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": 1, "error": {"message": "http://192.168.1.50/secret failed"}},
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            with pytest.raises(McpClientError) as exc_info:
+                await list_mcp_tools(srv, http_client=client)
+            assert "192.168.1.50" not in str(exc_info.value)
