@@ -1,0 +1,22 @@
+<div class="req-json-grid">
+  <div class="req-json-col">
+    <div class="meta">Request JSON</div>
+    <pre class="json-pre">{{ row.request_pretty }}</pre>
+  </div>
+  {% if row.assembled_text or row.response_pretty or row.error %}
+    <div class="req-json-col">
+      {% if row.assembled_text %}
+        <div class="meta">Assembled Stream Text</div>
+        <pre class="json-pre">{{ row.assembled_text }}</pre>
+      {% endif %}
+      {% if row.response_pretty %}
+        <div class="meta">Response JSON</div>
+        <pre class="json-pre">{{ row.response_pretty }}</pre>
+      {% endif %}
+      {% if row.error %}
+        <div class="meta">Error</div>
+        <pre class="json-pre">{{ row.error }}</pre>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>

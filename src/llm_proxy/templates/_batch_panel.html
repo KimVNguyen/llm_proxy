@@ -1,0 +1,71 @@
+{% from "_alert.html" import alert_box %}
+<section class="page-panel stack">
+  <div class="section-header">
+    <h1>Batch Queue</h1>
+  </div>
+
+  {% if batch_error %}
+    {{ alert_box(batch_error, kind="error") }}
+  {% endif %}
+  {% if batch_message %}
+    {{ alert_box(batch_message, kind="success") }}
+  {% endif %}
+
+  {% set default_model = default_batch_model or 'qwen-32b' %}
+  {% set default_payload = '{\n  "model": ' ~ (default_model | tojson) ~ ',\n  "messages": [{"role": "user", "content": "Hello"}]\n}' %}
+
+  <div class="batch-layout">
+    <form class="card stack batch-form-card"
+          hx-post="{{ mount_path }}/partials/batch/submit"
+          hx-target="#tab-content"
+          hx-disabled-elt="find button[type='submit']">
+      <div class="form-grid">
+        <div class="field">
+          <label for="batch_node">Target Node</label>
+          <select id="batch_node" name="node">
+            <option value="">Auto-select by model</option>
+            {% for n in nodes %}
+              <option value="{{ n.node_name }}" {% if batch_form and batch_form.node == n.node_name %}selected{% endif %}>
+                {{ n.node_name }} ({{ n.host }})
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+        {% if batch_model_options %}
+          <div class="field">
+            <label for="batch_model_picker">Model</label>
+            <select id="batch_model_picker">
+              {% for opt in batch_model_options %}
+                <option value="{{ opt.id }}" {% if opt.id == default_model %}selected{% endif %}>
+                  {{ opt.label }}
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+        {% endif %}
+        <div class="field">
+          <label for="batch_path">API Path</label>
+          <input id="batch_path"
+                 name="path"
+                 type="text"
+                 required
+                 value="{{ batch_form.path if batch_form else '/v1/chat/completions' }}">
+        </div>
+      </div>
+      <div class="field">
+        <label for="batch_payload">JSON Payload (non-streaming)</label>
+        <textarea id="batch_payload"
+                  name="payload_text"
+                  rows="6"
+                  required>{{ batch_form.payload_text if batch_form else default_payload }}</textarea>
+      </div>
+      <div class="actions" style="justify-content: flex-end; margin-top: 4px;">
+        <button type="submit" class="btn btn-primary">
+          <span class="btn-idle">Enqueue Batch Job</span><span class="btn-busy">Enqueueing…</span>
+        </button>
+      </div>
+    </form>
+
+    {% include "_batch_jobs_list.html" %}
+  </div>
+</section>

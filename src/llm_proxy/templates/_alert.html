@@ -1,0 +1,16 @@
+{% macro alert_box(message, kind="error", dismissible=false, style="") -%}
+<div class="alert alert-{{ kind }}" role="{{ 'status' if kind == 'success' else 'alert' }}"{% if style %} style="{{ style }}"{% endif %}>
+  {% if dismissible %}
+    <div class="alert-row">
+      <div>{{ message }}</div>
+      <button type="button"
+              class="alert-dismiss"
+              aria-label="Dismiss alert"
+              data-dismiss-alert>&times;</button>
+    </div>
+  {% else %}
+    {{ message }}
+  {% endif %}
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</div>
+{%- endmacro %}

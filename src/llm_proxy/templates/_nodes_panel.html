@@ -1,0 +1,163 @@
+{% from "_alert.html" import alert_box %}
+<section class="page-panel stack">
+  <div class="section-header">
+    <h1>Managed GPU Nodes</h1>
+    <div class="card-actions">
+      <button type="button"
+              class="btn btn-secondary"
+              hx-post="{{ mount_path }}/partials/instances/sync"
+              hx-target="#nodes-cards"
+              hx-swap="outerHTML"
+              hx-sync="#nodes-cards:replace"
+              hx-disabled-elt="this">
+        <span class="btn-idle">Sync Models</span><span class="btn-busy">Syncing…</span>
+      </button>
+      <button type="button"
+              class="btn btn-secondary"
+              hx-get="{{ mount_path }}/partials/nodes?cards_only=1&amp;fresh=1"
+              hx-target="#nodes-cards"
+              hx-swap="outerHTML"
+              hx-sync="#nodes-cards:replace"
+              hx-disabled-elt="this">
+        <span class="btn-idle">Refresh</span><span class="btn-busy">Refreshing…</span>
+      </button>
+    </div>
+  </div>
+
+  {% include "_nodes_cards.html" %}
+
+  <button type="button"
+          class="fab"
+          aria-label="Add node"
+          title="Add node"
+          data-open-node-modal>
+    <span class="fab-icon" aria-hidden="true">+</span>
+    <span class="fab-label">Add Node</span>
+  </button>
+
+  <dialog id="node-modal"
+          aria-labelledby="node-modal-title"
+          class="modal"
+          {% if error and form_values %}data-reopen-modal="true"{% endif %}>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="node-modal-title">{{ "Edit Node" if form_values else "Add Node" }}</h2>
+        <button type="button"
+                class="modal-close"
+                aria-label="Close"
+                data-close-node-modal>&times;</button>
+      </div>
+      <form id="node-form"
+            class="modal-body stack"
+            hx-post="{{ mount_path }}/partials/nodes"
+            hx-target="#tab-content"
+            hx-disabled-elt="find button[type='submit']">
+        {% if error and form_values %}
+          {{ alert_box(error, kind="error", style="margin-bottom: 4px;") }}
+        {% endif %}
+        <div class="form-grid">
+          <div class="field">
+            <label for="node_name">Node Name</label>
+            <input id="node_name" name="node_name" type="text" required placeholder="gpu-1" value="{{ form_values.node_name if form_values else '' }}">
+          </div>
+          <div class="field">
+            <label for="host">Host / IP</label>
+            <input id="host" name="host" type="text" required placeholder="192.168.1.150" value="{{ form_values.host if form_values else '' }}">
+          </div>
+          <div class="field">
+            <label for="mac_address">MAC Address (optional)</label>
+            <input id="mac_address" name="mac_address" type="text" placeholder="Auto-discover via ARP" value="{{ form_values.mac_address if form_values else '' }}">
+          </div>
+          <div class="field">
+            <label for="broadcast_ip">Broadcast IP</label>
+            <input id="broadcast_ip" name="broadcast_ip" type="text" value="{{ form_values.broadcast_ip if form_values else default_broadcast_ip }}">
+          </div>
+          <div class="field">
+            <label for="idle_seconds">Idle Seconds</label>
+            <input id="idle_seconds" name="idle_seconds" type="number" min="1" value="{{ form_values.idle_seconds if form_values else '900' }}">
+          </div>
+        </div>
+        <div class="actions" style="justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary" data-close-node-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">
+            <span class="btn-idle">Save Node</span><span class="btn-busy">Saving…</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="instance-modal"
+          aria-labelledby="instance-modal-title"
+          class="modal"
+          {% if instance_error and instance_form_values %}data-reopen-modal="true"{% endif %}>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="instance-modal-title">{{ "Edit Instance" if instance_form_values else "Add Instance" }}</h2>
+        <button type="button"
+                class="modal-close"
+                aria-label="Close"
+                data-close-instance-modal>&times;</button>
+      </div>
+      <form id="instance-form"
+            class="modal-body stack"
+            hx-post="{{ mount_path }}/partials/instances"
+            hx-target="#tab-content"
+            hx-disabled-elt="find button[type='submit']">
+        {% if instance_error and instance_form_values %}
+          {{ alert_box(instance_error, kind="error", style="margin-bottom: 4px;") }}
+        {% endif %}
+        <div class="form-grid">
+          <div class="field">
+            <label for="inst_node_name">Node</label>
+            <input id="inst_node_name" name="node_name" type="text" readonly value="{{ instance_form_values.node_name if instance_form_values else '' }}">
+          </div>
+          <div class="field">
+            <label for="instance_name">Instance Name</label>
+            <input id="instance_name" name="instance_name" type="text" required placeholder="vllm-qwen" value="{{ instance_form_values.instance_name if instance_form_values else '' }}">
+          </div>
+          <div class="field">
+            <label for="model_name">Model Name (optional)</label>
+            <input id="model_name" name="model_name" type="text" placeholder="qwen-32b" value="{{ instance_form_values.model_name if instance_form_values else '' }}">
+          </div>
+          <div class="field">
+            <label for="inst_llm_base_url">LLM Base URL</label>
+            <input id="inst_llm_base_url" name="llm_base_url" type="url" required placeholder="http://192.168.1.150:8000" value="{{ instance_form_values.llm_base_url if instance_form_values else '' }}">
+          </div>
+          <div class="field">
+            <label for="inst_health_path">Health Path</label>
+            <input id="inst_health_path" name="health_path" type="text" value="{{ instance_form_values.health_path if instance_form_values else '/health' }}">
+          </div>
+          <div class="field">
+            <label for="inst_max_active">Max Active</label>
+            <input id="inst_max_active" name="max_active" type="number" min="1" value="{{ instance_form_values.max_active if instance_form_values else '1' }}">
+          </div>
+          <div class="field">
+            <label for="inst_max_queued">Max Queued</label>
+            <input id="inst_max_queued" name="max_queued" type="number" min="0" value="{{ instance_form_values.max_queued if instance_form_values else '8' }}">
+          </div>
+          <div class="field">
+            <label for="inst_api_key">Upstream API Key (optional)</label>
+            <input id="inst_api_key" name="api_key" type="password" autocomplete="new-password" placeholder="Optional Bearer token">
+          </div>
+          <div class="field" style="justify-content: flex-end;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input id="inst_enabled" name="enabled" type="checkbox" style="width: auto;" {% if not instance_form_values or instance_form_values.enabled %}checked{% endif %}>
+              <span>Enabled</span>
+            </label>
+            <label id="inst_clear_key_row" style="display: none; align-items: center; gap: 8px; cursor: pointer; margin-top: 6px;">
+              <input id="inst_clear_api_key" name="clear_api_key" type="checkbox" style="width: auto;">
+              <span>Clear saved API key</span>
+            </label>
+          </div>
+        </div>
+        <div class="actions" style="justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary" data-close-instance-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">
+            <span class="btn-idle">Save Instance</span><span class="btn-busy">Saving…</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+</section>

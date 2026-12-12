@@ -1,0 +1,39 @@
+FROM python:3.12.16-slim AS base
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends iputils-ping openssh-client && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -g 1000 appuser && \
+    useradd -u 1000 -g 1000 -m -s /bin/bash appuser
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/app/.venv/bin:$PATH"
+
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY src/ ./src/
+RUN uv sync --frozen --no-dev && \
+    chown -R appuser:appuser /app
+
+FROM base AS runtime
+
+USER appuser
+
+EXPOSE 8004
+
+CMD ["uvicorn", "llm_proxy.server:app", "--host", "0.0.0.0", "--port", "8004", "--workers", "1"]
+
+FROM base AS test
+
+RUN uv sync --frozen && \
+    chown -R appuser:appuser /app
+
+USER appuser
+
+CMD ["pytest", "-v"]

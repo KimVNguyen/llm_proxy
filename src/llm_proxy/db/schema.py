@@ -1,0 +1,305 @@
+"""Database DDL schema, column lists, identifier normalization, and row mappers."""
+
+import re
+from typing import Any
+
+from llm_proxy.models import (
+    ChatConversation,
+    ChatMessage,
+    InstanceRecord,
+    NodeLease,
+    NodeRecord,
+    RequestRecord,
+    normalize_instance_model_catalog,
+    sanitize_model_name,
+)
+
+_NODE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+_NODE_COLUMNS = """
+    node_name, host, mac_address, broadcast_ip, wol_port,
+    llm_base_url, health_path, max_active, max_queued, idle_seconds,
+    last_activity_at, updated_at
+""".strip()
+
+_INSTANCE_COLUMNS = """
+    instance_name, node_name, model_name, models, model_context_lengths, llm_base_url,
+    health_path, max_active, max_queued, enabled, (api_key_encrypted <> '') AS has_api_key,
+    updated_at
+""".strip()
+
+_REQUEST_COLUMNS = """
+    id, node_name, instance_name, path, model, stream, status,
+    request_json, response_json, assembled_text, error, job_id,
+    created_at, completed_at
+""".strip()
+
+_CHAT_CONV_COLUMNS = """
+    id, title, model, system_prompt, temperature, summary, summary_through_message_id,
+    created_at, updated_at
+""".strip()
+
+_CHAT_MSG_COLUMNS = """
+    id, conversation_id, role, content, reasoning, status, model, node_name, created_at
+""".strip()
+
+SCHEMA_SQL: str = """
+CREATE TABLE IF NOT EXISTS llm_nodes (
+    node_name TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    mac_address TEXT NOT NULL,
+    broadcast_ip TEXT NOT NULL DEFAULT '192.168.1.255',
+    wol_port INTEGER NOT NULL DEFAULT 9,
+    llm_base_url TEXT NOT NULL,
+    health_path TEXT NOT NULL DEFAULT '/health',
+    max_active INTEGER NOT NULL DEFAULT 1,
+    max_queued INTEGER NOT NULL DEFAULT 8,
+    idle_seconds INTEGER NOT NULL DEFAULT 900,
+    last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS llm_node_leases (
+    lease_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    node_name TEXT NOT NULL REFERENCES llm_nodes(node_name) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
+    request_id BIGINT,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_node_leases_node_expires
+    ON llm_node_leases (node_name, expires_at);
+
+DELETE FROM llm_node_leases a
+USING llm_node_leases b
+WHERE a.owner = 'ui-chat'
+  AND b.owner = 'ui-chat'
+  AND a.node_name = b.node_name
+  AND (a.expires_at < b.expires_at OR (a.expires_at = b.expires_at AND a.lease_id < b.lease_id));
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_node_leases_ui_chat
+    ON llm_node_leases (node_name, owner)
+    WHERE owner = 'ui-chat';
+
+CREATE TABLE IF NOT EXISTS llm_requests (
+    id BIGSERIAL PRIMARY KEY,
+    node_name TEXT NOT NULL,
+    instance_name TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    stream BOOLEAN NOT NULL DEFAULT FALSE,
+    status TEXT NOT NULL,
+    request_json JSONB NOT NULL,
+    response_json JSONB,
+    assembled_text TEXT,
+    error TEXT,
+    job_id BIGINT UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ
+);
+
+ALTER TABLE llm_requests
+    ADD COLUMN IF NOT EXISTS instance_name TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS idx_llm_requests_node_created
+    ON llm_requests (node_name, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_llm_requests_status
+    ON llm_requests (status);
+
+CREATE TABLE IF NOT EXISTS llm_instances (
+    instance_name TEXT PRIMARY KEY,
+    node_name TEXT NOT NULL REFERENCES llm_nodes(node_name) ON DELETE CASCADE,
+    model_name TEXT NOT NULL DEFAULT '',
+    models JSONB NOT NULL DEFAULT '[]'::jsonb,
+    model_context_lengths JSONB NOT NULL DEFAULT '{}'::jsonb,
+    model_upstream_ids JSONB NOT NULL DEFAULT '{}'::jsonb,
+    llm_base_url TEXT NOT NULL,
+    health_path TEXT NOT NULL DEFAULT '/health',
+    max_active INTEGER NOT NULL DEFAULT 1,
+    max_queued INTEGER NOT NULL DEFAULT 8,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    api_key_encrypted TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE llm_instances
+    ADD COLUMN IF NOT EXISTS models JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE llm_instances
+    ADD COLUMN IF NOT EXISTS model_context_lengths JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE llm_instances
+    ADD COLUMN IF NOT EXISTS model_upstream_ids JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE llm_instances
+    ADD COLUMN IF NOT EXISTS api_key_encrypted TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS idx_llm_instances_node_name
+    ON llm_instances (node_name);
+
+INSERT INTO llm_instances (
+    instance_name, node_name, model_name, llm_base_url,
+    health_path, max_active, max_queued
+)
+SELECT
+    n.node_name || '-default', n.node_name, '', n.llm_base_url,
+    n.health_path, n.max_active, n.max_queued
+FROM llm_nodes n
+WHERE n.llm_base_url <> ''
+  AND NOT EXISTS (
+      SELECT 1 FROM llm_instances i WHERE i.node_name = n.node_name
+  )
+ON CONFLICT (instance_name) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS llm_chat_conversations (
+    id BIGSERIAL PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT 'New Chat',
+    model TEXT NOT NULL DEFAULT '',
+    system_prompt TEXT NOT NULL DEFAULT '',
+    temperature DOUBLE PRECISION NOT NULL DEFAULT 0.7,
+    summary TEXT NOT NULL DEFAULT '',
+    summary_through_message_id BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE llm_chat_conversations
+    ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_chat_conversations
+    ADD COLUMN IF NOT EXISTS summary_through_message_id BIGINT NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS llm_chat_messages (
+    id BIGSERIAL PRIMARY KEY,
+    conversation_id BIGINT NOT NULL REFERENCES llm_chat_conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    reasoning TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'completed',
+    model TEXT NOT NULL DEFAULT '',
+    node_name TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE llm_chat_messages
+    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'completed';
+
+CREATE INDEX IF NOT EXISTS idx_llm_chat_messages_conv_id
+    ON llm_chat_messages (conversation_id, id ASC);
+
+CREATE TABLE IF NOT EXISTS llm_audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_audit_log_created_at
+    ON llm_audit_log (created_at DESC, id DESC);
+""".strip()
+
+
+def normalize_node_name(name: str) -> str:
+    """Normalize and validate a managed GPU node or instance identifier."""
+    normalized = name.strip().lower()
+    if not _NODE_NAME_RE.fullmatch(normalized):
+        raise ValueError(
+            "Invalid node name; expected 1-64 characters matching [a-z0-9][a-z0-9_-]*"
+        )
+    return normalized
+
+
+def _row_to_node(row: tuple[Any, ...]) -> NodeRecord:
+    return NodeRecord(
+        node_name=row[0],
+        host=row[1],
+        mac_address=row[2],
+        broadcast_ip=row[3],
+        wol_port=row[4],
+        llm_base_url=row[5],
+        health_path=row[6],
+        max_active=row[7],
+        max_queued=row[8],
+        idle_seconds=row[9],
+        last_activity_at=row[10],
+        updated_at=row[11],
+    )
+
+
+def _row_to_instance(row: tuple[Any, ...]) -> InstanceRecord:
+    raw_models = row[3] if isinstance(row[3], list) else []
+    raw_ctx = row[4] if isinstance(row[4], dict) else {}
+    clean_models, ctx_map, _ = normalize_instance_model_catalog(
+        [str(m) for m in raw_models],
+        raw_ctx,
+    )
+    return InstanceRecord(
+        instance_name=row[0],
+        node_name=row[1],
+        model_name=sanitize_model_name(str(row[2] or "")),
+        models=clean_models,
+        model_context_lengths=ctx_map,
+        llm_base_url=row[5],
+        health_path=row[6],
+        max_active=row[7],
+        max_queued=row[8],
+        enabled=row[9],
+        has_api_key=bool(row[10]),
+        updated_at=row[11],
+    )
+
+
+def _row_to_lease(row: tuple[Any, ...]) -> NodeLease:
+    return NodeLease(
+        lease_id=row[0],
+        node_name=row[1],
+        owner=row[2],
+        request_id=row[3],
+        expires_at=row[4],
+    )
+
+
+def _row_to_request(row: tuple[Any, ...]) -> RequestRecord:
+    return RequestRecord(
+        id=row[0],
+        node_name=row[1],
+        instance_name=str(row[2] or ""),
+        path=row[3],
+        model=row[4],
+        stream=row[5],
+        status=row[6],
+        request_json=row[7],
+        response_json=row[8],
+        assembled_text=row[9],
+        error=row[10],
+        job_id=row[11],
+        created_at=row[12],
+        completed_at=row[13],
+    )
+
+
+def _row_to_chat_conversation(row: tuple[Any, ...]) -> ChatConversation:
+    return ChatConversation(
+        id=row[0],
+        title=row[1],
+        model=row[2],
+        system_prompt=row[3],
+        temperature=float(row[4]),
+        summary=str(row[5] or ""),
+        summary_through_message_id=int(row[6] or 0),
+        created_at=row[7],
+        updated_at=row[8],
+    )
+
+
+def _row_to_chat_message(row: tuple[Any, ...]) -> ChatMessage:
+    return ChatMessage(
+        id=row[0],
+        conversation_id=row[1],
+        role=row[2],
+        content=row[3],
+        reasoning=row[4],
+        status=str(row[5] or "completed"),
+        model=row[6],
+        node_name=row[7],
+        created_at=row[8],
+    )

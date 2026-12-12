@@ -1,0 +1,501 @@
+"""Phase 1 unit tests for schema DDL, Database repository, and NodeSelector."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any, Self
+from uuid import uuid4
+
+import pytest
+
+from llm_proxy.db import SCHEMA_SQL, Database, NodeSelector, normalize_node_name
+from llm_proxy.models import (
+    NodeNotFoundError,
+    NodeUpsertRequest,
+    NoNodesConfiguredError,
+)
+from tests.conftest import FakeDatabase, make_node
+
+
+class FakeAsyncCursor:
+    """Fake psycopg async cursor recording executed SQL and yielding scripted rows."""
+
+    def __init__(self, script: list[list[tuple[Any, ...]] | None] | None = None) -> None:
+        self.executed: list[tuple[str, Any]] = []
+        self._script = list(script or [])
+        self._current_rows: list[tuple[Any, ...]] = []
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def execute(self, query: str, params: Any = None) -> None:
+        self.executed.append((query, params))
+        if self._script:
+            rows = self._script.pop(0)
+            self._current_rows = list(rows) if rows is not None else []
+        else:
+            self._current_rows = []
+
+    async def fetchone(self) -> tuple[Any, ...] | None:
+        return self._current_rows[0] if self._current_rows else None
+
+    async def fetchall(self) -> list[tuple[Any, ...]]:
+        return list(self._current_rows)
+
+
+class FakeAsyncConnection:
+    """Fake psycopg async connection exposing cursor() and transaction()."""
+
+    def __init__(self, cursor: FakeAsyncCursor) -> None:
+        self._cursor = cursor
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    def cursor(self, *args: object, **kwargs: object) -> FakeAsyncCursor:
+        return self._cursor
+
+    async def execute(self, query: str, params: Any = None) -> FakeAsyncCursor:
+        await self._cursor.execute(query, params)
+        return self._cursor
+
+    async def commit(self) -> None:
+        return None
+
+
+class FakeAsyncPool:
+    """Fake psycopg_pool.AsyncConnectionPool."""
+
+    def __init__(self, cursor: FakeAsyncCursor) -> None:
+        self.cursor_obj = cursor
+        self.opened = False
+        self.closed = False
+
+    async def open(self) -> None:
+        self.opened = True
+
+    async def close(self) -> None:
+        self.closed = True
+
+    def connection(self) -> FakeAsyncConnection:
+        return FakeAsyncConnection(self.cursor_obj)
+
+
+def test_schema_sql_contains_expected_tables_and_columns() -> None:
+    """Schema SQL creates llm_nodes, llm_node_leases, and llm_requests idempotently."""
+    sql = SCHEMA_SQL.lower()
+    assert "create table if not exists llm_nodes" in sql
+    assert "create table if not exists llm_node_leases" in sql
+    assert "create table if not exists llm_requests" in sql
+    assert "last_activity_at" in sql
+    assert "job_id" in sql
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("gpu-1", "gpu-1"),
+        ("  GPU-Main_1  ", "gpu-main_1"),
+        ("Node01", "node01"),
+    ],
+)
+def test_normalize_node_name_accepts_valid_slugs(raw: str, expected: str) -> None:
+    """Valid node names are trimmed and lowercased."""
+    assert normalize_node_name(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["", "   ", "gpu 1", "gpu/1", "../etc", "gpu;drop", "gpu.1"],
+)
+def test_normalize_node_name_rejects_invalid_names(bad_name: str) -> None:
+    """Empty, whitespace, or unsafe characters are rejected."""
+    with pytest.raises(ValueError):
+        normalize_node_name(bad_name)
+
+
+async def test_database_migrations_and_node_crud() -> None:
+    """Database runs migrations and performs node CRUD against the async pool."""
+    now = datetime.now(UTC)
+    node_row = (
+        "gpu-1",
+        "192.168.1.150",
+        "aa:bb:cc:dd:ee:ff",
+        "192.168.1.255",
+        9,
+        "http://192.168.1.150:8000",
+        "/health",
+        1,
+        8,
+        900,
+        now,
+        now,
+    )
+    cursor = FakeAsyncCursor(
+        script=[
+            None,  # run_migrations
+            [node_row],  # upsert_node
+            [node_row],  # get_node
+            [node_row],  # list_nodes
+            [(1,)],  # delete_node (or rowcount/returning)
+        ]
+    )
+    pool = FakeAsyncPool(cursor)
+    db = Database(pool=pool)
+
+    await db.run_migrations()
+    assert any("llm_nodes" in sql.lower() for sql, _ in cursor.executed)
+
+    upserted = await db.upsert_node(
+        "GPU-1",
+        NodeUpsertRequest(
+            host="192.168.1.150",
+            mac_address="AA:BB:CC:DD:EE:FF",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+        mac_address="aa:bb:cc:dd:ee:ff",
+    )
+    assert upserted.node_name == "gpu-1"
+    assert upserted.mac_address == "aa:bb:cc:dd:ee:ff"
+
+    fetched = await db.get_node("gpu-1")
+    assert fetched is not None
+    assert fetched.host == "192.168.1.150"
+
+    listed = await db.list_nodes()
+    assert [n.node_name for n in listed] == ["gpu-1"]
+
+    deleted = await db.delete_node("gpu-1")
+    assert deleted is True
+
+
+async def test_database_lease_lifecycle_and_idle_candidates() -> None:
+    """Database creates, refreshes, releases, prunes leases, and filters idle nodes."""
+    now = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+    lease_id = uuid4()
+    old_activity = now - timedelta(seconds=1000)
+    node_row = (
+        "gpu-1",
+        "192.168.1.150",
+        "aa:bb:cc:dd:ee:ff",
+        "192.168.1.255",
+        9,
+        "http://192.168.1.150:8000",
+        "/health",
+        1,
+        8,
+        900,
+        old_activity,
+        old_activity,
+    )
+    cursor = FakeAsyncCursor(
+        script=[
+            [(lease_id, "gpu-1", "proxy", 42, now + timedelta(seconds=60))],  # acquire_lease
+            [(lease_id,)],  # refresh_lease
+            [(1,)],  # count_active_leases
+            [("gpu-1",)],  # release_lease
+            [(2,)],  # prune_expired_leases
+            [node_row],  # get_idle_candidates
+        ]
+    )
+    db = Database(pool=FakeAsyncPool(cursor))
+
+    lease = await db.acquire_lease("gpu-1", owner="proxy", ttl_seconds=60, request_id=42)
+    assert lease.node_name == "gpu-1"
+    assert lease.owner == "proxy"
+    assert lease.request_id == 42
+
+    refreshed = await db.refresh_lease(lease.lease_id, ttl_seconds=60)
+    assert refreshed is True
+
+    active_count = await db.count_active_leases("gpu-1")
+    assert active_count == 1
+
+    await db.release_lease(lease.lease_id)
+    pruned = await db.prune_expired_leases()
+    assert isinstance(pruned, int)
+
+    candidates = await db.get_idle_candidates()
+    assert [c.node_name for c in candidates] == ["gpu-1"]
+    assert any("llm_node_leases" in sql.lower() for sql, _ in cursor.executed)
+
+
+async def test_database_request_logging_and_filtering() -> None:
+    """Database creates, transitions, links job IDs, and queries llm_requests rows."""
+    now = datetime.now(UTC)
+    req_row = (
+        10,
+        "gpu-1",
+        "",
+        "/v1/chat/completions",
+        "qwen-32b",
+        False,
+        "queued",
+        {"model": "qwen-32b", "messages": [{"role": "user", "content": "hi"}]},
+        None,
+        None,
+        None,
+        None,
+        now,
+        None,
+    )
+    completed_row = (
+        10,
+        "gpu-1",
+        "",
+        "/v1/chat/completions",
+        "qwen-32b",
+        False,
+        "completed",
+        {"model": "qwen-32b", "messages": [{"role": "user", "content": "hi"}]},
+        {"id": "cmpl-1", "choices": [{"message": {"content": "hello"}}]},
+        None,
+        None,
+        555,
+        now,
+        now,
+    )
+    cursor = FakeAsyncCursor(
+        script=[
+            [req_row],  # create_request
+            None,  # mark_request_running
+            None,  # set_request_job_id
+            None,  # complete_request
+            [completed_row],  # get_request
+            [completed_row],  # get_request_by_job_id
+            [completed_row],  # list_requests
+        ]
+    )
+    db = Database(pool=FakeAsyncPool(cursor))
+
+    created = await db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=False,
+        status="queued",
+        request_json={"model": "qwen-32b", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert created.id == 10
+    assert created.status == "queued"
+
+    await db.mark_request_running(10)
+    await db.set_request_job_id(10, 555)
+    await db.complete_request(
+        10,
+        status="completed",
+        response_json={"id": "cmpl-1", "choices": [{"message": {"content": "hello"}}]},
+    )
+
+    by_id = await db.get_request(10)
+    assert by_id is not None and by_id.status == "completed"
+
+    by_job = await db.get_request_by_job_id(555)
+    assert by_job is not None and by_job.job_id == 555
+
+    listed = await db.list_requests(node_name="gpu-1", status="completed", limit=10, offset=0)
+    assert len(listed) == 1
+    assert listed[0].id == 10
+
+
+async def test_node_selector_single_explicit_empty_and_round_robin() -> None:
+    """NodeSelector handles 0 nodes, explicit lookup, single node, and round-robin."""
+    empty_db = FakeDatabase(initial_nodes=[])
+    empty_selector = NodeSelector(empty_db)
+    with pytest.raises(NoNodesConfiguredError):
+        await empty_selector.select_node()
+
+    node1 = make_node("gpu-1", host="192.168.1.150")
+    single_db = FakeDatabase(initial_nodes=[node1])
+    single_selector = NodeSelector(single_db)
+
+    assert (await single_selector.select_node()).node_name == "gpu-1"
+    assert (await single_selector.select_node("GPU-1")).node_name == "gpu-1"
+
+    with pytest.raises(NodeNotFoundError):
+        await single_selector.select_node("missing-node")
+
+    node2 = make_node("gpu-2", host="192.168.1.151", mac_address="11:22:33:44:55:66")
+    multi_db = FakeDatabase(initial_nodes=[node1, node2])
+    multi_selector = NodeSelector(multi_db)
+
+    picks = [
+        (await multi_selector.select_node()).node_name,
+        (await multi_selector.select_node()).node_name,
+        (await multi_selector.select_node()).node_name,
+    ]
+    assert picks == ["gpu-1", "gpu-2", "gpu-1"]
+
+
+async def _connect_pg_for_integration() -> tuple[Database, str]:
+    """Open a real Postgres Database connection for integration tests or skip if unreachable."""
+    import os
+    import uuid
+
+    import psycopg
+    from cryptography.fernet import Fernet
+    from psycopg import Error as PsycopgError
+
+    from llm_proxy.crypto import SecretBox
+
+    dsn = os.environ.get(
+        "DATABASE_URL",
+        "postgresql://llm_proxy:llm_proxy_dev@127.0.0.1:5435/llm_proxy",
+    )
+    try:
+        async with await psycopg.AsyncConnection.connect(dsn, connect_timeout=2) as conn:
+            await conn.execute("SELECT 1")
+    except (OSError, RuntimeError, PsycopgError) as exc:  # pragma: no cover - skipped only when Postgres is absent
+        pytest.skip(f"Postgres unavailable for integration test: {exc}")
+
+    box = SecretBox(Fernet.generate_key().decode("ascii"))
+    db = Database(dsn, secret_box=box)
+    await db.open()
+    return db, uuid.uuid4().hex[:10]
+
+
+async def test_postgres_integration_leases_slots_batch_prune_rotate_and_chat_recovery() -> None:
+    """Real-Postgres integration test for leases, slots, batch filter, pruning, key rotation, and chat recovery."""
+    import asyncio
+
+    from llm_proxy.models import InstanceUpsertRequest, NodeUpsertRequest
+
+    db, tag = await _connect_pg_for_integration()
+    node_name = f"it-pg-node-{tag}"
+    inst_name = f"it-pg-inst-{tag}"
+    conv_id: int | None = None
+    req_ids: list[int] = []
+
+    try:
+        await db.upsert_node(
+            node_name,
+            NodeUpsertRequest(
+                host="192.168.1.250",
+                mac_address="aa:bb:cc:dd:ee:01",
+                llm_base_url="http://192.168.1.250:8000",
+                max_active=1,
+            ),
+            "aa:bb:cc:dd:ee:01",
+        )
+        await db.upsert_instance(
+            inst_name,
+            InstanceUpsertRequest(
+                node_name=node_name,
+                model_name="qwen-32b",
+                llm_base_url="http://192.168.1.250:8001",
+                api_key="pg-secret-v1",
+                max_active=1,
+            ),
+        )
+
+        # 1. renew_or_acquire_lease
+        l1 = await db.renew_or_acquire_lease(
+            node_name=node_name, owner="ui-chat", ttl_seconds=60
+        )
+        l2 = await db.renew_or_acquire_lease(
+            node_name=node_name, owner="ui-chat", ttl_seconds=300
+        )
+        assert l2.lease_id == l1.lease_id
+        assert l2.expires_at >= l1.expires_at
+
+        # 2. hold_execution_slot serializes concurrent holders cleanly
+        order: list[str] = []
+
+        async def _slot_worker(label: str, delay: float) -> None:
+            async with db.hold_execution_slot(f"instance:{inst_name}", max_active=1):
+                order.append(f"{label}-enter")
+                await asyncio.sleep(delay)
+                order.append(f"{label}-exit")
+
+        await asyncio.gather(_slot_worker("a", 0.05), _slot_worker("b", 0.01))
+        assert order in (
+            ["a-enter", "a-exit", "b-enter", "b-exit"],
+            ["b-enter", "b-exit", "a-enter", "a-exit"],
+        )
+
+        # 3. list_requests(batch_only=True) and prune_old_requests
+        proxy_req = await db.create_request(
+            node_name=node_name,
+            instance_name=inst_name,
+            path="/v1/chat/completions",
+            model="qwen-32b",
+            stream=False,
+            status="completed",
+            request_json={"model": "qwen-32b"},
+        )
+        batch_req = await db.create_request(
+            node_name=node_name,
+            instance_name=inst_name,
+            path="/v1/chat/completions",
+            model="qwen-32b",
+            stream=False,
+            status="queued",
+            request_json={"model": "qwen-32b"},
+        )
+        req_ids.extend([proxy_req.id, batch_req.id])
+        await db.set_request_job_id(batch_req.id, 999000 + batch_req.id)
+
+        batch_rows = await db.list_requests(
+            node_name=node_name, batch_only=True, limit=20
+        )
+        assert [r.id for r in batch_rows] == [batch_req.id]
+
+        # Backdate proxy_req and verify prune_old_requests removes only old rows
+        async with db._require_pool().connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "UPDATE llm_requests SET created_at = NOW() - INTERVAL '10 days' WHERE id = %s",
+                    (proxy_req.id,),
+                )
+            await conn.commit()
+        pruned = await db.prune_old_requests(7)
+        assert pruned >= 1
+        assert await db.get_request(proxy_req.id) is None
+        assert await db.get_request(batch_req.id) is not None
+
+        # 4. rotate_instance_api_keys
+        rotated = await db.rotate_instance_api_keys()
+        assert rotated >= 1
+        assert await db.get_instance_api_key(inst_name) == "pg-secret-v1"
+
+        # 5. mark_stale_streaming_messages_stopped
+        conv = await db.create_conversation(title=f"IT Chat {tag}", model="qwen-32b")
+        conv_id = conv.id
+        streaming_msg = await db.add_chat_message(
+            conv.id, role="assistant", content="partial", status="streaming"
+        )
+        done_msg = await db.add_chat_message(
+            conv.id, role="assistant", content="done", status="completed"
+        )
+        marked = await db.mark_stale_streaming_messages_stopped()
+        assert marked >= 1
+        s_after = await db.get_chat_message(streaming_msg.id)
+        d_after = await db.get_chat_message(done_msg.id)
+        assert s_after is not None and s_after.status == "stopped"
+        assert d_after is not None and d_after.status == "completed"
+    finally:
+        async with db._require_pool().connection() as conn:
+            async with conn.cursor() as cur:
+                if conv_id is not None:
+                    await cur.execute(
+                        "DELETE FROM llm_chat_conversations WHERE id = %s", (conv_id,)
+                    )
+                if req_ids:
+                    await cur.execute(
+                        "DELETE FROM llm_requests WHERE id = ANY(%s)", (req_ids,)
+                    )
+                await cur.execute(
+                    "DELETE FROM llm_node_leases WHERE node_name = %s", (node_name,)
+                )
+                await cur.execute(
+                    "DELETE FROM llm_instances WHERE instance_name = %s", (inst_name,)
+                )
+                await cur.execute(
+                    "DELETE FROM llm_nodes WHERE node_name = %s", (node_name,)
+                )
+            await conn.commit()
+        await db.close()

@@ -1,0 +1,78 @@
+{% from "_alert.html" import alert_box %}
+<div id="batch-jobs-list"
+     class="stack"
+     hx-get="{{ mount_path }}/partials/batch?list_only=1&amp;page={{ batch_page or 1 }}"
+     hx-trigger="every 10s [document.visibilityState === 'visible' && !document.querySelector('#batch-jobs-list details[open]')]"
+     hx-swap="outerHTML"
+     hx-sync="this:drop">
+  {% if batch_jobs %}
+    {% for job in batch_jobs %}
+      <article class="card">
+        <div class="card-header">
+          <div class="node-title-row">
+            <span class="mono" style="font-weight: 700;">Job #{{ job.job_id }}</span>
+            <span class="badge {{ job.badge_class }}">{{ job.status }}</span>
+            <span class="meta" style="margin: 0;">{{ job.node_name }} &middot; {{ job.path }}</span>
+          </div>
+          <div class="card-actions">
+            {% if job.model %}
+              <span class="metric-pill">{{ job.model }}</span>
+            {% endif %}
+            {% if job.status in ('queued', 'waking', 'running') %}
+              <button type="button"
+                      class="btn btn-secondary btn-sm"
+                      hx-post="{{ mount_path }}/partials/batch/{{ job.id }}/cancel"
+                      hx-target="#tab-content"
+                      hx-disabled-elt="this">Cancel</button>
+            {% elif job.status in ('failed', 'timeout') %}
+              <button type="button"
+                      class="btn btn-secondary btn-sm"
+                      hx-post="{{ mount_path }}/partials/batch/{{ job.id }}/retry"
+                      hx-target="#tab-content"
+                      hx-disabled-elt="this">Retry</button>
+            {% endif %}
+          </div>
+        </div>
+        {% if job.preview %}
+          <p class="meta">{{ job.preview }}</p>
+        {% endif %}
+        <details style="margin-top: 6px;">
+          <summary class="meta"
+                   style="cursor: pointer;"
+                   hx-get="{{ mount_path }}/partials/requests/{{ job.id }}"
+                   hx-target="next .lazy-detail-body"
+                   hx-trigger="click once">Payload &amp; Response</summary>
+          <div class="lazy-detail-body"><span class="meta">Loading…</span></div>
+          {% if job.error %}
+            {{ alert_box(job.error, kind="error", style="margin-top: 6px; margin-bottom: 0;") }}
+          {% endif %}
+        </details>
+      </article>
+    {% endfor %}
+    {% if batch_has_prev or batch_has_next %}
+      <div class="card-actions" style="justify-content: space-between; margin-top: 8px;">
+        <div>
+          {% if batch_has_prev %}
+            <button type="button"
+                    class="btn btn-secondary btn-sm"
+                    hx-get="{{ mount_path }}/partials/batch?list_only=1&amp;page={{ (batch_page or 1) - 1 }}"
+                    hx-target="#batch-jobs-list"
+                    hx-swap="outerHTML">Previous</button>
+          {% endif %}
+        </div>
+        <span class="meta">Page {{ batch_page or 1 }}</span>
+        <div>
+          {% if batch_has_next %}
+            <button type="button"
+                    class="btn btn-secondary btn-sm"
+                    hx-get="{{ mount_path }}/partials/batch?list_only=1&amp;page={{ (batch_page or 1) + 1 }}"
+                    hx-target="#batch-jobs-list"
+                    hx-swap="outerHTML">Next</button>
+          {% endif %}
+        </div>
+      </div>
+    {% endif %}
+  {% else %}
+    <div class="card muted">No batch jobs enqueued yet.</div>
+  {% endif %}
+</div>

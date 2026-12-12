@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>LLM Proxy</title>
+  <link rel="stylesheet" href="{{ mount_path }}/static/ui.css?v=2">
+  <script src="{{ mount_path }}/static/htmx.min.js" defer></script>
+  <script src="{{ mount_path }}/static/ui.js?v=1" defer></script>
+</head>
+<body data-mount-path="{{ mount_path }}" data-default-broadcast-ip="{{ default_broadcast_ip }}">
+  <a href="#tab-content" class="skip-link">Skip to main content</a>
+  <div id="nav-progress" class="nav-progress" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button type="button"
+              id="sidebar-toggle"
+              class="menu-btn"
+              aria-label="Open menu"
+              aria-controls="app-sidebar"
+              aria-expanded="false">&#9776;</button>
+      <a href="{{ mount_path }}/?tab=chat"
+         class="brand-title-link"
+         hx-get="{{ mount_path }}/partials/chat"
+         hx-target="#tab-content"
+         hx-push-url="{{ mount_path }}/?tab=chat">
+        <span class="brand-title">LLM Proxy</span>
+      </a>
+      <button type="button"
+              id="mobile-new-chat-btn"
+              class="menu-btn mobile-new-chat-btn"
+              title="New chat"
+              aria-label="New chat"
+              hx-post="{{ mount_path }}/partials/chat/new"
+              hx-target="#tab-content"
+              hx-push-url="{{ mount_path }}/?tab=chat"
+              hx-disabled-elt="this">&#43;</button>
+    </div>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+  <button type="button"
+          id="sidebar-expand-btn"
+          class="menu-btn sidebar-expand-btn"
+          title="Show sidebar"
+          aria-label="Show sidebar"
+          aria-controls="app-sidebar"
+          aria-expanded="false">&#9776;</button>
+
+  <div class="app-layout">
+    <aside id="app-sidebar" class="sidebar" aria-label="Navigation">
+      <div class="sidebar-header">
+        <a href="{{ mount_path }}/?tab=chat"
+           class="sidebar-brand"
+           hx-get="{{ mount_path }}/partials/chat"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=chat">LLM Proxy</a>
+        <div class="sidebar-header-actions">
+          <button type="button"
+                  id="sidebar-close"
+                  class="menu-btn sidebar-close-btn"
+                  aria-label="Close menu"
+                  title="Close menu">&times;</button>
+          <button type="button"
+                  id="sidebar-collapse-btn"
+                  class="menu-btn sidebar-collapse-btn"
+                  aria-label="Collapse sidebar"
+                  aria-controls="app-sidebar"
+                  aria-expanded="true"
+                  title="Collapse sidebar">&#171;</button>
+        </div>
+      </div>
+
+      {% set oob = false %}
+      {% include "_sidebar_chats.html" %}
+
+      <nav class="sidebar-footer">
+        <div class="sidebar-section">Settings</div>
+        <a href="{{ mount_path }}/?tab=nodes"
+           data-tab="nodes"
+           class="sidebar-link {% if active_tab == 'nodes' %}active{% endif %}"
+           {% if active_tab == 'nodes' %}aria-current="page"{% endif %}
+           hx-get="{{ mount_path }}/partials/nodes"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=nodes">Nodes &amp; Power</a>
+        <a href="{{ mount_path }}/?tab=requests"
+           data-tab="requests"
+           class="sidebar-link {% if active_tab == 'requests' %}active{% endif %}"
+           {% if active_tab == 'requests' %}aria-current="page"{% endif %}
+           hx-get="{{ mount_path }}/partials/requests"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=requests">Request Log</a>
+        <a href="{{ mount_path }}/?tab=batch"
+           data-tab="batch"
+           class="sidebar-link {% if active_tab == 'batch' %}active{% endif %}"
+           {% if active_tab == 'batch' %}aria-current="page"{% endif %}
+           hx-get="{{ mount_path }}/partials/batch"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=batch">Batch Queue</a>
+      </nav>
+    </aside>
+
+    <main id="tab-content" class="main-content" tabindex="-1">
+      {% if active_tab == "nodes" %}
+        {% include "_nodes_panel.html" %}
+      {% elif active_tab == "requests" %}
+        {% include "_requests_panel.html" %}
+      {% elif active_tab == "batch" %}
+        {% include "_batch_panel.html" %}
+      {% else %}
+        {% include "_chat_panel.html" %}
+      {% endif %}
+    </main>
+  </div>
+</body>
+</html>

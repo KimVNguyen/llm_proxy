@@ -1,0 +1,1886 @@
+"""Unit tests for the FastAPI + Jinja2 + HTMX dashboard UI (Phases 1–2 active, 3–4 TDD red)."""
+
+import asyncio
+import html
+from datetime import timedelta
+
+import httpx
+import pytest
+import respx
+
+from llm_proxy.config import Settings
+from llm_proxy.models import (
+    ActiveLeaseError,
+    MacDiscoveryError,
+    NodeBootTimeoutError,
+    NodeUpsertRequest,
+    RequestRecord,
+)
+from llm_proxy.server import create_app
+from llm_proxy.ui import (
+    UIController,
+    format_idle_countdown,
+    summarize_request_row,
+)
+from tests.conftest import FakeBatchEnqueue, FakeDatabase, FakePowerManager, utcnow
+
+
+def _mounted_client(
+    *,
+    settings: Settings,
+    db: FakeDatabase,
+    pm: FakePowerManager,
+    batch_enqueue: FakeBatchEnqueue,
+    default_headers: dict[str, str] | None = None,
+    client_addr: tuple[str, int] = ("127.0.0.1", 123),
+) -> tuple[object, httpx.AsyncClient]:
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=pm,
+        batch_enqueue_fn=batch_enqueue,
+        mount_ui_app=True,
+    )
+    resolved_headers = {"HX-Request": "true"} if default_headers is None else default_headers
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=client_addr),
+        base_url="http://test",
+        follow_redirects=False,
+        headers=resolved_headers,
+    )
+    return app, client
+
+
+async def test_ui_controller_load_dashboard_save_and_delete_node(
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 1: UIController loads state and creates, updates, and deletes nodes."""
+    await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=False,
+        status="completed",
+        request_json={"model": "qwen-32b"},
+    )
+    controller = UIController(fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue)
+
+    state = await controller.load_dashboard_state()
+    assert len(state["nodes"]) == 1
+    assert len(state["requests"]) == 1
+
+    saved = await controller.save_node(
+        "GPU-2",
+        NodeUpsertRequest(
+            host="192.168.1.151",
+            mac_address="11-22-33-44-55-66",
+            llm_base_url="http://192.168.1.151:8000",
+        ),
+    )
+    assert saved.node_name == "gpu-2"
+    assert saved.mac_address == "11:22:33:44:55:66"
+
+    fake_power_manager.mac_error = MacDiscoveryError("ARP lookup failed")
+    with pytest.raises(MacDiscoveryError):
+        await controller.save_node(
+            "gpu-arp-fail",
+            NodeUpsertRequest(host="192.168.1.200", llm_base_url="http://192.168.1.200:8000"),
+        )
+    fake_power_manager.mac_error = None
+
+    assert await controller.delete_node("gpu-2") is True
+    assert await fake_db.get_node("gpu-2") is None
+
+
+async def test_htmx_dashboard_and_static_assets_mount_alongside_api(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+    auth_headers: dict[str, str],
+) -> None:
+    """Phase 1: HTMX /ui dashboard, static assets, and / redirect work alongside API routes."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+
+    async with app.router.lifespan_context(app), client:
+        root_redirect = await client.get("/")
+        assert root_redirect.status_code == 307
+        assert root_redirect.headers["location"] == "/ui/"
+
+        ui_resp = await client.get("/ui/")
+        assert ui_resp.status_code == 200
+        assert "text/html" in ui_resp.headers["content-type"]
+        assert "/ui/static/htmx.min.js" in ui_resp.text
+        assert "/ui/static/ui.css" in ui_resp.text
+        assert 'id="chat-panel"' in ui_resp.text
+        assert 'id="app-sidebar"' in ui_resp.text
+
+        nodes_page = await client.get("/ui/?tab=nodes")
+        assert nodes_page.status_code == 200
+        assert "gpu-1" in nodes_page.text
+        assert 'class="fab"' in nodes_page.text
+        assert 'aria-label="Add node"' in nodes_page.text
+        assert 'id="node-modal"' in nodes_page.text
+
+        js_resp = await client.get("/ui/static/htmx.min.js")
+        assert js_resp.status_code == 200
+        assert len(js_resp.content) > 10_000
+
+        css_resp = await client.get("/ui/static/ui.css")
+        assert css_resp.status_code == 200
+
+        health = await client.get("/healthz")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+
+        nodes_resp = await client.get("/api/nodes", headers=auth_headers)
+        assert nodes_resp.status_code == 200
+        assert nodes_resp.json()[0]["node_name"] == "gpu-1"
+
+
+async def test_htmx_nodes_partial_create_error_and_delete(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 1: HTMX node form creates nodes, surfaces ARP errors inline, and deletes."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+
+    async with app.router.lifespan_context(app), client:
+        created = await client.post(
+            "/ui/partials/nodes",
+            data={
+                "node_name": "GPU-2",
+                "host": "192.168.1.151",
+                "mac_address": "11-22-33-44-55-66",
+                "broadcast_ip": "192.168.1.255",
+                "llm_base_url": "http://192.168.1.151:8000",
+                "health_path": "/health",
+                "max_active": "1",
+                "max_queued": "8",
+                "idle_seconds": "900",
+            },
+        )
+        assert created.status_code == 200
+        assert "gpu-2" in created.text
+        assert "11:22:33:44:55:66" in created.text
+        assert await fake_db.get_node("gpu-2") is not None
+
+        fake_power_manager.mac_error = MacDiscoveryError("No ARP entry found for 192.168.1.200")
+        failed = await client.post(
+            "/ui/partials/nodes",
+            data={
+                "node_name": "gpu-missing",
+                "host": "192.168.1.200",
+                "mac_address": "",
+                "broadcast_ip": "192.168.1.255",
+                "llm_base_url": "http://192.168.1.200:8000",
+                "health_path": "/health",
+                "max_active": "1",
+                "max_queued": "8",
+                "idle_seconds": "900",
+            },
+        )
+        assert failed.status_code == 200
+        assert "No ARP entry found" in failed.text
+        fake_power_manager.mac_error = None
+
+        deleted = await client.delete("/ui/partials/nodes/gpu-2")
+        assert deleted.status_code == 200
+        assert "Deleted node 'gpu-2'" in html.unescape(deleted.text)
+        assert "192.168.1.151" not in deleted.text
+        assert await fake_db.get_node("gpu-2") is None
+
+
+def test_format_idle_countdown_states() -> None:
+    """Phase 2: format_idle_countdown distinguishes leases, countdowns, and idle."""
+    now = utcnow()
+    assert "lease" in format_idle_countdown(2, now, 900, now).lower()
+    countdown = format_idle_countdown(0, now - timedelta(seconds=300), 900, now)
+    assert "600" in countdown or "10m" in countdown
+    eligible = format_idle_countdown(0, now - timedelta(seconds=950), 900, now)
+    assert "eligible" in eligible.lower() or "0s" in eligible.lower()
+
+
+async def test_ui_controller_wake_and_shutdown_node(
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 2: UIController wake_node and lease-guarded shutdown_node."""
+    controller = UIController(fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue)
+
+    woke = await controller.wake_node("gpu-1")
+    assert woke.llm_healthy is True
+
+    fake_power_manager.wake_error = NodeBootTimeoutError("boot failed")
+    with pytest.raises(NodeBootTimeoutError):
+        await controller.wake_node("gpu-1")
+    fake_power_manager.wake_error = None
+
+    lease = await fake_db.acquire_lease("gpu-1", owner="proxy", ttl_seconds=60)
+    with pytest.raises(ActiveLeaseError):
+        await controller.shutdown_node("gpu-1")
+    await controller.shutdown_node("gpu-1", force=True)
+    assert fake_power_manager.poweroff_calls == ["gpu-1"]
+    await fake_db.release_lease(lease.lease_id)
+
+    fake_power_manager.poweroff_calls.clear()
+    await controller.shutdown_node("gpu-1")
+    assert fake_power_manager.poweroff_calls == ["gpu-1"]
+
+
+async def test_htmx_power_partial_status_wake_and_lease_guarded_shutdown(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 2: HTMX power partial shows status, wakes nodes, and guards active-lease shutdown."""
+    fake_power_manager.online = False
+    fake_power_manager.healthy = False
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+
+    async with app.router.lifespan_context(app), client:
+        panel = await client.get("/ui/partials/power?fresh=1")
+        assert panel.status_code == 200
+        assert "gpu-1" in panel.text
+        assert "Sleeping" in panel.text
+
+        woke = await client.post("/ui/partials/power/gpu-1/wake")
+        assert woke.status_code == 200
+        assert "Wake-on-LAN started" in woke.text
+        await asyncio.sleep(0)
+        assert "gpu-1" in fake_power_manager.wake_calls
+
+        lease = await fake_db.acquire_lease("gpu-1", owner="proxy", ttl_seconds=60)
+        blocked = await client.post("/ui/partials/power/gpu-1/shutdown")
+        assert blocked.status_code == 200
+        assert "Force Shutdown gpu-1" in blocked.text
+        assert fake_power_manager.poweroff_calls == []
+
+        forced = await client.post(
+            "/ui/partials/power/gpu-1/shutdown",
+            data={"force": "true"},
+        )
+        assert forced.status_code == 200
+        assert fake_power_manager.poweroff_calls == ["gpu-1"]
+
+        revoked = await client.delete(f"/ui/partials/power/leases/{lease.lease_id}")
+        assert revoked.status_code == 200
+        assert "Revoked lease" in html.unescape(revoked.text)
+        assert await fake_db.count_active_leases("gpu-1") == 0
+
+
+async def test_htmx_requests_partial_renders_and_filters_logs(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 3: HTMX Request Log partial renders request summaries and supports filtering."""
+    req_ok = await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=True,
+        status="completed",
+        request_json={"model": "qwen-32b", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    await fake_db.complete_request(
+        req_ok.id,
+        status="completed",
+        assembled_text="Hello from stream!",
+        response_json={"content": "Hello from stream!"},
+    )
+    req_fail = await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/embeddings",
+        model="nomic",
+        stream=False,
+        status="failed",
+        request_json={"model": "nomic"},
+    )
+    await fake_db.complete_request(req_fail.id, status="failed", error="bad input")
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+
+    async with app.router.lifespan_context(app), client:
+        all_resp = await client.get("/ui/partials/requests")
+        assert all_resp.status_code == 200
+        assert "Hello from stream!" in all_resp.text
+        assert "bad input" in all_resp.text
+
+        filtered = await client.get("/ui/partials/requests?status=completed")
+        assert filtered.status_code == 200
+        assert "Hello from stream!" in filtered.text
+        assert "bad input" not in filtered.text
+
+
+def test_summarize_request_row_covers_non_stream_stream_and_error() -> None:
+    """Phase 3 (TDD red): summarize_request_row formats non-stream, stream, and failed rows."""
+    now = utcnow()
+    non_stream = RequestRecord(
+        id=1,
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=False,
+        status="completed",
+        request_json={"messages": [{"role": "user", "content": "ping"}]},
+        response_json={"choices": [{"message": {"content": "pong"}}]},
+        created_at=now,
+        completed_at=now,
+    )
+    streamed = RequestRecord(
+        id=2,
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=True,
+        status="completed",
+        request_json={"messages": [{"role": "user", "content": "hi"}]},
+        assembled_text="streamed reply text",
+        created_at=now,
+        completed_at=now,
+    )
+    failed = RequestRecord(
+        id=3,
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=False,
+        status="failed",
+        request_json={},
+        error="upstream 502",
+        created_at=now,
+    )
+
+    assert "pong" in str(summarize_request_row(non_stream))
+    assert "streamed reply text" in str(summarize_request_row(streamed))
+    assert "upstream 502" in str(summarize_request_row(failed))
+
+
+async def test_htmx_nodes_tab_renders_status_badge_and_request_metrics(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Nodes tab renders cached status badge, leases, countdown, and request metrics."""
+    req_ok = await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=False,
+        status="completed",
+        request_json={"model": "qwen-32b"},
+    )
+    await fake_db.complete_request(req_ok.id, status="completed", response_json={"ok": True})
+    req_fail = await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=False,
+        status="failed",
+        request_json={"model": "qwen-32b"},
+    )
+    await fake_db.complete_request(req_fail.id, status="failed", error="boom")
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    app.state.status_cache.set("gpu-1", True, True)
+
+    async with app.router.lifespan_context(app), client:
+        resp = await client.get("/ui/?tab=nodes")
+        assert resp.status_code == 200
+        assert "Healthy" in resp.text
+        assert "Leases: 0" in resp.text
+        assert "Total: 2" in resp.text
+        assert "Active: 0" in resp.text
+        assert "Errors: 1" in resp.text
+
+        cards_resp = await client.get("/ui/partials/nodes?cards_only=1")
+        assert cards_resp.status_code == 200
+        assert 'id="nodes-cards"' in cards_resp.text
+        assert 'id="node-modal"' not in cards_resp.text
+
+
+async def test_htmx_power_uses_snapshot_cache_until_fresh_requested(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Power tab & partial return cached status without probing unless fresh=1."""
+    ping_calls: list[str] = []
+
+    async def _counting_ping(host: str, timeout: int = 1) -> bool:
+        ping_calls.append(host)
+        return True
+
+    fake_power_manager.ping_host = _counting_ping  # type: ignore[method-assign]
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    app.state.status_cache.set("gpu-1", False, False)
+
+    async with app.router.lifespan_context(app), client:
+        page = await client.get("/ui/?tab=nodes")
+        assert page.status_code == 200
+        assert "Active Leases" in page.text
+        assert "Wake" in page.text
+        assert "Shutdown" in page.text
+        assert "Sleeping" in page.text
+        assert ping_calls == []
+
+        cached_partial = await client.get("/ui/partials/nodes?cards_only=1")
+        assert cached_partial.status_code == 200
+        assert "Sleeping" in cached_partial.text
+        assert ping_calls == []
+
+        fresh_partial = await client.get("/ui/partials/nodes?cards_only=1&fresh=1")
+        assert fresh_partial.status_code == 200
+        assert "Healthy" in fresh_partial.text
+        assert len(ping_calls) == 1
+
+
+async def test_htmx_nodes_tab_renders_and_manages_nested_instances(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Nodes tab renders nested instances and supports HTMX create/delete."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    app.state.status_cache.set("gpu-1", True, False)
+
+    async with app.router.lifespan_context(app), client:
+        created = await client.post(
+            "/ui/partials/instances",
+            data={
+                "node_name": "gpu-1",
+                "instance_name": "vllm-qwen",
+                "model_name": "qwen-32b",
+                "llm_base_url": "http://192.168.1.150:8000",
+                "health_path": "/health",
+                "max_active": "2",
+                "max_queued": "6",
+                "enabled": "on",
+                "api_key": "super-secret-upstream",
+            },
+        )
+        assert created.status_code == 200
+        assert "vllm-qwen" in created.text
+        assert "qwen-32b" in created.text
+        assert "Key set" in created.text
+        assert "super-secret-upstream" not in created.text
+        inst = await fake_db.get_instance("vllm-qwen")
+        assert inst is not None and inst.has_api_key is True
+
+        cleared = await client.post(
+            "/ui/partials/instances",
+            data={
+                "node_name": "gpu-1",
+                "instance_name": "vllm-qwen",
+                "model_name": "qwen-32b",
+                "llm_base_url": "http://192.168.1.150:8000",
+                "health_path": "/health",
+                "max_active": "2",
+                "max_queued": "6",
+                "enabled": "on",
+                "clear_api_key": "on",
+            },
+        )
+        assert cleared.status_code == 200
+        inst_cleared = await fake_db.get_instance("vllm-qwen")
+        assert inst_cleared is not None and inst_cleared.has_api_key is False
+
+        synced = await client.post("/ui/partials/instances/sync")
+        assert synced.status_code == 200
+        assert "Synced models for 1 instance(s)." in synced.text
+
+        deleted = await client.delete("/ui/partials/instances/vllm-qwen")
+        assert deleted.status_code == 200
+        assert "Deleted instance" in deleted.text
+        assert await fake_db.get_instance("vllm-qwen") is None
+
+
+@respx.mock
+async def test_htmx_chat_tab_conversations_and_sse_streaming(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Chat tab lists synced models, persists conversations, streams SSE, and holds session lease."""
+    from llm_proxy.models import InstanceUpsertRequest
+
+    await fake_db.upsert_instance(
+        "chat-vllm",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+            api_key="chat-secret-key",
+        ),
+    )
+
+    sse_body = (
+        b'data: {"choices":[{"delta":{"reasoning_content":"Think..."}}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":"Hello "}}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":"world!"}}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    captured_auth: list[str | None] = []
+
+    def upstream_handler(request: httpx.Request) -> httpx.Response:
+        captured_auth.append(request.headers.get("authorization"))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=sse_body,
+        )
+
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=upstream_handler
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+
+        tab_page = await client.get("/ui/?tab=chat")
+        assert tab_page.status_code == 200
+        assert "qwen-32b (gpu-1 / chat-vllm)" in tab_page.text
+
+        stream_resp = await client.post(
+            "/ui/chat/send",
+            data={
+                "model": "qwen-32b",
+                "system_prompt": "Be concise.",
+                "temperature": "0.5",
+                "keep_awake": "on",
+                "message": "Say hi",
+            },
+        )
+        assert stream_resp.status_code == 200
+        assert "event: conversation" in stream_resp.text
+        assert "event: delta" in stream_resp.text
+        assert "Hello " in stream_resp.text
+        assert "Think..." in stream_resp.text
+        assert "event: done" in stream_resp.text
+
+    assert captured_auth == ["Bearer chat-secret-key"]
+    convs = await fake_db.list_conversations()
+    assert len(convs) == 1
+    msgs = await fake_db.list_chat_messages(convs[0].id)
+    assert [m.role for m in msgs] == ["user", "assistant"]
+    assert msgs[1].content == "Hello world!"
+    assert msgs[1].reasoning == "Think..."
+    assert await fake_db.count_active_leases("gpu-1") >= 1
+
+
+@respx.mock
+async def test_chat_rolling_summary_compacts_older_turns_when_over_context_limit(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """When history exceeds a model's context budget, older turns compact into a rolling summary."""
+    from llm_proxy.models import InstanceUpsertRequest
+
+    await fake_db.upsert_instance(
+        "small-ctx",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="phi-4",
+            llm_base_url="http://192.168.1.150:8005",
+        ),
+    )
+    await fake_db.set_instance_models("small-ctx", ["phi-4"], {"phi-4": 512})
+
+    conv = await fake_db.create_conversation(title="Long Thread", model="phi-4")
+    for idx in range(6):
+        await fake_db.add_chat_message(
+            conv.id,
+            role="user" if idx % 2 == 0 else "assistant",
+            content=f"Turn {idx}: " + ("important detail " * 30),
+        )
+
+    sent_payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        body = _json.loads(request.content.decode("utf-8"))
+        sent_payloads.append(body)
+        if not body.get("stream"):
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "Preserved nuance summary."}}]},
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"Final reply."}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    respx.post("http://192.168.1.150:8005/v1/chat/completions").mock(side_effect=handler)
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+        resp = await client.post(
+            "/ui/chat/send",
+            data={
+                "conversation_id": str(conv.id),
+                "model": "phi-4",
+                "message": "What did we decide?",
+            },
+        )
+        assert resp.status_code == 200
+        assert "Compacting context" in resp.text
+        assert "Final reply." in resp.text
+
+    updated = await fake_db.get_conversation(conv.id)
+    assert updated is not None
+    assert updated.summary == "Preserved nuance summary."
+    assert updated.summary_through_message_id > 0
+    assert len(sent_payloads) == 2
+    stream_msgs = sent_payloads[1]["messages"]
+    assert isinstance(stream_msgs, list)
+    assert any("Preserved nuance summary." in str(m) for m in stream_msgs)
+
+
+async def test_chat_resume_stream_and_stop_endpoint(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Reloading/resuming a streaming message syncs DB content; /chat/stop marks it stopped."""
+    conv = await fake_db.create_conversation(title="Resume Test", model="qwen-32b")
+    await fake_db.add_chat_message(conv.id, role="user", content="Hi")
+    asst = await fake_db.add_chat_message(
+        conv.id,
+        role="assistant",
+        content="Partial reply",
+        status="streaming",
+        model="qwen-32b",
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        page = await client.get(f"/ui/?tab=chat&conversation_id={conv.id}")
+        assert page.status_code == 200
+        assert f'data-streaming-message-id="{asst.id}"' in page.text
+
+        resume = await client.get(f"/ui/chat/stream/{asst.id}")
+        assert resume.status_code == 200
+        assert "event: sync" in resume.text
+        assert "Partial reply" in resume.text
+
+        stop_resp = await client.post(f"/ui/chat/stop/{asst.id}")
+        assert stop_resp.status_code == 200
+        assert stop_resp.json() == {"stopped": True}
+
+    stopped_msg = await fake_db.get_chat_message(asst.id)
+    assert stopped_msg is not None and stopped_msg.status == "stopped"
+
+
+async def test_ui_controller_submit_batch_job(
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 4 (TDD red): UIController validates JSON and forces stream=False on batch submit."""
+    controller = UIController(fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue)
+
+    with pytest.raises(ValueError):
+        await controller.submit_batch_job(
+            node="gpu-1",
+            path="/v1/chat/completions",
+            payload_text="{invalid json",
+        )
+
+    batch_resp = await controller.submit_batch_job(
+        node="gpu-1",
+        path="/v1/chat/completions",
+        payload_text='{"model": "qwen-32b", "stream": true, "messages": []}',
+    )
+    assert batch_resp.status == "queued"
+    assert fake_batch_enqueue.calls[-1]["payload"]["stream"] is False
+
+
+async def test_htmx_batch_tab_renders_and_submits_jobs(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Batch Queue UI tab renders form, submits non-streaming jobs, and supports list polling."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        page = await client.get("/ui/?tab=batch")
+        assert page.status_code == 200
+        assert "Enqueue Batch Job" in page.text
+
+        bad = await client.post(
+            "/ui/partials/batch/submit",
+            data={"node": "gpu-1", "path": "/v1/chat/completions", "payload_text": "{bad"},
+        )
+        assert bad.status_code == 200
+        assert "Invalid JSON payload" in bad.text
+
+        ok = await client.post(
+            "/ui/partials/batch/submit",
+            data={
+                "node": "gpu-1",
+                "path": "/v1/chat/completions",
+                "payload_text": '{"model": "qwen-32b", "stream": true, "messages": []}',
+            },
+        )
+        assert ok.status_code == 200
+        assert "Enqueued batch job #101" in ok.text
+        assert fake_batch_enqueue.calls[-1]["payload"]["stream"] is False
+
+        list_only = await client.get("/ui/partials/batch?list_only=1")
+        assert list_only.status_code == 200
+        assert 'id="batch-jobs-list"' in list_only.text
+        assert "Job #101" in list_only.text
+
+
+async def test_htmx_ui_exposes_mobile_and_desktop_responsive_layout(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """UI exposes distinct mobile navigation/layout hooks and desktop multi-column views."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        chat_page = await client.get("/ui/")
+        assert chat_page.status_code == 200
+        for token in (
+            'id="sidebar-toggle"',
+            'id="mobile-new-chat-btn"',
+            'id="sidebar-close"',
+            'id="sidebar-collapse-btn"',
+            'id="sidebar-expand-btn"',
+            'class="main-content"',
+        ):
+            assert token in chat_page.text
+
+        nodes_page = await client.get("/ui/?tab=nodes")
+        assert nodes_page.status_code == 200
+        assert 'class="page-panel stack"' in nodes_page.text
+        assert 'class="nodes-grid"' in nodes_page.text
+        assert 'class="fab"' in nodes_page.text
+        assert "Add Node" in nodes_page.text
+
+        requests_page = await client.get("/ui/?tab=requests")
+        assert requests_page.status_code == 200
+        assert 'class="card filter-bar"' in requests_page.text
+
+        batch_page = await client.get("/ui/?tab=batch")
+        assert batch_page.status_code == 200
+        assert 'class="batch-layout"' in batch_page.text
+
+        css_resp = await client.get("/ui/static/ui.css")
+        assert css_resp.status_code == 200
+        for rule in (
+            "@media (min-width: 900px)",
+            "@media (min-width: 1024px)",
+            "@media (min-width: 1100px)",
+            "env(safe-area-inset-bottom)",
+        ):
+            assert rule in css_resp.text
+
+
+@respx.mock
+async def test_htmx_chat_sanitizes_model_paths_in_ui_and_translates_upstream(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Chat UI shows only the clean model name while forwarding the upstream model ID."""
+    import json as _json
+
+    from llm_proxy.models import InstanceUpsertRequest
+
+    raw_path = "/home/user/.cache/huggingface/hub/gemma/snapshots/999/gemma-4-E4B.Q4_K_M.gguf"
+    await fake_db.upsert_instance(
+        "llama",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            llm_base_url="http://192.168.1.155:8080",
+        ),
+    )
+    await fake_db.set_instance_models("llama", [raw_path], {raw_path: 131072})
+
+    captured_payloads: list[dict[str, object]] = []
+
+    def upstream_handler(request: httpx.Request) -> httpx.Response:
+        captured_payloads.append(_json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"Ok"}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    respx.post("http://192.168.1.155:8080/v1/chat/completions").mock(
+        side_effect=upstream_handler
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+
+        ui_resp = await client.get("/ui/")
+        assert ui_resp.status_code == 200
+        assert "gemma-4-E4B.Q4_K_M (gpu-1 / llama)" in ui_resp.text
+        assert "/home/user" not in ui_resp.text
+
+        nodes_resp = await client.get("/ui/?tab=nodes")
+        assert nodes_resp.status_code == 200
+        assert "gemma-4-E4B.Q4_K_M" in nodes_resp.text
+        assert "/home/user" not in nodes_resp.text
+
+        send_resp = await client.post(
+            "/ui/chat/send",
+            data={"model": "gemma-4-E4B.Q4_K_M", "message": "Hello"},
+        )
+        assert send_resp.status_code == 200
+        assert "Ok" in send_resp.text
+
+    assert captured_payloads[0]["model"] == raw_path
+    logged = await fake_db.list_requests()
+    assert logged[0].model == "gemma-4-E4B.Q4_K_M"
+    assert "/home/user" not in str(logged[0].request_json)
+
+
+async def test_batch_queue_isolates_batch_jobs_from_chat_flood(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Batch queue tab lists batch jobs even after 60+ non-batch requests and renders failures."""
+    from llm_proxy.models import InstanceUpsertRequest
+
+    await fake_db.upsert_instance(
+        "vllm-batch",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="batch-model-7b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    batch_req = await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="batch-model-7b",
+        stream=False,
+        status="failed",
+        request_json={"model": "batch-model-7b"},
+        job_id=77,
+    )
+    await fake_db.complete_request(batch_req.id, status="failed", error="Upstream boom")
+
+    for i in range(60):
+        await fake_db.create_request(
+            node_name="gpu-1",
+            path="/v1/chat/completions",
+            model="batch-model-7b",
+            stream=True,
+            status="completed",
+            request_json={"i": i},
+            job_id=None,
+        )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        page = await client.get("/ui/?tab=batch")
+        assert page.status_code == 200
+        assert "Job #77" in page.text
+        assert "badge-danger" in page.text
+        assert "batch-model-7b" in page.text
+        assert 'id="batch_model_picker"' in page.text
+
+
+@respx.mock
+async def test_chat_keep_awake_renews_single_lease_and_skips_on_boot_timeout(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Chat keep_awake creates/renews one ui-chat lease after wake and skips on timeout."""
+    from llm_proxy.models import InstanceUpsertRequest
+
+    await fake_db.upsert_instance(
+        "vllm-1",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n',
+        )
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+
+        fake_power_manager.wake_error = NodeBootTimeoutError("boot timed out")
+        err_resp = await client.post(
+            "/ui/chat/send",
+            data={"model": "qwen-32b", "message": "Hello", "keep_awake": "on"},
+        )
+        assert err_resp.status_code == 200
+        assert "boot timed out" in err_resp.text
+        assert [l for l in fake_db.leases.values() if l.owner == "ui-chat"] == []
+
+        fake_power_manager.wake_error = None
+        r1 = await client.post(
+            "/ui/chat/send",
+            data={"model": "qwen-32b", "message": "Turn 1", "keep_awake": "on"},
+        )
+        assert r1.status_code == 200
+        leases_after_1 = [l for l in fake_db.leases.values() if l.owner == "ui-chat"]
+        assert len(leases_after_1) == 1
+
+        r2 = await client.post(
+            "/ui/chat/send",
+            data={"model": "qwen-32b", "message": "Turn 2", "keep_awake": "on"},
+        )
+        assert r2.status_code == 200
+        leases_after_2 = [l for l in fake_db.leases.values() if l.owner == "ui-chat"]
+        assert len(leases_after_2) == 1
+        assert leases_after_2[0].lease_id == leases_after_1[0].lease_id
+
+
+@respx.mock
+async def test_chat_model_disambiguation_and_conversation_rename(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Duplicate models across instances are disambiguated and rename updates sidebar."""
+    import json as _json
+
+    from llm_proxy.models import InstanceUpsertRequest, NodeUpsertRequest
+
+    await fake_db.upsert_node(
+        "gpu-2",
+        NodeUpsertRequest(host="192.168.1.151", llm_base_url=""),
+        "aa:bb:cc:dd:ee:02",
+    )
+    await fake_db.upsert_instance(
+        "vllm-a",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    await fake_db.upsert_instance(
+        "vllm-b",
+        InstanceUpsertRequest(
+            node_name="gpu-2",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.151:8001",
+        ),
+    )
+
+    routed_b: list[dict[str, object]] = []
+
+    def handler_b(request: httpx.Request) -> httpx.Response:
+        routed_b.append(_json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"From B"}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    respx.post("http://192.168.1.151:8001/v1/chat/completions").mock(side_effect=handler_b)
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+
+        page = await client.get("/ui/")
+        assert 'value="vllm-a::qwen-32b"' in page.text
+        assert 'value="vllm-b::qwen-32b"' in page.text
+
+        send_resp = await client.post(
+            "/ui/chat/send",
+            data={"model": "vllm-b::qwen-32b", "message": "Route to B"},
+        )
+        assert send_resp.status_code == 200
+        assert "From B" in send_resp.text
+        assert len(routed_b) == 1
+        assert routed_b[0]["model"] == "qwen-32b"
+
+        convs = await fake_db.list_conversations()
+        assert len(convs) == 1
+        rename_resp = await client.post(
+            f"/ui/partials/chat/{convs[0].id}/rename",
+            data={"title": "GPU-2 Experiment"},
+        )
+        assert rename_resp.status_code == 200
+        assert "GPU-2 Experiment" in rename_resp.text
+        updated = await fake_db.get_conversation(convs[0].id)
+        assert updated is not None and updated.title == "GPU-2 Experiment"
+
+
+@respx.mock
+async def test_chat_streaming_handles_split_utf8_trailing_line_and_resume_gap(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Streaming decodes split UTF-8, flushes EOF line, buffers resume, and clears zombies."""
+    from llm_proxy.models import InstanceUpsertRequest
+    from llm_proxy.ui.chat_service import ChatStreamManager
+
+    await fake_db.upsert_instance(
+        "vllm-1",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+
+    conv = await fake_db.create_conversation(title="ZombieCheck", model="qwen-32b")
+    zombie = await fake_db.add_chat_message(
+        conv.id, role="assistant", content="partial", status="streaming", model="qwen-32b"
+    )
+
+    class _SplitUtf8Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            payload = (
+                b'data: {"choices":[{"delta":{"content":"Hi \xf0\x9f\x9a\x80"}}]}\n\n'
+                b'data: {"choices":[{"delta":{"content":"!"}}]}'
+            )
+            split_idx = payload.index(b"\xf0\x9f") + 2
+            yield payload[:split_idx]
+            yield payload[split_idx:]
+
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_SplitUtf8Stream(),
+        )
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+
+        cleared = await fake_db.mark_stale_streaming_messages_stopped()
+        assert cleared == 1
+        zombie_after_cleanup = await fake_db.get_chat_message(zombie.id)
+        assert zombie_after_cleanup is not None and zombie_after_cleanup.status == "stopped"
+
+        send_resp = await client.post(
+            "/ui/chat/send",
+            data={"model": "qwen-32b", "message": "Emoji test"},
+        )
+        assert send_resp.status_code == 200
+        convs = await fake_db.list_conversations()
+        newest_conv = convs[0]
+        msgs = await fake_db.list_chat_messages(newest_conv.id)
+        assert msgs[-1].content == "Hi \U0001f680!"
+
+        mgr: ChatStreamManager = app.state.chat_manager
+        live_msg = await fake_db.add_chat_message(
+            conv.id, role="assistant", content="", status="streaming", model="qwen-32b"
+        )
+
+        async def _slow_runner(job) -> None:
+            mgr.publish(job, "delta", {"content": "live token", "reasoning": "step 1"})
+            await asyncio.sleep(0.05)
+
+        mgr.start_job(live_msg.id, _slow_runner)
+        await asyncio.sleep(0)
+        resumed = await client.get(f"/ui/chat/stream/{live_msg.id}")
+        assert resumed.status_code == 200
+        assert '"live token"' in resumed.text
+        assert '"step 1"' in resumed.text
+
+
+async def test_save_node_partial_preserves_legacy_fields_on_omitted_form_values(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Editing a node via UI without legacy URL/concurrency inputs keeps existing values."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    fake_db.nodes["gpu-1"] = fake_db.nodes["gpu-1"].model_copy(
+        update={
+            "llm_base_url": "http://192.168.1.150:8000",
+            "health_path": "/v1/models",
+            "max_active": 3,
+            "max_queued": 12,
+        }
+    )
+
+    async with app.router.lifespan_context(app), client:
+        resp = await client.post(
+            "/ui/partials/nodes",
+            data={
+                "node_name": "gpu-1",
+                "host": "192.168.1.155",
+                "idle_seconds": "600",
+            },
+        )
+        assert resp.status_code == 200
+
+    saved = await fake_db.get_node("gpu-1")
+    assert saved is not None
+    assert saved.host == "192.168.1.155"
+    assert saved.idle_seconds == 600
+    assert saved.llm_base_url == "http://192.168.1.150:8000"
+    assert saved.health_path == "/v1/models"
+    assert saved.max_active == 3
+    assert saved.max_queued == 12
+
+
+async def test_chat_respects_node_queue_limits(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Chat UI shares NodeQueue concurrency limits with /v1/* proxy."""
+    from llm_proxy.models import InstanceUpsertRequest
+    from llm_proxy.routes.openai_proxy import get_node_queue
+
+    await fake_db.upsert_instance(
+        "vllm-q",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+            max_active=1,
+            max_queued=0,
+        ),
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        queue = get_node_queue(app.state, "instance:vllm-q", 1, 0)
+        async with queue.acquire():
+            resp = await client.post(
+                "/ui/chat/send",
+                data={"model": "qwen-32b", "message": "Should hit queue full"},
+            )
+        assert resp.status_code == 200
+        assert "event: error" in resp.text
+        assert "queue" in resp.text.lower()
+
+
+async def test_prune_old_requests_removes_old_and_excess_terminal_rows(
+    fake_db: FakeDatabase,
+) -> None:
+    """prune_old_requests drops expired or excess terminal rows while keeping active ones."""
+    now = utcnow()
+    old_done = await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="m",
+        stream=False,
+        status="completed",
+        request_json={},
+    )
+    fake_db.requests[old_done.id] = old_done.model_copy(
+        update={"created_at": now - timedelta(days=45)}
+    )
+    old_running = await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="m",
+        stream=False,
+        status="running",
+        request_json={},
+    )
+    fake_db.requests[old_running.id] = old_running.model_copy(
+        update={"created_at": now - timedelta(days=45)}
+    )
+    recent_ids: list[int] = []
+    for _ in range(4):
+        rec = await fake_db.create_request(
+            node_name="gpu-1",
+            path="/v1/chat/completions",
+            model="m",
+            stream=False,
+            status="completed",
+            request_json={},
+        )
+        recent_ids.append(rec.id)
+
+    deleted = await fake_db.prune_old_requests(retention_days=30, max_rows=3)
+    assert deleted == 2
+    assert old_done.id not in fake_db.requests
+    assert recent_ids[0] not in fake_db.requests
+    assert old_running.id in fake_db.requests
+    assert set(recent_ids[1:]).issubset(fake_db.requests.keys())
+
+
+async def test_ui_csrf_blocks_missing_custom_header_and_cross_site_requests(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Mutating UI routes enforce custom header, Sec-Fetch-Site, and same-origin Origin checks."""
+    app, bare_client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+        default_headers={},
+    )
+    async with app.router.lifespan_context(app), bare_client:
+        no_hdr = await bare_client.post("/ui/partials/chat/new", data={"model": "qwen-32b"})
+        assert no_hdr.status_code == 403
+
+        cross_fetch = await bare_client.post(
+            "/ui/partials/chat/new",
+            headers={"HX-Request": "true", "Sec-Fetch-Site": "cross-site"},
+            data={"model": "qwen-32b"},
+        )
+        assert cross_fetch.status_code == 403
+
+        bad_origin = await bare_client.post(
+            "/ui/partials/chat/new",
+            headers={"HX-Request": "true", "Origin": "https://evil.example"},
+            data={"model": "qwen-32b"},
+        )
+        assert bad_origin.status_code == 403
+
+        good_fetch = await bare_client.post(
+            "/ui/partials/chat/new",
+            headers={
+                "X-Requested-With": "fetch",
+                "Origin": "http://test",
+                "Sec-Fetch-Site": "same-origin",
+            },
+            data={"model": "qwen-32b"},
+        )
+        assert good_fetch.status_code == 200
+
+
+async def test_ui_require_auth_enforces_trusted_proxy_bearer_and_hides_docs(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """When ui_require_auth=True, UI requires Bearer or trusted proxy SSO and disables /docs."""
+    auth_settings = test_settings.model_copy(
+        update={
+            "ui_require_auth": True,
+            "ui_trusted_proxies": "192.168.1.143/32",
+            "ui_allowed_users": "alice@example.com",
+        }
+    )
+
+    _, untrusted_client = _mounted_client(
+        settings=auth_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+        client_addr=("192.168.1.50", 40001),
+    )
+    async with untrusted_client:
+        for doc_path in ("/docs", "/redoc", "/openapi.json"):
+            assert (await untrusted_client.get(doc_path)).status_code == 404
+
+        spoofed = await untrusted_client.get(
+            "/ui/",
+            headers={"X-Auth-Request-User": "alice@example.com"},
+        )
+        assert spoofed.status_code == 401
+
+        bearer_ok = await untrusted_client.get(
+            "/ui/",
+            headers={"Authorization": f"Bearer {auth_settings.llm_proxy_api_key}"},
+        )
+        assert bearer_ok.status_code == 200
+
+    _, proxy_client = _mounted_client(
+        settings=auth_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+        client_addr=("192.168.1.143", 40002),
+    )
+    async with proxy_client:
+        wrong_user = await proxy_client.get(
+            "/ui/",
+            headers={"X-Auth-Request-User": "bob@example.com"},
+        )
+        assert wrong_user.status_code == 403
+
+        allowed_user = await proxy_client.get(
+            "/ui/",
+            headers={"X-Auth-Request-User": "alice@example.com"},
+        )
+        assert allowed_user.status_code == 200
+
+
+async def test_security_headers_csp_external_js_body_limit_and_rate_limit(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify security headers, externalized JS (no inline script/on*), 413 body limit, and 429 rate limit."""
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    monkeypatch.delenv("UI_TRUSTED_PROXIES", raising=False)
+    with pytest.raises(ValueError, match="ui_require_auth"):
+        Settings(_env_file=None, ui_require_auth=True, llm_proxy_api_key="", ui_trusted_proxies="")
+
+    strict_settings = test_settings.model_copy(
+        update={
+            "max_ui_body_bytes": 128,
+            "rate_limit_ui_per_minute": 1,
+        }
+    )
+    app, client = _mounted_client(
+        settings=strict_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        page = await client.get("/ui/")
+        assert page.status_code == 200
+        assert page.headers.get("x-frame-options") == "DENY"
+        assert page.headers.get("x-content-type-options") == "nosniff"
+        assert page.headers.get("referrer-policy") == "no-referrer"
+        csp = page.headers.get("content-security-policy", "")
+        assert "script-src 'self'" in csp
+        assert "frame-ancestors 'none'" in csp
+        assert "<script>" not in page.text
+        for attr in ("onclick=", "oninput=", "onchange="):
+            assert attr not in page.text
+
+        js_resp = await client.get("/ui/static/ui.js")
+        assert js_resp.status_code == 200
+        assert "initDynamicPanels" in js_resp.text
+
+        too_big = await client.post(
+            "/ui/partials/chat/new",
+            data={"model": "x" * 512},
+        )
+        assert too_big.status_code == 413
+
+        limited_codes: list[int] = []
+        for _ in range(12):
+            r = await client.post("/ui/partials/chat/new", data={"model": "qwen"})
+            limited_codes.append(r.status_code)
+            if r.status_code == 429:
+                assert int(r.headers.get("retry-after", "0")) >= 1
+                break
+        assert 429 in limited_codes
+
+
+@respx.mock
+async def test_edge_cases_chat_context_lazy_requests_sidebar_search_and_node_cache(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """EDGE-16..20: skip failed/empty turns in context, lazy/paginated requests, 1:N cache, sidebar search, invalid host."""
+    import json as _json
+
+    from llm_proxy.models import InstanceUpsertRequest, NodeUpsertRequest
+
+    # EDGE-20: stored node with invalid host surfaces error in UI without crashing.
+    await fake_db.upsert_node(
+        "bad-stored",
+        NodeUpsertRequest(host="bad_host_underscore", llm_base_url=""),
+        "aa:bb:cc:dd:ee:05",
+    )
+
+    # EDGE-18: 1:N node with blank llm_base_url reports llm_healthy=True in StatusSnapshotCache.
+    await fake_db.upsert_node(
+        "multi-node",
+        NodeUpsertRequest(host="192.168.1.160", llm_base_url=""),
+        "aa:bb:cc:dd:ee:06",
+    )
+    await fake_db.upsert_instance(
+        "multi-inst",
+        InstanceUpsertRequest(
+            node_name="multi-node",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.160:8000",
+        ),
+    )
+
+    # EDGE-16: seed failed and empty assistant turns that must NOT be replayed.
+    conv = await fake_db.create_conversation(title="Context Filter Test", model="qwen-32b")
+    await fake_db.add_chat_message(conv.id, role="user", content="Valid Q1", model="qwen-32b")
+    await fake_db.add_chat_message(
+        conv.id, role="assistant", content="Error: boom", status="failed", model="qwen-32b"
+    )
+    await fake_db.add_chat_message(
+        conv.id, role="assistant", content="   ", status="completed", model="qwen-32b"
+    )
+    await fake_db.add_chat_message(
+        conv.id, role="assistant", content="Valid A1", status="completed", model="qwen-32b"
+    )
+
+    # EDGE-19: seed extra conversations for sidebar search & pagination.
+    await fake_db.create_conversation(title="Alpha Topic", model="qwen-32b")
+    await fake_db.create_conversation(title="Beta Topic", model="qwen-32b")
+
+    # EDGE-17: seed 30 requests for pagination & lazy detail check.
+    for i in range(30):
+        await fake_db.create_request(
+            node_name="multi-node",
+            path="/v1/chat/completions",
+            model="qwen-32b",
+            stream=False,
+            status="completed",
+            request_json={"secret_marker": f"payload-{i}"},
+        )
+
+    sent_payloads: list[dict[str, object]] = []
+
+    def chat_handler(request: httpx.Request) -> httpx.Response:
+        sent_payloads.append(_json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"Ok"}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    respx.post("http://192.168.1.160:8000/v1/chat/completions").mock(side_effect=chat_handler)
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+
+        # EDGE-18 & EDGE-20
+        nodes_page = await client.get("/ui/?tab=nodes")
+        assert nodes_page.status_code == 200
+        assert "Invalid stored host" in nodes_page.text
+
+        await app.state.status_cache.refresh_all(
+            await fake_db.list_nodes(),
+            fake_power_manager,
+            instances=await fake_db.list_instances(),
+        )
+        cached = app.state.status_cache.get("multi-node")
+        assert cached == (True, True)
+
+        # EDGE-16
+        send_resp = await client.post(
+            "/ui/chat/send",
+            data={"conversation_id": str(conv.id), "model": "qwen-32b", "message": "Q2"},
+        )
+        assert send_resp.status_code == 200
+        replayed = sent_payloads[0]["messages"]
+        assert [m["content"] for m in replayed] == ["Valid Q1", "Valid A1", "Q2"]
+
+        # EDGE-17: list view omits request_json bodies and paginates; detail partial loads JSON.
+        req_page_1 = await client.get("/ui/partials/requests?page=1")
+        assert req_page_1.status_code == 200
+        assert "payload-29" not in req_page_1.text
+        assert "Next" in req_page_1.text
+
+        req_page_2 = await client.get("/ui/partials/requests?page=2")
+        assert req_page_2.status_code == 200
+        assert "Previous" in req_page_2.text
+
+        detail = await client.get("/ui/partials/requests/1")
+        assert detail.status_code == 200
+        assert "payload-0" in detail.text
+
+        # EDGE-19: sidebar server-side search and limit/load-more
+        search_resp = await client.get("/ui/partials/chat/sidebar?q=Alpha")
+        assert search_resp.status_code == 200
+        assert "Alpha Topic" in search_resp.text
+        assert "Beta Topic" not in search_resp.text
+
+        paged_sidebar = await client.get("/ui/partials/chat/sidebar?limit=2")
+        assert paged_sidebar.status_code == 200
+        assert "Load more" in paged_sidebar.text
+
+
+@respx.mock
+async def test_ux7_chat_edit_regenerate_delete_and_export(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """UX-7: Chat supports edit, regenerate, single-message delete, and MD/JSON export."""
+    import json as _json
+
+    from llm_proxy.models import InstanceUpsertRequest
+
+    await fake_db.upsert_instance(
+        "ux7-vllm",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    conv = await fake_db.create_conversation(title="Export & Edit Chat", model="qwen-32b")
+    u1 = await fake_db.add_chat_message(conv.id, role="user", content="First prompt", model="qwen-32b")
+    a1 = await fake_db.add_chat_message(
+        conv.id,
+        role="assistant",
+        content="Old answer",
+        reasoning="Old thought",
+        status="completed",
+        model="qwen-32b",
+        node_name="gpu-1",
+    )
+
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"Fresh reply"}}]}\n\ndata: [DONE]\n\n',
+        )
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+
+        # Export Markdown & JSON
+        md_resp = await client.get(f"/ui/partials/chat/{conv.id}/export?fmt=md")
+        assert md_resp.status_code == 200
+        assert "attachment;" in md_resp.headers["content-disposition"]
+        assert "# Export & Edit Chat" in md_resp.text
+        assert "Old answer" in md_resp.text
+
+        json_resp = await client.get(f"/ui/partials/chat/{conv.id}/export?fmt=json")
+        assert json_resp.status_code == 200
+        exported = _json.loads(json_resp.text)
+        assert exported["title"] == "Export & Edit Chat"
+        assert len(exported["messages"]) == 2
+
+        # Regenerate replaces trailing assistant message
+        regen_resp = await client.post(
+            f"/ui/chat/{conv.id}/regenerate",
+            data={"model": "qwen-32b", "temperature": "0.7"},
+        )
+        assert regen_resp.status_code == 200
+        assert "Fresh reply" in regen_resp.text
+        msgs_after_regen = await fake_db.list_chat_messages(conv.id)
+        assert [m.id for m in msgs_after_regen if m.id == a1.id] == []
+        assert msgs_after_regen[-1].content == "Fresh reply"
+
+        # Edit user message updates content, truncates later turns, and streams fresh answer
+        edit_resp = await client.post(
+            f"/ui/chat/{conv.id}/messages/{u1.id}/edit",
+            data={"message": "Edited prompt", "model": "qwen-32b"},
+        )
+        assert edit_resp.status_code == 200
+        assert "Fresh reply" in edit_resp.text
+        msgs_after_edit = await fake_db.list_chat_messages(conv.id)
+        assert len(msgs_after_edit) == 2
+        assert msgs_after_edit[0].content == "Edited prompt"
+        assert msgs_after_edit[1].content == "Fresh reply"
+
+        # Delete single message removes only that message
+        del_resp = await client.delete(
+            f"/ui/partials/chat/{conv.id}/messages/{msgs_after_edit[1].id}",
+            headers={"HX-Request": "true"},
+        )
+        assert del_resp.status_code == 200
+        msgs_after_del = await fake_db.list_chat_messages(conv.id)
+        assert [m.id for m in msgs_after_del] == [u1.id]
+
+
+async def test_a11y_semantics_focus_rings_inert_and_headings(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """A11Y-1..4: ARIA landmarks, live regions, modal labels, h1 hierarchy, :focus-visible, and inert."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        chat_page = await client.get("/ui/?tab=chat")
+        assert chat_page.status_code == 200
+        for token in (
+            '<h1 class="sr-only">Chat</h1>',
+            'role="log" aria-live="polite"',
+            'id="chat-status" class="badge badge-checking" role="status"',
+            'id="chat-error" class="alert alert-error" role="alert"',
+            'aria-label="Message LLM Proxy"',
+            'aria-controls="app-sidebar"',
+            'aria-controls="chat-harness-drawer"',
+        ):
+            assert token in chat_page.text
+
+        nodes_page = await client.get("/ui/?tab=nodes")
+        assert nodes_page.status_code == 200
+        assert "<h1>Managed GPU Nodes</h1>" in nodes_page.text
+        assert 'aria-labelledby="node-modal-title"' in nodes_page.text
+        assert 'aria-labelledby="instance-modal-title"' in nodes_page.text
+        assert 'aria-current="page"' in nodes_page.text
+
+        css_resp = await client.get("/ui/static/ui.css")
+        assert css_resp.status_code == 200
+        assert ":focus-visible" in css_resp.text
+        assert ".sr-only" in css_resp.text
+
+        js_resp = await client.get("/ui/static/ui.js")
+        assert js_resp.status_code == 200
+        assert "sidebar.inert" in js_resp.text
+        assert "aria-current" in js_resp.text
+
+
+async def test_low_fixes_audit_error_scrubbing_batch_actions_ux8_and_a11y5(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """SEC-6, SEC-13, UX-8, UX-9, A11Y-5: error path scrub, audit log, batch retry/cancel/page, inline rename, skip link."""
+    from llm_proxy.models import (
+        InstanceUpsertRequest,
+        public_error_message,
+        sanitize_error_text,
+    )
+
+    assert (
+        sanitize_error_text("Failed loading /home/user/models/qwen-32b.gguf: OOM")
+        == "Failed loading qwen-32b.gguf: OOM"
+    )
+    assert sanitize_error_text("HTTP 500 at http://192.168.1.10:8000/v1/chat") == (
+        "HTTP 500 at <upstream-url>"
+    )
+    assert sanitize_error_text("Connect failed to 192.168.1.10:8000") == (
+        "Connect failed to <redacted-ip>"
+    )
+    assert (
+        public_error_message(httpx.ConnectError("refused http://192.168.1.10:8000"))
+        == "Upstream service unavailable"
+    )
+    assert (
+        public_error_message(OSError("/etc/secret/path"), fallback="Operation failed")
+        == "Operation failed"
+    )
+
+    # Seed 22 batch jobs to test UX-9 pagination, cancel, and retry
+    for i in range(22):
+        rec = await fake_db.create_request(
+            node_name="gpu-1",
+            path="/v1/chat/completions",
+            model="qwen-32b",
+            stream=False,
+            status="failed" if i == 0 else "queued",
+            request_json={"model": "qwen-32b", "messages": [{"role": "user", "content": f"b{i}"}]},
+        )
+        await fake_db.set_request_job_id(rec.id, 1000 + i)
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        # SEC-13: UI wake records an audit event
+        wake_resp = await client.post("/ui/partials/power/gpu-1/wake", headers={"HX-Request": "true"})
+        assert wake_resp.status_code == 200
+        events = await fake_db.list_audit_events(limit=10)
+        assert any(e.action == "ui.node.wake" and e.target == "gpu-1" for e in events)
+
+        # UX-9: Batch pagination, cancel, and retry
+        page1 = await client.get("/ui/partials/batch?list_only=1&page=1")
+        assert page1.status_code == 200
+        assert "Next" in page1.text
+
+        page2 = await client.get("/ui/partials/batch?list_only=1&page=2")
+        assert page2.status_code == 200
+        assert "Previous" in page2.text
+        assert "Retry" in page2.text
+
+        retry_resp = await client.post("/ui/partials/batch/1/retry", headers={"HX-Request": "true"})
+        assert retry_resp.status_code == 200
+        assert "Retried batch request #1" in retry_resp.text
+
+        cancel_resp = await client.post("/ui/partials/batch/2/cancel", headers={"HX-Request": "true"})
+        assert cancel_resp.status_code == 200
+        assert "Marked batch request #2 as cancelled." in cancel_resp.text
+
+        # UX-8 & A11Y-5: No window.prompt in ui.js; skip link, 44px touch targets, reduced motion
+        chat_page = await client.get("/ui/?tab=chat")
+        assert 'class="skip-link"' in chat_page.text
+        js_resp = await client.get("/ui/static/ui.js")
+        assert "window.prompt" not in js_resp.text
+        assert "sidebar-rename-input" in js_resp.text
+        css_resp = await client.get("/ui/static/ui.css")
+        assert "prefers-reduced-motion: reduce" in css_resp.text
+        assert "min-height: 44px;" in css_resp.text
+        assert ".chat-node-badge" in css_resp.text
+        assert ".badge-waking" in css_resp.text
+
+        # Inline waking/online badge state events in chat SSE stream
+        await fake_db.upsert_instance(
+            "badge-vllm",
+            InstanceUpsertRequest(
+                node_name="gpu-1",
+                model_name="qwen-32b",
+                llm_base_url="http://192.168.1.150:8000",
+            ),
+        )
+        with respx.mock:
+            respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+                return_value=httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=b'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n',
+                )
+            )
+            async with httpx.AsyncClient() as upstream:
+                app.state.http_client = upstream
+                stream_resp = await client.post(
+                    "/ui/chat/send",
+                    data={"model": "qwen-32b", "message": "Hello"},
+                )
+        assert stream_resp.status_code == 200
+        assert '"state": "waking"' in stream_resp.text
+        assert '"state": "online"' in stream_resp.text
+        assert "setTurnNodeBadge" in js_resp.text

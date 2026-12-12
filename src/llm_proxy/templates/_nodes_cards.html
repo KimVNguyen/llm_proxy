@@ -1,0 +1,185 @@
+{% from "_alert.html" import alert_box %}
+<div id="nodes-cards"
+     class="stack"
+     hx-get="{{ mount_path }}/partials/nodes?cards_only=1"
+     hx-trigger="every 15s [document.visibilityState === 'visible' && !document.querySelector('#nodes-cards .alert')]"
+     hx-swap="outerHTML"
+     hx-sync="this:drop">
+  {% if error and not form_values %}
+    {% call alert_box(error, kind="error", dismissible=true) %}
+      {% if force_shutdown_node %}
+        <div>
+          <button type="button"
+                  class="btn btn-danger"
+                  hx-post="{{ mount_path }}/partials/power/{{ force_shutdown_node }}/shutdown"
+                  hx-vals='{"force": "true"}'
+                  hx-target="#nodes-cards"
+                  hx-swap="outerHTML"
+                  hx-sync="#nodes-cards:replace"
+                  hx-disabled-elt="this">
+            <span class="btn-idle">Force Shutdown {{ force_shutdown_node }}</span><span class="btn-busy">Shutting down…</span>
+          </button>
+        </div>
+      {% endif %}
+    {% endcall %}
+  {% endif %}
+  {% if message %}
+    {{ alert_box(message, kind="success", dismissible=true) }}
+  {% endif %}
+
+  {% if node_items %}
+    <div class="nodes-grid">
+      {% for item in node_items %}
+      {% set node = item.node %}
+      <article class="card">
+        <div class="card-header">
+          <div class="node-title-row">
+            <span class="node-name">{{ node.node_name }}</span>
+            <span class="badge {{ item.badge_class }}">{{ item.badge_text }}</span>
+          </div>
+          <div class="card-actions">
+            <button type="button"
+                    class="btn btn-secondary"
+                    data-edit-node
+                    data-node-name="{{ node.node_name }}"
+                    data-host="{{ node.host }}"
+                    data-mac-address="{{ node.mac_address }}"
+                    data-broadcast-ip="{{ node.broadcast_ip }}"
+                    data-idle-seconds="{{ node.idle_seconds }}">Edit</button>
+            <button type="button"
+                    class="btn btn-danger"
+                    hx-delete="{{ mount_path }}/partials/nodes/{{ node.node_name }}"
+                    hx-target="#tab-content"
+                    hx-disabled-elt="this"
+                    hx-confirm="Delete node {{ node.node_name }}?">Delete</button>
+          </div>
+        </div>
+        <div class="metrics-row">
+          <span class="metric-pill">Leases: {{ item.active_leases }}</span>
+          <span class="metric-pill">{{ item.countdown }}</span>
+          <span class="metric-pill">Total: {{ item.total_requests }}</span>
+          <span class="metric-pill">Active: {{ item.active_requests }}</span>
+          <span class="metric-pill">Errors: {{ item.failed_requests }}</span>
+        </div>
+        <p class="meta">Last request: {{ item.last_request_at }}</p>
+        <p class="meta">Host: <span class="mono">{{ node.host }}</span> &middot; MAC: <span class="mono">{{ node.mac_address }}</span></p>
+        {% if item.host_error %}
+          {{ alert_box("Invalid stored host: " ~ item.host_error, kind="error", style="margin-top: 6px; margin-bottom: 6px;") }}
+        {% endif %}
+        <p class="meta">
+          idle={{ node.idle_seconds }}s &middot;
+          WoL={{ node.broadcast_ip }}:{{ node.wol_port }}
+        </p>
+
+        <div class="instances-box">
+          <div class="instances-header">
+            <span class="instances-title">Instances ({{ item.instances | length }})</span>
+            <button type="button"
+                    class="btn btn-secondary btn-sm"
+                    data-add-instance
+                    data-node-name="{{ node.node_name }}">+ Add Instance</button>
+          </div>
+          {% if item.instances %}
+            {% for inst_item in item.instances %}
+              {% set inst = inst_item.instance %}
+              <div class="instance-row">
+                <div class="instance-info">
+                  <div class="node-title-row">
+                    <span class="mono" style="font-weight: 700;">{{ inst.instance_name }}</span>
+                    <span class="badge {{ inst_item.badge_class }}">{{ inst_item.badge_text }}</span>
+                    {% if inst.model_name %}
+                      <span class="metric-pill">{{ inst.model_name }}</span>
+                    {% endif %}
+                    {% for synced_model in inst.models %}
+                      {% if synced_model != inst.model_name %}
+                        <span class="metric-pill">{{ synced_model }}</span>
+                      {% endif %}
+                    {% endfor %}
+                    {% if inst.has_api_key %}
+                      <span class="metric-pill">Key set</span>
+                    {% endif %}
+                  </div>
+                  <div class="meta">
+                    <span class="mono">{{ inst.llm_base_url }}{{ inst.health_path }}</span> &middot;
+                    max_active={{ inst.max_active }} &middot; max_queued={{ inst.max_queued }}
+                  </div>
+                </div>
+                <div class="card-actions">
+                  <button type="button"
+                          class="btn btn-secondary btn-sm"
+                          data-edit-instance
+                          data-instance-name="{{ inst.instance_name }}"
+                          data-node-name="{{ inst.node_name }}"
+                          data-model-name="{{ inst.model_name }}"
+                          data-llm-base-url="{{ inst.llm_base_url }}"
+                          data-health-path="{{ inst.health_path }}"
+                          data-max-active="{{ inst.max_active }}"
+                          data-max-queued="{{ inst.max_queued }}"
+                          data-enabled="{{ 'true' if inst.enabled else 'false' }}"
+                          data-has-api-key="{{ 'true' if inst.has_api_key else 'false' }}">Edit</button>
+                  <button type="button"
+                          class="btn btn-danger btn-sm"
+                          hx-delete="{{ mount_path }}/partials/instances/{{ inst.instance_name }}"
+                          hx-target="#tab-content"
+                          hx-disabled-elt="this"
+                          hx-confirm="Delete instance {{ inst.instance_name }}?">Delete</button>
+                </div>
+              </div>
+            {% endfor %}
+          {% else %}
+            <p class="meta">No instances configured on this node yet.</p>
+          {% endif %}
+        </div>
+
+        <div class="actions">
+          <button type="button"
+                  class="btn btn-primary"
+                  hx-post="{{ mount_path }}/partials/power/{{ node.node_name }}/wake"
+                  hx-target="#nodes-cards"
+                  hx-swap="outerHTML"
+                  hx-sync="#nodes-cards:replace"
+                  hx-disabled-elt="this">
+            <span class="btn-idle">Wake</span><span class="btn-busy">Waking…</span>
+          </button>
+          <button type="button"
+                  class="btn btn-secondary"
+                  hx-post="{{ mount_path }}/partials/power/{{ node.node_name }}/shutdown"
+                  hx-target="#nodes-cards"
+                  hx-swap="outerHTML"
+                  hx-sync="#nodes-cards:replace"
+                  hx-disabled-elt="this">
+            <span class="btn-idle">Shutdown</span><span class="btn-busy">Shutting down…</span>
+          </button>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="card muted">No GPU nodes configured yet. Tap + to add one.</div>
+  {% endif %}
+
+  <div class="card stack">
+    <div class="section-header" style="margin-bottom: 0;">
+      <h2>Active Leases</h2>
+    </div>
+    {% if active_leases %}
+      {% for lease in active_leases %}
+        <div class="lease-row">
+          <div>
+            <div class="mono">{{ lease.owner }}</div>
+            <div class="meta">Node: {{ lease.node_name }} &middot; Expires: {{ lease.expires_at.strftime("%H:%M:%S UTC") }}</div>
+          </div>
+          <button type="button"
+                  class="btn btn-danger"
+                  hx-delete="{{ mount_path }}/partials/power/leases/{{ lease.lease_id }}"
+                  hx-target="#nodes-cards"
+                  hx-swap="outerHTML"
+                  hx-sync="#nodes-cards:replace"
+                  hx-disabled-elt="this">Revoke</button>
+        </div>
+      {% endfor %}
+    {% else %}
+      <p class="meta">No active leases.</p>
+    {% endif %}
+  </div>
+</div>

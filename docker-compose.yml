@@ -1,0 +1,130 @@
+name: llm-proxy
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: llm-proxy-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-llm_proxy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-llm_proxy}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - llm_proxy_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: llm-proxy-server
+    restart: unless-stopped
+    network_mode: host
+    user: "1000:1000"
+    command: ["uvicorn", "llm_proxy.server:app", "--host", "${LLM_PROXY_HOST:-0.0.0.0}", "--port", "${LLM_PROXY_PORT:-8004}", "--workers", "1"]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOME: /home/appuser
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      LLM_PROXY_API_KEY: ${LLM_PROXY_API_KEY:-}
+      LLM_PROXY_ENCRYPTION_KEY: ${LLM_PROXY_ENCRYPTION_KEY:-}
+      LLM_PROXY_HOST: ${LLM_PROXY_HOST:-0.0.0.0}
+      LLM_PROXY_PORT: ${LLM_PROXY_PORT:-8004}
+      BOOT_TIMEOUT_SECONDS: ${BOOT_TIMEOUT_SECONDS:-120}
+      DEFAULT_BROADCAST_IP: ${DEFAULT_BROADCAST_IP:-192.168.1.255}
+      IDLE_CHECK_INTERVAL_SECONDS: ${IDLE_CHECK_INTERVAL_SECONDS:-15}
+      LEASE_TTL_SECONDS: ${LEASE_TTL_SECONDS:-60}
+      UI_REQUIRE_AUTH: ${UI_REQUIRE_AUTH:-true}
+      UI_TRUSTED_PROXIES: ${UI_TRUSTED_PROXIES:-}
+      UI_ALLOWED_USERS: ${UI_ALLOWED_USERS:-}
+      ALLOW_LOOPBACK_UPSTREAMS: ${ALLOW_LOOPBACK_UPSTREAMS:-false}
+      UPSTREAM_ALLOWED_CIDRS: ${UPSTREAM_ALLOWED_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7}
+      MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-10485760}
+      MAX_UI_BODY_BYTES: ${MAX_UI_BODY_BYTES:-1048576}
+      RATE_LIMIT_API_PER_MINUTE: ${RATE_LIMIT_API_PER_MINUTE:-600}
+      RATE_LIMIT_UI_PER_MINUTE: ${RATE_LIMIT_UI_PER_MINUTE:-120}
+      SSH_IDENTITY_FILE: ${SSH_IDENTITY_FILE:-/run/ssh/identity}
+      SSH_KNOWN_HOSTS_FILE: ${SSH_KNOWN_HOSTS_FILE:-/run/ssh/known_hosts}
+      SSH_CONFIG_FILE: ${SSH_CONFIG_FILE:-/run/ssh/config}
+      SSH_STRICT_HOST_KEY_CHECKING: ${SSH_STRICT_HOST_KEY_CHECKING:-true}
+    volumes:
+      - ${SSH_IDENTITY_HOST_PATH:-~/.ssh/id_ed25519}:/run/ssh/identity:ro
+      - ${SSH_KNOWN_HOSTS_HOST_PATH:-~/.ssh/known_hosts}:/run/ssh/known_hosts:ro
+      - ${SSH_CONFIG_HOST_PATH:-~/.ssh/config}:/run/ssh/config:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; port = os.environ.get('LLM_PROXY_PORT', '8004'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: llm-proxy-worker
+    restart: unless-stopped
+    network_mode: host
+    user: "1000:1000"
+    command: ["python", "-m", "llm_proxy.worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOME: /home/appuser
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      LLM_PROXY_API_KEY: ${LLM_PROXY_API_KEY:-}
+      LLM_PROXY_ENCRYPTION_KEY: ${LLM_PROXY_ENCRYPTION_KEY:-}
+      BOOT_TIMEOUT_SECONDS: ${BOOT_TIMEOUT_SECONDS:-120}
+      DEFAULT_BROADCAST_IP: ${DEFAULT_BROADCAST_IP:-192.168.1.255}
+      LEASE_TTL_SECONDS: ${LEASE_TTL_SECONDS:-60}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      ALLOW_LOOPBACK_UPSTREAMS: ${ALLOW_LOOPBACK_UPSTREAMS:-false}
+      UPSTREAM_ALLOWED_CIDRS: ${UPSTREAM_ALLOWED_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7}
+      SSH_IDENTITY_FILE: ${SSH_IDENTITY_FILE:-/run/ssh/identity}
+      SSH_KNOWN_HOSTS_FILE: ${SSH_KNOWN_HOSTS_FILE:-/run/ssh/known_hosts}
+      SSH_CONFIG_FILE: ${SSH_CONFIG_FILE:-/run/ssh/config}
+      SSH_STRICT_HOST_KEY_CHECKING: ${SSH_STRICT_HOST_KEY_CHECKING:-true}
+    volumes:
+      - ${SSH_IDENTITY_HOST_PATH:-~/.ssh/id_ed25519}:/run/ssh/identity:ro
+      - ${SSH_KNOWN_HOSTS_HOST_PATH:-~/.ssh/known_hosts}:/run/ssh/known_hosts:ro
+      - ${SSH_CONFIG_HOST_PATH:-~/.ssh/config}:/run/ssh/config:ro
+
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: test
+    profiles: ["test"]
+    network_mode: host
+    user: "1000:1000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOME: /home/appuser
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./.env.example:/app/.env.example:ro
+    command: ["pytest", "-v"]
+
+volumes:
+  llm_proxy_postgres_data:
+    name: llm_proxy_postgres_data

@@ -1,0 +1,82 @@
+<section class="page-panel stack">
+  <div class="section-header">
+    <h1>Request Log</h1>
+    <button type="button"
+            class="btn btn-secondary"
+            hx-get="{{ mount_path }}/partials/requests"
+            hx-include="#request-filters"
+            hx-target="#tab-content"
+            hx-disabled-elt="this">
+      <span class="btn-idle">Refresh</span><span class="btn-busy">Refreshing…</span>
+    </button>
+  </div>
+
+  <form id="request-filters"
+        class="card filter-bar"
+        hx-get="{{ mount_path }}/partials/requests"
+        hx-target="#tab-content"
+        hx-trigger="change">
+    <div class="field">
+      <label for="filter_node">Node</label>
+      <select id="filter_node" name="node_name">
+        <option value="" {% if not filter_node %}selected{% endif %}>All nodes</option>
+        {% for n in nodes %}
+          <option value="{{ n.node_name }}" {% if filter_node == n.node_name %}selected{% endif %}>{{ n.node_name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="filter_status">Status</label>
+      <select id="filter_status" name="status">
+        <option value="" {% if not filter_status %}selected{% endif %}>All statuses</option>
+        {% for st in ["completed", "running", "queued", "failed", "timeout"] %}
+          <option value="{{ st }}" {% if filter_status == st %}selected{% endif %}>{{ st }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </form>
+
+  {% if request_rows %}
+    {% for row in request_rows %}
+      <article class="card">
+        <div class="card-header">
+          <span class="node-name mono">#{{ row.id }} {{ row.path }}</span>
+          <span class="badge {{ row.badge_class }}">{{ row.status }}</span>
+        </div>
+        <p class="meta">
+          Node: <span class="mono">{{ row.node_name }}</span> &middot;
+          Model: <span class="mono">{{ row.model or "—" }}</span> &middot;
+          {{ "stream" if row.stream else "sync" }}
+        </p>
+        {% if row.preview %}
+          <p class="meta">{{ row.preview }}</p>
+        {% endif %}
+        <details class="req-details">
+          <summary hx-get="{{ mount_path }}/partials/requests/{{ row.id }}"
+                   hx-target="next .lazy-detail-body"
+                   hx-trigger="click once">Inspect payload &amp; response</summary>
+          <div class="lazy-detail-body"><span class="meta">Loading…</span></div>
+        </details>
+      </article>
+    {% endfor %}
+    {% if has_prev or has_next %}
+      <div class="actions" style="justify-content: space-between;">
+        <button type="button"
+                class="btn btn-secondary"
+                {% if not has_prev %}disabled{% endif %}
+                hx-get="{{ mount_path }}/partials/requests?page={{ page - 1 if has_prev else 1 }}"
+                hx-include="#request-filters"
+                hx-target="#tab-content">Previous</button>
+        <span class="meta">Page {{ page }}</span>
+        <button type="button"
+                class="btn btn-secondary"
+                {% if not has_next %}disabled{% endif %}
+                hx-get="{{ mount_path }}/partials/requests?page={{ page + 1 }}"
+                hx-include="#request-filters"
+                hx-target="#tab-content">Next</button>
+      </div>
+    {% endif %}
+  {% else %}
+    <div class="card muted">No logged requests match the current filter.</div>
+  {% endif %}
+</section>

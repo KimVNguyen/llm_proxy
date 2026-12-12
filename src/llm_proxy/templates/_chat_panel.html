@@ -1,0 +1,191 @@
+{% if oob %}
+  {% include "_sidebar_chats.html" %}
+{% endif %}
+
+<section class="chat-viewport" id="chat-panel">
+  <h1 class="sr-only">Chat</h1>
+  <div class="chat-topbar">
+    <div class="chat-model-picker">
+      <select id="chat_model" name="model" aria-label="Select model" class="model-select">
+        {% if not model_options %}
+          <option value="">Default (auto-select)</option>
+        {% endif %}
+        {% for opt in model_options %}
+          <option value="{{ opt.id }}" {% if active_conversation and active_conversation.model == opt.id %}selected{% endif %}>
+            {{ opt.label }}
+          </option>
+        {% endfor %}
+      </select>
+      <span id="chat-status" class="badge badge-checking" role="status" aria-live="polite">Ready</span>
+    </div>
+    <div class="chat-topbar-actions">
+      <details id="chat-export-menu"
+               class="chat-export-menu"
+               {% if not active_conversation %}style="display: none;"{% endif %}>
+        <summary class="btn btn-secondary btn-sm" aria-label="Export conversation">Export &#9662;</summary>
+        <div class="chat-export-dropdown" role="menu">
+          <a id="chat-export-md"
+             role="menuitem"
+             class="chat-export-item"
+             href="{% if active_conversation %}{{ mount_path }}/partials/chat/{{ active_conversation.id }}/export?fmt=md{% else %}#{% endif %}"
+             download>Markdown (.md)</a>
+          <a id="chat-export-json"
+             role="menuitem"
+             class="chat-export-item"
+             href="{% if active_conversation %}{{ mount_path }}/partials/chat/{{ active_conversation.id }}/export?fmt=json{% else %}#{% endif %}"
+             download>JSON (.json)</a>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  {% if active_conversation and active_conversation.summary %}
+    <details class="chat-summary-pill">
+      <summary>Context summary active</summary>
+      <pre class="chat-summary-body">{{ active_conversation.summary }}</pre>
+    </details>
+  {% endif %}
+
+  <div id="chat-error" class="alert alert-error" role="alert" style="display: none;"></div>
+
+  <div id="chat-messages" class="chat-thread" role="log" aria-live="polite" aria-relevant="additions text">
+    {% if messages %}
+      {% for msg in messages %}
+        <article class="chat-turn chat-turn-{{ msg.role }}"
+                 data-message-id="{{ msg.id }}"
+                 {% if msg.role == "assistant" and msg.status == "streaming" %}data-streaming-message-id="{{ msg.id }}"{% endif %}>
+          {% if msg.role == "user" %}
+            <div class="chat-user-wrap">
+              <div class="chat-user-bubble">{{ msg.content }}</div>
+              {% if active_conversation %}
+                <div class="chat-turn-actions">
+                  <button type="button"
+                          class="chat-action-btn"
+                          data-edit-message="{{ msg.id }}">Edit</button>
+                  <button type="button"
+                          class="chat-action-btn"
+                          aria-label="Delete message"
+                          hx-delete="{{ mount_path }}/partials/chat/{{ active_conversation.id }}/messages/{{ msg.id }}"
+                          hx-target="#tab-content"
+                          hx-confirm="Delete this message?">Delete</button>
+                </div>
+              {% endif %}
+            </div>
+          {% else %}
+            <div class="chat-assistant-wrap">
+              <div class="chat-turn-header">
+                <span class="chat-turn-author">{{ msg.model or "Assistant" }}</span>
+                {% if msg.node_name %}
+                  {% if msg.status == 'streaming' %}
+                    <span class="badge badge-online chat-node-badge">{{ msg.node_name }} &middot; Streaming</span>
+                  {% elif msg.status == 'stopped' %}
+                    <span class="badge badge-sleeping chat-node-badge">{{ msg.node_name }} &middot; Stopped</span>
+                  {% elif msg.status == 'failed' %}
+                    <span class="badge badge-sleeping chat-node-badge">{{ msg.node_name }} &middot; Error</span>
+                  {% elif node_status_map and msg.node_name in node_status_map %}
+                    {% if node_status_map[msg.node_name][0] %}
+                      <span class="badge badge-healthy chat-node-badge">{{ msg.node_name }} &middot; Online</span>
+                    {% else %}
+                      <span class="badge badge-sleeping chat-node-badge">{{ msg.node_name }} &middot; Sleeping</span>
+                    {% endif %}
+                  {% else %}
+                    <span class="badge badge-checking chat-node-badge">{{ msg.node_name }}</span>
+                  {% endif %}
+                {% endif %}
+                <div class="chat-turn-actions-inline">
+                  {% if active_conversation and loop.last %}
+                    <button type="button"
+                            class="chat-copy-btn"
+                            data-regenerate-turn="{{ active_conversation.id }}">Regenerate</button>
+                  {% endif %}
+                  <button type="button" class="chat-copy-btn" data-copy-text>Copy</button>
+                  {% if active_conversation %}
+                    <button type="button"
+                            class="chat-copy-btn"
+                            aria-label="Delete message"
+                            hx-delete="{{ mount_path }}/partials/chat/{{ active_conversation.id }}/messages/{{ msg.id }}"
+                            hx-target="#tab-content"
+                            hx-confirm="Delete this message?">Delete</button>
+                  {% endif %}
+                </div>
+              </div>
+              <details class="chat-thinking" {% if not msg.reasoning %}style="display: none;"{% endif %}>
+                <summary>Thinking</summary>
+                <pre class="chat-thinking-body">{{ msg.reasoning }}</pre>
+              </details>
+              <div class="chat-prose" data-raw-markdown>{{ msg.content }}</div>
+            </div>
+          {% endif %}
+        </article>
+      {% endfor %}
+    {% else %}
+      <div class="chat-empty" id="chat-empty-hint">
+        <h2 class="chat-empty-title">What can I help with?</h2>
+        <p class="meta">Select a model above and send a message. Sleeping GPU nodes wake automatically.</p>
+      </div>
+    {% endif %}
+  </div>
+
+  <form id="chat-form" class="chat-composer-wrap">
+    <div id="chat-harness-drawer" class="chat-harness-drawer card stack" style="display: none;">
+      <div class="form-grid">
+        <div class="field">
+          <label for="chat_temperature">Temperature</label>
+          <input id="chat_temperature"
+                 name="temperature"
+                 type="number"
+                 step="0.1"
+                 min="0"
+                 max="2"
+                 value="{{ active_conversation.temperature if active_conversation else 0.7 }}">
+        </div>
+        <div class="field" style="justify-content: flex-end;">
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input id="chat_keep_awake" name="keep_awake" type="checkbox" style="width: auto;" checked>
+            <span>Keep node awake (15m lease)</span>
+          </label>
+        </div>
+      </div>
+      <div class="field">
+        <label for="chat_system_prompt">System Prompt</label>
+        <textarea id="chat_system_prompt"
+                  name="system_prompt"
+                  rows="3"
+                  placeholder="Optional system instructions…">{{ active_conversation.system_prompt if active_conversation else '' }}</textarea>
+      </div>
+    </div>
+
+    <input type="hidden" id="chat_conv_id" name="conversation_id" value="{{ active_conversation.id if active_conversation else '' }}">
+    <div class="chat-composer-pill">
+      <button type="button"
+              id="chat-harness-toggle"
+              class="composer-harness-btn"
+              title="Harness settings"
+              aria-label="Harness settings"
+              aria-controls="chat-harness-drawer"
+              aria-expanded="false">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="4" y1="21" x2="4" y2="14"></line>
+          <line x1="4" y1="10" x2="4" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="12"></line>
+          <line x1="12" y1="8" x2="12" y2="3"></line>
+          <line x1="20" y1="21" x2="20" y2="16"></line>
+          <line x1="20" y1="12" x2="20" y2="3"></line>
+          <line x1="1" y1="14" x2="7" y2="14"></line>
+          <line x1="9" y1="8" x2="15" y2="8"></line>
+          <line x1="17" y1="16" x2="23" y2="16"></line>
+        </svg>
+      </button>
+      <textarea id="chat_input"
+                name="message"
+                rows="1"
+                required
+                aria-label="Message LLM Proxy"
+                placeholder="Message LLM Proxy…"></textarea>
+      <button type="button" id="chat-stop-btn" class="composer-action-btn composer-stop-btn" style="display: none;" title="Stop streaming" aria-label="Stop streaming">&#9632;</button>
+      <button type="submit" id="chat-send-btn" class="composer-action-btn composer-send-btn" title="Send message" aria-label="Send message">&#8593;</button>
+    </div>
+    <div class="chat-composer-hint">Enter to send &middot; Shift+Enter for new line</div>
+  </form>
+
+</section>
