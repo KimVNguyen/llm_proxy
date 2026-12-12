@@ -765,6 +765,15 @@ async def test_ui_controller_submit_batch_job(
     assert batch_resp.status == "queued"
     assert fake_batch_enqueue.calls[-1]["payload"]["stream"] is False
 
+    from llm_proxy.models import NodeNotFoundError
+
+    with pytest.raises(NodeNotFoundError):
+        await controller.submit_batch_job(
+            node="missing-node",
+            path="/v1/chat/completions",
+            payload_text='{"model": "qwen-32b", "messages": []}',
+        )
+
 
 async def test_htmx_batch_tab_renders_and_submits_jobs(
     test_settings: Settings,

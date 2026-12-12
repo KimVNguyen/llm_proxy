@@ -94,6 +94,10 @@ def test_schema_sql_contains_expected_tables_and_columns() -> None:
     assert "last_activity_at" in sql
     assert "job_id" in sql
 
+    uninitialized_db = Database("postgresql://user:pass@127.0.0.1:5432/db")
+    with pytest.raises(RuntimeError, match="not initialized"):
+        uninitialized_db._require_pool()
+
 
 @pytest.mark.parametrize(
     ("raw", "expected"),

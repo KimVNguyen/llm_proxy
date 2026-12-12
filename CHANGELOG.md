@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-12
+
+### Added
+- Headless Chromium Playwright E2E browser test suite (`tests/test_browser_e2e.py`) running against an isolated `uvicorn` instance on an ephemeral port.
+- Isolated smoke test suite (`tests/test_smoke.py`) and project-wide BDD workflow test suite (`tests/test_bdd_workflows.py`).
+- Expected failure-path unit tests across `tests/test_db.py`, `tests/test_ui.py`, and `tests/test_wol.py`.
+- Phase 5 MCP server registry TDD unit and BDD test suites (`tests/test_mcp_servers.py`, `tests/test_mcp_bdd.py`).
+
+### Changed
+- Added `playwright` dev dependency (`pyproject.toml`, `uv.lock`) and installed Chromium in the `test` stage of `Dockerfile`.
+
 ## [0.1.2] - 2026-12-12
 
 ### Changed
@@ -29,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Side-bar / composer polish, inline node status badges (`Waking` / `Online` / `Sleeping`), consolidated `Export` dropdown, and `SECURITY.md` / MIT `LICENSE`.
 - Security hardening (CSP/CSRF, trusted-proxy auth, rate limiting, audit log, URL/IP/path error scrubbing, placeholder-secret rejection) and WCAG 2.1 AA accessibility support.
 
+[0.1.3]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/KimVNguyen/llm_proxy/releases/tag/v0.1.0

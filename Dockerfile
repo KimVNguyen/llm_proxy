@@ -31,8 +31,14 @@ CMD ["uvicorn", "llm_proxy.server:app", "--host", "0.0.0.0", "--port", "8004", "
 
 FROM base AS test
 
-RUN uv sync --frozen && \
-    chown -R appuser:appuser /app
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libatomic1 && \
+    rm -rf /var/lib/apt/lists/* && \
+    uv sync --frozen && \
+    /app/.venv/bin/playwright install --with-deps chromium && \
+    chown -R appuser:appuser /app /ms-playwright
 
 USER appuser
 

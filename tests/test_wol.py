@@ -65,6 +65,10 @@ def test_build_magic_packet_exact_102_bytes() -> None:
     assert len(packet) == 102
     assert packet == b"\xff" * 6 + bytes.fromhex("aabbccddeeff") * 16
 
+    for bad_mac in ("invalid", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+        with pytest.raises(ValueError):
+            build_magic_packet(bad_mac)
+
 
 def test_parse_arp_table_filters_incomplete_and_zero_mac_entries() -> None:
     """/proc/net/arp parser extracts complete MACs and ignores zero/incomplete entries."""
@@ -106,6 +110,9 @@ def test_send_magic_packet_uses_udp_broadcast(monkeypatch: pytest.MonkeyPatch) -
     assert len(payload) == 102
     assert target == ("192.168.1.255", 9)
     assert recorded["closed"] is True
+
+    with pytest.raises(ValueError):
+        send_magic_packet("aa:bb:cc:dd:ee:ff", broadcast_ip="not-an-ip", wol_port=9)
 
 
 async def test_resolve_mac_for_host_override_hit_ping_warmup_and_failure(
