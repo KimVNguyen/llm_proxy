@@ -29,6 +29,7 @@ from llm_proxy.ui.routes_logs import (
     build_requests_context,
     register_logs_routes,
 )
+from llm_proxy.ui.routes_mcp import build_mcp_context, register_mcp_routes
 from llm_proxy.ui.routes_nodes import build_nodes_context, register_nodes_routes
 from llm_proxy.ui.status_cache import StatusSnapshotCache
 
@@ -90,7 +91,7 @@ def mount_ui(
         tab: str = "chat",
         conversation_id: int | None = None,
     ) -> HTMLResponse:
-        active_tab = tab if tab in {"chat", "nodes", "requests", "batch"} else "chat"
+        active_tab = tab if tab in {"chat", "nodes", "requests", "batch", "mcp"} else "chat"
         context: dict[str, Any] = {
             "mount_path": mount_path,
             "active_tab": active_tab,
@@ -106,6 +107,7 @@ def mount_ui(
             "messages": [],
             "model_options": [],
             "node_status_map": {},
+            "mcp_servers": [],
             "batch_jobs": [],
             "batch_model_options": [],
             "default_batch_model": "",
@@ -149,6 +151,9 @@ def mount_ui(
         elif active_tab == "batch":
             context.update(await build_batch_context(db, mount_path=mount_path))
             context["conversations"] = await db.list_conversations()
+        elif active_tab == "mcp":
+            context.update(await build_mcp_context(db, settings, mount_path=mount_path))
+            context["conversations"] = await db.list_conversations()
         return templates.TemplateResponse(request=request, name="base.html", context=context)
 
     register_nodes_routes(
@@ -172,6 +177,13 @@ def mount_ui(
         db=db,
         power_manager=power_manager,
         chat_manager=chat_manager,
+        settings=settings,
+        templates=templates,
+        mount_path=mount_path,
+    )
+    register_mcp_routes(
+        router,
+        db=db,
         settings=settings,
         templates=templates,
         mount_path=mount_path,

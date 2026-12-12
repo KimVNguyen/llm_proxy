@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-12
+
+### Added
+- Phase 5 MCP server registry (`llm_mcp_servers` table, Fernet-encrypted API keys, SSRF/URL and gated `stdio` validation, `/api/mcp-servers` Bearer-authenticated CRUD API, and `mcp.upsert`/`mcp.delete` audit events).
+- JSON-RPC 2.0 MCP client (`src/llm_proxy/mcp_client.py`) supporting `streamable_http`, `sse`, and setting-gated `stdio` transports with per-tool timeouts and scrubbed error reporting.
+- Dashboard **MCP Tools** tab (`/ui/?tab=mcp`, `/ui/partials/mcp`) for registering servers, syncing `tools/list`, and deleting servers.
+- Per-chat MCP server toggle in the chat Harness drawer and a bounded multi-round OpenAI `tool_calls` execution loop (`src/llm_proxy/ui/mcp_tools.py`, `ChatTurnRunner`) with strict `allowed_tools` enforcement and SSE `tool_call`/`tool_result` trace streaming.
+
 ## [0.1.3] - 2026-12-12
 
 ### Added
@@ -40,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Side-bar / composer polish, inline node status badges (`Waking` / `Online` / `Sleeping`), consolidated `Export` dropdown, and `SECURITY.md` / MIT `LICENSE`.
 - Security hardening (CSP/CSRF, trusted-proxy auth, rate limiting, audit log, URL/IP/path error scrubbing, placeholder-secret rejection) and WCAG 2.1 AA accessibility support.
 
+[0.2.0]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/KimVNguyen/llm_proxy/compare/v0.1.0...v0.1.1

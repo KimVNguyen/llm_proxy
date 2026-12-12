@@ -32,6 +32,11 @@ from llm_proxy.ui.chat_service import (
     _summarize_dropped_turns,
     select_context_window,
 )
+from llm_proxy.ui.mcp_tools import (
+    ToolCallAccumulator,
+    build_openai_tools_for_servers,
+    execute_tool_calls,
+)
 from llm_proxy.upstream import UpstreamTarget, parse_sse_data_line
 
 logger = logging.getLogger(__name__)
@@ -72,6 +77,7 @@ class ChatTurnRunner:
         system_prompt: str,
         temperature: float,
         keep_awake: bool,
+        mcp_servers: list[str] | None = None,
     ) -> None:
         """Execute target selection, wake, context compaction, streaming, and DB finalization."""
         stack = AsyncExitStack()
@@ -212,6 +218,14 @@ class ChatTurnRunner:
                 if target.upstream_model:
                     upstream_payload["model"] = target.upstream_model
 
+                openai_tools, tool_registry = (
+                    await build_openai_tools_for_servers(self.db, mcp_servers)
+                    if mcp_servers
+                    else ([], {})
+                )
+                if openai_tools:
+                    upstream_payload["tools"] = openai_tools
+
                 req_record = await self.db.create_request(
                     node_name=node.node_name,
                     instance_name=instance.instance_name if instance else "",
@@ -226,22 +240,55 @@ class ChatTurnRunner:
                     ),
                 )
 
-                ok = await self._stream_upstream(
-                    client=client,
-                    target=target,
-                    headers=headers,
-                    upstream_payload=upstream_payload,
-                    req_record=req_record,
-                    assistant_msg=assistant_msg,
-                    node=node,
-                    job=job,
-                    content_parts=content_parts,
-                    reasoning_parts=reasoning_parts,
-                    acc=acc,
-                    flush_partial=_flush_partial,
-                )
-                if not ok:
-                    return
+                for round_idx in range(self.settings.mcp_max_tool_rounds + 1):
+                    tool_acc = ToolCallAccumulator() if openai_tools else None
+                    ok = await self._stream_upstream(
+                        client=client,
+                        target=target,
+                        headers=headers,
+                        upstream_payload=upstream_payload,
+                        req_record=req_record,
+                        assistant_msg=assistant_msg,
+                        node=node,
+                        job=job,
+                        content_parts=content_parts,
+                        reasoning_parts=reasoning_parts,
+                        acc=acc,
+                        flush_partial=_flush_partial,
+                        tool_acc=tool_acc,
+                    )
+                    if not ok:
+                        return
+                    round_calls = tool_acc.finalize() if tool_acc is not None else []
+                    if not round_calls or round_idx >= self.settings.mcp_max_tool_rounds:
+                        break
+
+                    self.chat_manager.publish(
+                        job,
+                        "tool_call",
+                        {
+                            "calls": [
+                                {"id": c["id"], "name": c["function"]["name"]}
+                                for c in round_calls
+                            ]
+                        },
+                    )
+                    tool_messages, traces = await execute_tool_calls(
+                        round_calls,
+                        tool_registry,
+                        http_client=client,
+                        settings=self.settings,
+                    )
+                    self.chat_manager.publish(job, "tool_result", {"results": traces})
+                    for tr in traces:
+                        reasoning_parts.append(
+                            f"\n[tool_call {tr['name']} ({tr['status']})]: {tr['output']}\n"
+                        )
+                    upstream_payload["messages"] = [
+                        *upstream_payload["messages"],
+                        {"role": "assistant", "content": None, "tool_calls": round_calls},
+                        *tool_messages,
+                    ]
             finally:
                 if owns_client:
                     await client.aclose()
@@ -403,6 +450,7 @@ class ChatTurnRunner:
         reasoning_parts: list[str],
         acc: SSEStreamAccumulator,
         flush_partial: Any,
+        tool_acc: ToolCallAccumulator | None = None,
     ) -> bool:
         self.chat_manager.publish(
             job,
@@ -431,6 +479,8 @@ class ChatTurnRunner:
             if isinstance(reason_piece, str) and reason_piece:
                 reasoning_parts.append(reason_piece)
                 out_delta["reasoning"] = reason_piece
+            if tool_acc is not None and "tool_calls" in delta:
+                tool_acc.feed_delta(delta.get("tool_calls"))
             if out_delta:
                 self.chat_manager.publish(job, "delta", out_delta)
                 await flush_partial()

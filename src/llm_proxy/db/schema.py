@@ -7,6 +7,7 @@ from llm_proxy.models import (
     ChatConversation,
     ChatMessage,
     InstanceRecord,
+    McpServerRecord,
     NodeLease,
     NodeRecord,
     RequestRecord,
@@ -41,6 +42,12 @@ _CHAT_CONV_COLUMNS = """
 
 _CHAT_MSG_COLUMNS = """
     id, conversation_id, role, content, reasoning, status, model, node_name, created_at
+""".strip()
+
+_MCP_SERVER_COLUMNS = """
+    server_name, transport, base_url, command, args, env_keys,
+    enabled, allowed_tools, cached_tools, last_synced_at,
+    (api_key_encrypted <> '') AS has_api_key, updated_at
 """.strip()
 
 SCHEMA_SQL: str = """
@@ -195,6 +202,21 @@ CREATE TABLE IF NOT EXISTS llm_audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_llm_audit_log_created_at
     ON llm_audit_log (created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS llm_mcp_servers (
+    server_name TEXT PRIMARY KEY,
+    transport TEXT NOT NULL DEFAULT 'streamable_http',
+    base_url TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    args JSONB NOT NULL DEFAULT '[]'::jsonb,
+    env_keys JSONB NOT NULL DEFAULT '[]'::jsonb,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    allowed_tools JSONB NOT NULL DEFAULT '[]'::jsonb,
+    cached_tools JSONB NOT NULL DEFAULT '[]'::jsonb,
+    last_synced_at TIMESTAMPTZ,
+    api_key_encrypted TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 """.strip()
 
 
@@ -302,4 +324,21 @@ def _row_to_chat_message(row: tuple[Any, ...]) -> ChatMessage:
         model=row[6],
         node_name=row[7],
         created_at=row[8],
+    )
+
+
+def _row_to_mcp_server(row: tuple[Any, ...]) -> McpServerRecord:
+    return McpServerRecord(
+        server_name=row[0],
+        transport=row[1],
+        base_url=str(row[2] or ""),
+        command=str(row[3] or ""),
+        args=[str(x) for x in row[4]] if isinstance(row[4], list) else [],
+        env_keys=[str(x) for x in row[5]] if isinstance(row[5], list) else [],
+        enabled=bool(row[6]),
+        allowed_tools=[str(x) for x in row[7]] if isinstance(row[7], list) else [],
+        cached_tools=[t for t in row[8] if isinstance(t, dict)] if isinstance(row[8], list) else [],
+        last_synced_at=row[9],
+        has_api_key=bool(row[10]),
+        updated_at=row[11],
     )

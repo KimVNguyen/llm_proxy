@@ -99,6 +99,13 @@
            hx-get="{{ mount_path }}/partials/batch"
            hx-target="#tab-content"
            hx-push-url="{{ mount_path }}/?tab=batch">Batch Queue</a>
+        <a href="{{ mount_path }}/?tab=mcp"
+           data-tab="mcp"
+           class="sidebar-link {% if active_tab == 'mcp' %}active{% endif %}"
+           {% if active_tab == 'mcp' %}aria-current="page"{% endif %}
+           hx-get="{{ mount_path }}/partials/mcp"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=mcp">MCP Tools</a>
       </nav>
     </aside>
 
@@ -109,6 +116,8 @@
         {% include "_requests_panel.html" %}
       {% elif active_tab == "batch" %}
         {% include "_batch_panel.html" %}
+      {% elif active_tab == "mcp" %}
+        {% include "_mcp_panel.html" %}
       {% else %}
         {% include "_chat_panel.html" %}
       {% endif %}

@@ -17,6 +17,9 @@ from llm_proxy.models import (
     InstanceRecord,
     InstanceUpsertRequest,
     MacDiscoveryError,
+    McpServerNotFoundError,
+    McpServerRecord,
+    McpServerUpsertRequest,
     NodeLease,
     NodeNotFoundError,
     NodeRecord,
@@ -110,6 +113,8 @@ class FakeDatabase:
         self.instances: dict[str, InstanceRecord] = {}
         self.instance_api_keys: dict[str, str] = {}
         self.instance_upstream_models: dict[str, dict[str, str]] = {}
+        self.mcp_servers: dict[str, McpServerRecord] = {}
+        self.mcp_server_api_keys: dict[str, str] = {}
         for inst in initial_instances or []:
             self.instances[inst.instance_name] = inst
         self.leases: dict[UUID, NodeLease] = {}
@@ -740,6 +745,66 @@ class FakeDatabase:
     async def list_audit_events(self, *, limit: int = 100) -> list[AuditLogEntry]:
         audit_list: list[AuditLogEntry] = getattr(self, "audit_events", [])
         return list(reversed(audit_list[-max(1, limit) :]))
+
+    async def upsert_mcp_server(
+        self,
+        server_name: str,
+        payload: McpServerUpsertRequest,
+    ) -> McpServerRecord:
+        existing = self.mcp_servers.get(server_name)
+        if payload.api_key is None:
+            api_key = self.mcp_server_api_keys.get(server_name, "")
+        else:
+            api_key = payload.api_key.strip()
+        self.mcp_server_api_keys[server_name] = api_key
+        record = McpServerRecord(
+            server_name=server_name,
+            transport=payload.transport,
+            base_url=payload.base_url.strip().rstrip("/") if payload.base_url else "",
+            command=payload.command.strip() if payload.command else "",
+            args=[str(a) for a in payload.args],
+            env_keys=[str(k).strip() for k in payload.env_keys if str(k).strip()],
+            enabled=payload.enabled,
+            allowed_tools=[str(t).strip() for t in payload.allowed_tools if str(t).strip()],
+            cached_tools=existing.cached_tools if existing else [],
+            last_synced_at=existing.last_synced_at if existing else None,
+            has_api_key=bool(api_key),
+            updated_at=self.now_fn(),
+        )
+        self.mcp_servers[server_name] = record
+        return record
+
+    async def get_mcp_server(self, server_name: str) -> McpServerRecord | None:
+        return self.mcp_servers.get(server_name)
+
+    async def list_mcp_servers(self) -> list[McpServerRecord]:
+        return [self.mcp_servers[name] for name in sorted(self.mcp_servers)]
+
+    async def delete_mcp_server(self, server_name: str) -> bool:
+        self.mcp_server_api_keys.pop(server_name, None)
+        return self.mcp_servers.pop(server_name, None) is not None
+
+    async def get_mcp_server_api_key(self, server_name: str) -> str:
+        return self.mcp_server_api_keys.get(server_name, "")
+
+    async def set_mcp_server_tools(
+        self,
+        server_name: str,
+        tools: list[dict[str, Any]],
+    ) -> McpServerRecord:
+        existing = self.mcp_servers.get(server_name)
+        if existing is None:
+            raise McpServerNotFoundError(f"Unknown MCP server: {server_name}")
+        clean_tools = [t for t in tools if isinstance(t, dict) and t.get("name")]
+        updated = existing.model_copy(
+            update={
+                "cached_tools": clean_tools,
+                "last_synced_at": self.now_fn(),
+                "updated_at": self.now_fn(),
+            }
+        )
+        self.mcp_servers[server_name] = updated
+        return updated
 
 
 class FakePowerManager:

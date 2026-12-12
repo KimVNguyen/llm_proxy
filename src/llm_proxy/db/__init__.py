@@ -7,13 +7,19 @@ from psycopg_pool import AsyncConnectionPool
 
 from llm_proxy.crypto import SecretBox
 from llm_proxy.db.chat import ChatRepositoryMixin
+from llm_proxy.db.mcp import McpRepositoryMixin
 from llm_proxy.db.nodes import NodesRepositoryMixin
 from llm_proxy.db.requests import RequestsRepositoryMixin
 from llm_proxy.db.schema import SCHEMA_SQL, normalize_node_name
 from llm_proxy.db.selector import NodeSelector, select_instance_for_model
 
 
-class Database(NodesRepositoryMixin, RequestsRepositoryMixin, ChatRepositoryMixin):
+class Database(
+    NodesRepositoryMixin,
+    RequestsRepositoryMixin,
+    ChatRepositoryMixin,
+    McpRepositoryMixin,
+):
     """Async PostgreSQL repository backed by psycopg AsyncConnectionPool."""
 
     def __init__(

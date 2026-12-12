@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Form, HTTPException, Request, Response
@@ -65,6 +65,7 @@ async def build_chat_context(
         "messages": messages,
         "model_options": model_options,
         "node_status_map": node_status_map,
+        "mcp_servers": [s for s in await db.list_mcp_servers() if s.enabled and s.cached_tools],
     }
 
 
@@ -212,6 +213,7 @@ def register_chat_routes(
         temperature: str = Form("0.7"),
         message: str = Form(""),
         keep_awake: str | None = Form(None),
+        mcp_servers: Annotated[list[str] | None, Form()] = None,
     ) -> StreamingResponse:
         user_text = message.strip()
         selected_instance, chosen_model = parse_model_selection(model)
@@ -308,6 +310,7 @@ def register_chat_routes(
                     system_prompt=system_prompt,
                     temperature=temp_val,
                     keep_awake=keep_awake is not None,
+                    mcp_servers=mcp_servers,
                 )
 
             job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
@@ -333,6 +336,7 @@ def register_chat_routes(
         system_prompt: str,
         temperature: str,
         keep_awake: str | None,
+        mcp_servers: list[str] | None = None,
     ) -> StreamingResponse:
         """Create a fresh assistant message for an existing conversation and stream SSE."""
         try:
@@ -385,6 +389,7 @@ def register_chat_routes(
                     system_prompt=system_prompt,
                     temperature=temp_val,
                     keep_awake=keep_awake is not None,
+                    mcp_servers=mcp_servers,
                 )
 
             job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)

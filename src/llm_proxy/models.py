@@ -349,6 +349,10 @@ class ModelNotFoundError(LLMProxyError):
     """Raised when a requested model is not served by any enabled instance."""
 
 
+class McpServerNotFoundError(LLMProxyError):
+    """Raised when a requested MCP server does not exist."""
+
+
 class NoNodesConfiguredError(LLMProxyError):
     """Raised when no GPU nodes are registered."""
 
@@ -566,3 +570,69 @@ class AuditLogEntry(BaseModel):
     target: str = ""
     detail: str = ""
     created_at: datetime
+
+
+McpTransport = Literal["streamable_http", "sse", "stdio"]
+
+_STDIO_COMMAND_RE = re.compile(r"^[a-zA-Z0-9._/@:+-]+$")
+_STDIO_ARG_FORBIDDEN_RE = re.compile(r"[;&|`$><\r\n\x00]")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class McpServerUpsertRequest(BaseModel):
+    """Payload for creating or updating a configured MCP tool server."""
+
+    transport: McpTransport = "streamable_http"
+    base_url: str = ""
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    env_keys: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    allowed_tools: list[str] = Field(default_factory=list)
+    api_key: str | None = None
+
+
+class McpServerRecord(BaseModel):
+    """Persisted MCP server configuration and cached tool schemas."""
+
+    server_name: str
+    transport: McpTransport
+    base_url: str = ""
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    env_keys: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    allowed_tools: list[str] = Field(default_factory=list)
+    cached_tools: list[dict[str, Any]] = Field(default_factory=list)
+    last_synced_at: datetime | None = None
+    has_api_key: bool = False
+    updated_at: datetime
+
+
+def validate_mcp_server_upsert_request(
+    payload: McpServerUpsertRequest,
+    *,
+    allow_loopback: bool = False,
+) -> None:
+    """Validate MCP server transport target, stdio command/args/env_keys, and tool names."""
+    if payload.transport in {"streamable_http", "sse"}:
+        validate_http_url(
+            payload.base_url,
+            allow_empty=False,
+            allow_loopback=allow_loopback,
+        )
+    elif payload.transport == "stdio":
+        command = payload.command.strip()
+        if not command or not _STDIO_COMMAND_RE.fullmatch(command) or ".." in command:
+            raise ValueError(
+                "stdio command must be a single executable name or path without spaces or shell operators"
+            )
+        for arg in payload.args:
+            if _STDIO_ARG_FORBIDDEN_RE.search(arg):
+                raise ValueError("stdio args must not contain shell metacharacters or control characters")
+        for key in payload.env_keys:
+            if not _ENV_KEY_RE.fullmatch(key):
+                raise ValueError("env_keys entries must be valid environment variable names")
+    for tool_name in payload.allowed_tools:
+        if not tool_name.strip() or _has_control_or_whitespace(tool_name):
+            raise ValueError("allowed_tools entries must be non-empty without whitespace")

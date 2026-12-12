@@ -10,6 +10,8 @@ from llm_proxy.models import (
     ChatMessage,
     InstanceRecord,
     InstanceUpsertRequest,
+    McpServerRecord,
+    McpServerUpsertRequest,
     NodeLease,
     NodeRecord,
     NodeUpsertRequest,
@@ -51,6 +53,21 @@ class DatabaseProtocol(Protocol):
         instance_name: str,
         model_name: str,
     ) -> str: ...
+
+    async def list_mcp_servers(self) -> list[McpServerRecord]: ...
+    async def get_mcp_server(self, server_name: str) -> McpServerRecord | None: ...
+    async def upsert_mcp_server(
+        self,
+        server_name: str,
+        payload: McpServerUpsertRequest,
+    ) -> McpServerRecord: ...
+    async def delete_mcp_server(self, server_name: str) -> bool: ...
+    async def get_mcp_server_api_key(self, server_name: str) -> str: ...
+    async def set_mcp_server_tools(
+        self,
+        server_name: str,
+        tools: list[dict[str, Any]],
+    ) -> McpServerRecord: ...
 
     async def acquire_lease(
         self,

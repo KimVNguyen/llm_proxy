@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     max_ui_body_bytes: int = 1024 * 1024
     rate_limit_api_per_minute: int = 600
     rate_limit_ui_per_minute: int = 120
+    mcp_allow_stdio: bool = False
+    mcp_tool_timeout_seconds: float = 30.0
+    mcp_max_tool_rounds: int = 5
 
     @field_validator("llm_proxy_port")
     @classmethod
@@ -64,11 +67,19 @@ class Settings(BaseSettings):
         "request_log_max_rows",
         "max_request_body_bytes",
         "max_ui_body_bytes",
+        "mcp_max_tool_rounds",
     )
     @classmethod
     def _validate_positive_int(cls, value: int) -> int:
         if value < 1:
             raise ValueError("Timing, concurrency, and buffer settings must be >= 1")
+        return value
+
+    @field_validator("mcp_tool_timeout_seconds")
+    @classmethod
+    def _validate_mcp_tool_timeout(cls, value: float) -> float:
+        if value <= 0.0:
+            raise ValueError("mcp_tool_timeout_seconds must be > 0")
         return value
 
     @field_validator("rate_limit_api_per_minute", "rate_limit_ui_per_minute")

@@ -22,7 +22,7 @@ from llm_proxy.middleware import (
 from llm_proxy.models import validate_host_input
 from llm_proxy.net import build_upstream_client
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
-from llm_proxy.routes import batch, nodes, openai_proxy, sessions
+from llm_proxy.routes import batch, mcp, nodes, openai_proxy, sessions
 from llm_proxy.ui import StatusSnapshotCache, mount_ui
 from llm_proxy.wol import PowerManager
 from llm_proxy.worker import create_procrastinate_app, ensure_procrastinate_schema
@@ -232,6 +232,7 @@ def create_app(
         return {"status": "ok"}
 
     fastapi_app.include_router(nodes.router)
+    fastapi_app.include_router(mcp.router)
     fastapi_app.include_router(sessions.router)
     fastapi_app.include_router(openai_proxy.router)
     fastapi_app.include_router(batch.router)

@@ -152,6 +152,19 @@
                   name="system_prompt"
                   rows="3"
                   placeholder="Optional system instructions…">{{ active_conversation.system_prompt if active_conversation else '' }}</textarea>
+        {% if mcp_servers %}
+        <div class="field">
+          <span>MCP Tools</span>
+          <div class="mcp-toggle-list">
+            {% for srv in mcp_servers %}
+            <label class="checkbox-field">
+              <input type="checkbox" name="mcp_servers" value="{{ srv.server_name }}">
+              <span>{{ srv.server_name }} ({{ srv.cached_tools | length }})</span>
+            </label>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
       </div>
     </div>
 

@@ -1,0 +1,124 @@
+{% from "_alert.html" import alert_box %}
+<section id="mcp-panel" class="page-panel stack">
+  <div class="section-header">
+    <h1>MCP Tools</h1>
+  </div>
+
+  {{ alert_box("error", mcp_error) }}
+  {{ alert_box("success", mcp_message) }}
+
+  <div class="card stack">
+    <h2>Add or Update MCP Server</h2>
+    <form class="stack"
+          hx-post="{{ mount_path }}/partials/mcp"
+          hx-target="#mcp-panel"
+          hx-swap="outerHTML">
+      <div class="form-grid">
+        <label class="field">
+          <span>Server Name</span>
+          <input type="text" name="server_name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" placeholder="infravision">
+        </label>
+        <label class="field">
+          <span>Transport</span>
+          <select name="transport">
+            <option value="streamable_http">Streamable HTTP</option>
+            <option value="sse">SSE</option>
+            {% if mcp_allow_stdio %}
+            <option value="stdio">stdio</option>
+            {% endif %}
+          </select>
+        </label>
+        <label class="field">
+          <span>Base URL</span>
+          <input type="url" name="base_url" placeholder="https://mcp.example.internal/mcp">
+        </label>
+        <label class="field">
+          <span>API / Bearer Key (optional)</span>
+          <input type="password" name="api_key" autocomplete="off" placeholder="Leave blank to keep existing">
+        </label>
+        <label class="field">
+          <span>Allowed Tools (comma-separated, empty = all)</span>
+          <input type="text" name="allowed_tools" placeholder="get_metrics, list_nodes">
+        </label>
+        {% if mcp_allow_stdio %}
+        <label class="field">
+          <span>stdio Command</span>
+          <input type="text" name="command" placeholder="python3">
+        </label>
+        <label class="field">
+          <span>stdio Args</span>
+          <input type="text" name="args" placeholder="-m demo_mcp">
+        </label>
+        <label class="field">
+          <span>stdio Env Keys (comma-separated)</span>
+          <input type="text" name="env_keys" placeholder="MCP_TOKEN">
+        </label>
+        {% endif %}
+      </div>
+      <label class="checkbox-field">
+        <input type="checkbox" name="enabled" checked>
+        <span>Enabled for chat tool calling</span>
+      </label>
+      <div class="card-actions">
+        <button type="submit" class="btn btn-primary">Save MCP Server</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="stack">
+    <h2>Configured MCP Servers</h2>
+    {% if mcp_servers %}
+      {% for srv in mcp_servers %}
+      <article class="card stack">
+        <div class="section-header">
+          <div>
+            <strong>{{ srv.server_name }}</strong>
+            <span class="badge">{{ srv.transport }}</span>
+            {% if srv.enabled %}
+              <span class="badge badge-online">Enabled</span>
+            {% else %}
+              <span class="badge badge-offline">Disabled</span>
+            {% endif %}
+          </div>
+          <div class="card-actions">
+            <button type="button"
+                    class="btn btn-secondary"
+                    hx-post="{{ mount_path }}/partials/mcp/{{ srv.server_name }}/sync"
+                    hx-target="#mcp-panel"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="this">Sync Tools</button>
+            <button type="button"
+                    class="btn btn-danger"
+                    hx-post="{{ mount_path }}/partials/mcp/{{ srv.server_name }}/delete"
+                    hx-target="#mcp-panel"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="this">Delete</button>
+          </div>
+        </div>
+        {% if srv.base_url %}
+          <div class="muted">Endpoint: configured ({{ srv.transport }})</div>
+        {% elif srv.command %}
+          <div class="muted">Command: <code>{{ srv.command }}</code></div>
+        {% endif %}
+        {% if srv.allowed_tools %}
+          <div class="muted">Allowed tools: {{ srv.allowed_tools | join(", ") }}</div>
+        {% endif %}
+        <div>
+          <strong>Cached Tools ({{ srv.cached_tools | length }}):</strong>
+          {% if srv.cached_tools %}
+            <ul>
+              {% for tool in srv.cached_tools %}
+              <li><code>{{ tool.name }}</code>{% if tool.description %} — {{ tool.description }}{% endif %}</li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <span class="muted">No tools synced yet.</span>
+          {% endif %}
+        </div>
+      </article>
+      {% endfor %}
+    {% else %}
+      <p class="muted">No MCP servers configured yet.</p>
+    {% endif %}
+  </div>
+</section>
