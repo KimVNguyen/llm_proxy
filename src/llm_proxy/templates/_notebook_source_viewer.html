@@ -1,0 +1,70 @@
+<div id="notebook-source-viewer" class="card stack notebook-source-viewer">
+  <div class="section-header">
+    <div>
+      <strong>{{ source.title }}</strong>
+      <span class="badge">{{ source.source_type }}</span>
+      <span class="badge">{{ source.chunking_mode }}</span>
+      <span class="muted">~{{ source.token_count }} tokens</span>
+    </div>
+  </div>
+
+  <details open class="stack">
+    <summary>Chunks ({{ chunks | length }})</summary>
+    <div class="stack">
+      {% for ch in chunks %}
+        <article class="card stack notebook-chunk-card">
+          <div>
+            <strong>#{{ ch.chunk_index + 1 }} {{ ch.title }}</strong>
+            {% if ch.heading_path %}
+              <div class="muted">{{ ch.heading_path }}</div>
+            {% endif %}
+            {% if ch.context_summary %}
+              <div class="muted">{{ ch.context_summary }}</div>
+            {% endif %}
+          </div>
+          <pre class="notebook-note-body">{{ ch.content }}</pre>
+        </article>
+      {% endfor %}
+    </div>
+  </details>
+
+  <details class="stack">
+    <summary>Full Extracted Text</summary>
+    <pre class="notebook-note-body">{{ source.content }}</pre>
+  </details>
+
+  <details class="stack">
+    <summary>Edit Source</summary>
+    <form class="stack"
+          hx-post="{{ mount_path }}/partials/notebooks/{{ source.notebook_id }}/sources/{{ source.id }}/edit"
+          hx-target="#notebooks-panel"
+          hx-swap="outerHTML">
+      <label class="field">
+        <span>Title</span>
+        <input type="text" name="title" required value="{{ source.title }}">
+      </label>
+      <label class="field">
+        <span>Content</span>
+        <div class="code-editor-wrap">
+          <div class="code-editor-toolbar">
+            <span class="badge">{{ source.source_type }}</span>
+            <span class="muted code-editor-stats" data-editor-stats></span>
+          </div>
+          <div class="code-editor-body">
+            <div class="code-editor-gutter" aria-hidden="true">1</div>
+            <div class="code-editor-stage">
+              <pre class="code-editor-highlight" aria-hidden="true"><code></code></pre>
+              <textarea name="content"
+                        rows="10"
+                        required
+                        spellcheck="false"
+                        data-code-editor
+                        data-editor-lang="{{ source.source_type }}">{{ source.content }}</textarea>
+            </div>
+          </div>
+        </div>
+      </label>
+      <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+    </form>
+  </details>
+</div>

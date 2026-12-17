@@ -16,12 +16,16 @@ from tests.conftest import FakeDatabase, make_node
 
 
 class FakeAsyncCursor:
-    """Fake psycopg async cursor recording executed SQL and yielding scripted rows."""
+    """Fake psycopg async cursor recording executed SQL and yielding scripted rows/rowcounts."""
 
-    def __init__(self, script: list[list[tuple[Any, ...]] | None] | None = None) -> None:
+    def __init__(
+        self,
+        script: list[list[tuple[Any, ...]] | int | None] | None = None,
+    ) -> None:
         self.executed: list[tuple[str, Any]] = []
         self._script = list(script or [])
         self._current_rows: list[tuple[Any, ...]] = []
+        self.rowcount: int = 0
 
     async def __aenter__(self) -> Self:
         return self
@@ -32,10 +36,19 @@ class FakeAsyncCursor:
     async def execute(self, query: str, params: Any = None) -> None:
         self.executed.append((query, params))
         if self._script:
-            rows = self._script.pop(0)
-            self._current_rows = list(rows) if rows is not None else []
+            entry = self._script.pop(0)
+            if isinstance(entry, int):
+                self._current_rows = []
+                self.rowcount = entry
+            elif entry is not None:
+                self._current_rows = list(entry)
+                self.rowcount = len(self._current_rows)
+            else:
+                self._current_rows = []
+                self.rowcount = 0
         else:
             self._current_rows = []
+            self.rowcount = 0
 
     async def fetchone(self) -> tuple[Any, ...] | None:
         return self._current_rows[0] if self._current_rows else None
@@ -562,3 +575,342 @@ async def test_mcp_and_notebooks_repository_sql_paths() -> None:
     hits = await db.search_notebook_chunks_lexical(1, "aldervale")
     assert hits == []
     assert "websearch_to_tsquery" in cursor.executed[3][0]
+
+
+async def test_database_instance_and_mcp_crud_sql_paths() -> None:
+    """Database instance and MCP repository methods issue parameterized SQL for full CRUD."""
+    from llm_proxy.models import InstanceUpsertRequest
+
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    node_row = (
+        "gpu-1",
+        "192.168.1.150",
+        "aa:bb:cc:dd:ee:ff",
+        "192.168.1.255",
+        9,
+        "http://192.168.1.150:8000",
+        "/health",
+        1,
+        8,
+        900,
+        now,
+        now,
+    )
+    inst_row = (
+        "vllm-main",
+        "gpu-1",
+        "qwen-32b",
+        ["qwen-32b"],
+        {"qwen-32b": 32768},
+        "http://192.168.1.150:8000",
+        "/health",
+        1,
+        8,
+        True,
+        True,
+        now,
+    )
+    mcp_row = (
+        "infravision",
+        "streamable_http",
+        "http://192.168.1.50:8080/mcp",
+        "",
+        [],
+        [],
+        True,
+        ["get_metrics"],
+        [],
+        None,
+        False,
+        now,
+    )
+    cursor = FakeAsyncCursor(
+        script=[
+            [node_row],  # upsert_instance -> get_node
+            [inst_row],  # upsert_instance -> INSERT ... RETURNING
+            [inst_row],  # get_instance (found)
+            [],  # get_instance (None)
+            [inst_row],  # list_instances()
+            [inst_row],  # list_instances(node_name)
+            1,  # delete_instance (True)
+            0,  # delete_instance (False)
+            [mcp_row],  # get_mcp_server (found)
+            [],  # get_mcp_server (None)
+            [mcp_row],  # list_mcp_servers()
+            1,  # delete_mcp_server (True)
+            0,  # delete_mcp_server (False)
+        ]
+    )
+    db = Database("postgresql://user:pass@localhost/db", pool=FakeAsyncPool(cursor))
+
+    saved_inst = await db.upsert_instance(
+        "vllm-main",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+            api_key="secret",
+        ),
+    )
+    assert saved_inst.instance_name == "vllm-main"
+    assert (await db.get_instance("vllm-main")) is not None
+    assert (await db.get_instance("missing")) is None
+    assert [i.instance_name for i in await db.list_instances()] == ["vllm-main"]
+    assert [i.instance_name for i in await db.list_instances(node_name="gpu-1")] == ["vllm-main"]
+    assert await db.delete_instance("vllm-main") is True
+    assert await db.delete_instance("vllm-main") is False
+
+    assert (await db.get_mcp_server("infravision")) is not None
+    assert (await db.get_mcp_server("missing")) is None
+    assert [m.server_name for m in await db.list_mcp_servers()] == ["infravision"]
+    assert await db.delete_mcp_server("infravision") is True
+    assert await db.delete_mcp_server("infravision") is False
+
+    sqls = [sql for sql, _ in cursor.executed]
+    assert any("INSERT INTO llm_instances" in s for s in sqls)
+    assert any("WHERE node_name = %s ORDER BY instance_name" in s for s in sqls)
+    assert any("DELETE FROM llm_instances" in s for s in sqls)
+    assert any("FROM llm_mcp_servers ORDER BY server_name" in s for s in sqls)
+    assert any("DELETE FROM llm_mcp_servers" in s for s in sqls)
+
+
+async def test_database_notebooks_sources_notes_crud_sql_paths() -> None:
+    """Database notebook, source, and note repository methods cover full CRUD SQL paths."""
+    from llm_proxy.models import (
+        NotebookNoteCreateRequest,
+        NotebookSourceCreateRequest,
+        NotebookUpsertRequest,
+    )
+
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    nb_row = (4, "Lorebook NB", "World", 1, 0, now, now)
+    nb_updated_row = (4, "Lorebook v2", "Updated", 1, 0, now, now)
+    src_row = (
+        3,
+        4,
+        "Lorebook",
+        "markdown",
+        "Line 1.",
+        True,
+        1,
+        "sha1",
+        2,
+        "structural",
+        "ready_fast",
+        None,
+        now,
+    )
+    src_disabled_row = (
+        3,
+        4,
+        "Lorebook",
+        "markdown",
+        "Line 1.",
+        False,
+        1,
+        "sha1",
+        2,
+        "structural",
+        "ready_fast",
+        None,
+        now,
+    )
+    src_edited_row = (
+        3,
+        4,
+        "Lorebook v2",
+        "markdown",
+        "Updated line.",
+        False,
+        1,
+        "sha2",
+        4,
+        "structural",
+        "ready_fast",
+        None,
+        now,
+    )
+    note_row = (5, 4, "Takeaway", "Remember rule.", "note", now)
+
+    cursor = FakeAsyncCursor(
+        script=[
+            [nb_row],  # get_notebook (found)
+            [],  # get_notebook (None)
+            [nb_row],  # list_notebooks
+            1,  # update_notebook (found) -> UPDATE
+            [nb_updated_row],  # update_notebook -> get_notebook
+            0,  # update_notebook (None)
+            0,  # delete_notebook (True) -> detach chats
+            1,  # delete_notebook (True) -> DELETE
+            0,  # delete_notebook (False) -> detach chats
+            0,  # delete_notebook (False) -> DELETE
+            [(1,)],  # add_notebook_source -> SELECT 1 FROM llm_notebooks
+            [],  # add_notebook_source -> dedup check
+            [(3,)],  # add_notebook_source -> INSERT source RETURNING id
+            None,  # add_notebook_source -> INSERT chunk
+            None,  # add_notebook_source -> UPDATE llm_notebooks
+            [src_row],  # add_notebook_source -> get_notebook_source
+            [src_row],  # get_notebook_source (found)
+            [],  # get_notebook_source (None)
+            [src_row],  # list_notebook_sources
+            1,  # set_notebook_source_enabled -> UPDATE
+            [src_disabled_row],  # set_notebook_source_enabled -> get_notebook_source
+            [src_row],  # update_notebook_source (text change) -> get_notebook_source
+            1,  # update_notebook_source -> UPDATE source
+            1,  # update_notebook_source -> DELETE chunks
+            None,  # update_notebook_source -> INSERT chunk
+            1,  # update_notebook_source -> UPDATE llm_notebooks
+            [src_edited_row],  # update_notebook_source -> get_notebook_source
+            [src_edited_row],  # update_notebook_source (enabled-only) -> get_notebook_source
+            1,  # update_notebook_source -> UPDATE enabled
+            1,  # update_notebook_source -> UPDATE llm_notebooks
+            [src_row],  # update_notebook_source -> get_notebook_source
+            1,  # delete_notebook_source (True)
+            0,  # delete_notebook_source (False)
+            [(1,)],  # add_notebook_note -> SELECT 1 FROM llm_notebooks
+            [note_row],  # add_notebook_note -> INSERT note RETURNING
+            [note_row],  # list_notebook_notes
+            1,  # delete_notebook_note (True)
+            0,  # delete_notebook_note (False)
+        ]
+    )
+    db = Database("postgresql://user:pass@localhost/db", pool=FakeAsyncPool(cursor))
+
+    assert (await db.get_notebook(4)) is not None
+    assert (await db.get_notebook(999)) is None
+    assert [n.id for n in await db.list_notebooks()] == [4]
+    upd_nb = await db.update_notebook(4, NotebookUpsertRequest(title="Lorebook v2", description="Updated"))
+    assert upd_nb is not None and upd_nb.title == "Lorebook v2"
+    assert await db.update_notebook(999, NotebookUpsertRequest(title="Nope")) is None
+    assert await db.delete_notebook(4) is True
+    assert await db.delete_notebook(999) is False
+
+    created_src = await db.add_notebook_source(
+        4, NotebookSourceCreateRequest(title="Lorebook", content="Line 1.", source_type="markdown")
+    )
+    assert created_src.id == 3
+    assert (await db.get_notebook_source(4, 3)) is not None
+    assert (await db.get_notebook_source(4, 999)) is None
+    assert [s.id for s in await db.list_notebook_sources(4)] == [3]
+
+    toggled = await db.set_notebook_source_enabled(4, 3, False)
+    assert toggled is not None and toggled.enabled is False
+
+    edited_src = await db.update_notebook_source(4, 3, title="Lorebook v2", content="Updated line.")
+    assert edited_src is not None and edited_src.title == "Lorebook v2"
+
+    re_enabled = await db.update_notebook_source(4, 3, enabled=True)
+    assert re_enabled is not None and re_enabled.enabled is True
+
+    assert await db.delete_notebook_source(4, 3) is True
+    assert await db.delete_notebook_source(4, 3) is False
+
+    created_note = await db.add_notebook_note(
+        4, NotebookNoteCreateRequest(title="Takeaway", content="Remember rule.")
+    )
+    assert created_note.id == 5
+    assert [nt.id for nt in await db.list_notebook_notes(4)] == [5]
+    assert await db.delete_notebook_note(4, 5) is True
+    assert await db.delete_notebook_note(4, 5) is False
+
+    sqls = [sql for sql, _ in cursor.executed]
+    assert any("UPDATE llm_notebooks" in s for s in sqls)
+    assert any("UPDATE llm_chat_conversations SET notebook_id = NULL" in s for s in sqls)
+    assert any("DELETE FROM llm_notebooks" in s for s in sqls)
+    assert any("UPDATE llm_notebook_sources" in s for s in sqls)
+    assert any("DELETE FROM llm_notebook_sources" in s for s in sqls)
+    assert any("INSERT INTO llm_notebook_notes" in s for s in sqls)
+    assert any("DELETE FROM llm_notebook_notes" in s for s in sqls)
+
+
+async def test_database_chat_conversations_and_messages_crud_sql_paths() -> None:
+    """Database chat conversation and message repository methods cover full CRUD SQL paths."""
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    conv_row = (10, "Lore Chat", "qwen-32b", "", 0.7, "", 0, None, now, now)
+    conv_updated_row = (10, "Renamed Chat", "qwen-32b", "", 0.5, "sum", 2, None, now, now)
+    conv_nb_row = (10, "Renamed Chat", "qwen-32b", "", 0.5, "sum", 2, 4, now, now)
+    msg_row = (20, 10, "user", "Hello", "", "completed", "qwen-32b", "", now)
+    msg_updated_row = (20, 10, "user", "Edited", "reason", "completed", "qwen-32b", "gpu-1", now)
+
+    cursor = FakeAsyncCursor(
+        script=[
+            [conv_row],  # create_conversation
+            [conv_row],  # get_conversation (found)
+            [],  # get_conversation (None)
+            [conv_row],  # list_conversations(query, notebook_id)
+            [conv_row],  # list_conversations(standalone_only=True)
+            [conv_updated_row],  # update_conversation
+            [(1,)],  # set_conversation_notebook -> SELECT 1 FROM llm_notebooks
+            [conv_nb_row],  # set_conversation_notebook -> UPDATE RETURNING
+            1,  # delete_conversation (True)
+            0,  # delete_conversation (False)
+            [msg_row],  # add_chat_message -> INSERT RETURNING
+            1,  # add_chat_message -> UPDATE conversation updated_at
+            [msg_row],  # get_chat_message (found)
+            [],  # get_chat_message (None)
+            [msg_row],  # list_chat_messages
+            [msg_updated_row],  # update_chat_message
+            1,  # delete_chat_message (True)
+            0,  # delete_chat_message (False)
+            2,  # delete_chat_messages_from (inclusive=True)
+            1,  # delete_chat_messages_from (inclusive=False)
+        ]
+    )
+    db = Database("postgresql://user:pass@localhost/db", pool=FakeAsyncPool(cursor))
+
+    conv = await db.create_conversation(title="Lore Chat", model="qwen-32b")
+    assert conv.id == 10
+    assert (await db.get_conversation(10)) is not None
+    assert (await db.get_conversation(999)) is None
+    assert len(await db.list_conversations(query="lore", notebook_id=4)) == 1
+    assert len(await db.list_conversations(standalone_only=True)) == 1
+    upd_conv = await db.update_conversation(
+        10, title="Renamed Chat", temperature=0.5, summary="sum", summary_through_message_id=2
+    )
+    assert upd_conv is not None and upd_conv.title == "Renamed Chat"
+    nb_conv = await db.set_conversation_notebook(10, 4)
+    assert nb_conv is not None and nb_conv.notebook_id == 4
+    assert await db.delete_conversation(10) is True
+    assert await db.delete_conversation(10) is False
+
+    msg = await db.add_chat_message(10, role="user", content="Hello", model="qwen-32b")
+    assert msg.id == 20
+    assert (await db.get_chat_message(20)) is not None
+    assert (await db.get_chat_message(999)) is None
+    assert [m.id for m in await db.list_chat_messages(10)] == [20]
+    upd_msg = await db.update_chat_message(
+        20, content="Edited", reasoning="reason", status="completed", node_name="gpu-1"
+    )
+    assert upd_msg is not None and upd_msg.content == "Edited"
+    assert await db.delete_chat_message(20) is True
+    assert await db.delete_chat_message(20) is False
+    assert await db.delete_chat_messages_from(10, 20, inclusive=True) == 2
+    assert await db.delete_chat_messages_from(10, 20, inclusive=False) == 1
+
+    sqls = [sql for sql, _ in cursor.executed]
+    assert any("INSERT INTO llm_chat_conversations" in s for s in sqls)
+    assert any("DELETE FROM llm_chat_conversations" in s for s in sqls)
+    assert any("UPDATE llm_chat_messages" in s for s in sqls)
+    assert any("DELETE FROM llm_chat_messages WHERE id = %s" in s for s in sqls)
+    assert any("DELETE FROM llm_chat_messages WHERE conversation_id = %s AND id >= %s" in s for s in sqls)
+    assert any("DELETE FROM llm_chat_messages WHERE conversation_id = %s AND id > %s" in s for s in sqls)
+
+
+async def test_database_chat_message_segments_schema_and_sql_persistence() -> None:
+    """SCHEMA_SQL includes segments JSONB and Database serializes/parses 10-col segment rows."""
+    assert "segments jsonb" in SCHEMA_SQL.lower()
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    segs = [
+        {"type": "thinking", "text": "T1"},
+        {"type": "content", "text": "C1"},
+    ]
+    msg_row_10col = (20, 10, "assistant", "C1", "T1", "completed", "qwen-32b", "gpu-1", now, segs)
+    cursor = FakeAsyncCursor(script=[[msg_row_10col]])
+    db = Database("postgresql://user:pass@localhost/db", pool=FakeAsyncPool(cursor))
+
+    updated = await db.update_chat_message(20, content="C1", reasoning="T1", segments=segs)
+    assert updated is not None
+    assert updated.segments == segs
+    sql, params = cursor.executed[0]
+    assert "segments = %s" in sql
+    assert len(params) == 4

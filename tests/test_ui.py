@@ -2,7 +2,10 @@
 
 import asyncio
 import html
+import re
 from datetime import timedelta
+from html.parser import HTMLParser
+from pathlib import Path
 
 import httpx
 import pytest
@@ -14,6 +17,7 @@ from llm_proxy.models import (
     MacDiscoveryError,
     NodeBootTimeoutError,
     NodeUpsertRequest,
+    NotebookUpsertRequest,
     RequestRecord,
 )
 from llm_proxy.server import create_app
@@ -276,6 +280,7 @@ async def test_htmx_power_partial_status_wake_and_lease_guarded_shutdown(
         blocked = await client.post("/ui/partials/power/gpu-1/shutdown")
         assert blocked.status_code == 200
         assert "Force Shutdown gpu-1" in blocked.text
+        assert 'hx-confirm="Revoke lease for proxy?"' in blocked.text
         assert fake_power_manager.poweroff_calls == []
 
         forced = await client.post(
@@ -1893,3 +1898,534 @@ async def test_low_fixes_audit_error_scrubbing_batch_actions_ux8_and_a11y5(
         assert '"state": "waking"' in stream_resp.text
         assert '"state": "online"' in stream_resp.text
         assert "setTurnNodeBadge" in js_resp.text
+
+
+async def test_notebook_chat_renders_streaming_resume_marker_and_url_sync(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Notebook chat renders data-streaming-message-id on refresh and ui.js syncs URL."""
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Research NB"))
+    conv = await fake_db.create_conversation(title="NB Chat", model="qwen-32b", notebook_id=nb.id)
+    await fake_db.add_chat_message(conv.id, role="user", content="Summarize sources")
+    asst = await fake_db.add_chat_message(
+        conv.id,
+        role="assistant",
+        content="Partial answer",
+        reasoning="Checking [1]",
+        status="streaming",
+        model="qwen-32b",
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        page = await client.get(
+            f"/ui/?tab=notebooks&notebook_id={nb.id}&view=chat&conversation_id={conv.id}"
+        )
+        assert page.status_code == 200
+        assert f'data-streaming-message-id="{asst.id}"' in page.text
+        assert "chat-thinking-body" in page.text
+        assert "Checking [1]" in page.text
+
+        js_resp = await client.get("/ui/static/ui.js")
+        assert js_resp.status_code == 200
+        assert "history.replaceState" in js_resp.text
+
+
+async def test_chat_resume_stream_replays_sources_approval_and_terminal_states(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Resume SSE replays sources/pending approval, sets no-cache, and handles stopped/failed."""
+    conv = await fake_db.create_conversation(title="Resume Replay", model="qwen-32b")
+    await fake_db.add_chat_message(conv.id, role="user", content="Check file")
+    live_msg = await fake_db.add_chat_message(
+        conv.id, role="assistant", content="", status="streaming", model="qwen-32b"
+    )
+    stopped_msg = await fake_db.add_chat_message(
+        conv.id, role="assistant", content="Half", status="stopped", model="qwen-32b"
+    )
+    failed_msg = await fake_db.add_chat_message(
+        conv.id, role="assistant", content="Error: boom", status="failed", model="qwen-32b"
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        mgr = app.state.chat_manager
+
+        async def _job_with_state(job) -> None:
+            mgr.publish(
+                job,
+                "sources",
+                {"sources": [{"index": 1, "title": "Doc", "collection": "NB", "snippet": "hi"}]},
+            )
+            mgr.publish(
+                job,
+                "tool_approval",
+                {"approval_id": "ap1", "name": "run_command", "preview": "ls", "is_diff": False},
+            )
+            await asyncio.sleep(0.05)
+
+        mgr.start_job(live_msg.id, _job_with_state)
+        await asyncio.sleep(0)
+        resumed = await client.get(f"/ui/chat/stream/{live_msg.id}")
+        assert resumed.status_code == 200
+        assert resumed.headers.get("cache-control") == "no-cache"
+        assert "event: sources" in resumed.text
+        assert "event: tool_approval" in resumed.text
+
+        stopped_resp = await client.get(f"/ui/chat/stream/{stopped_msg.id}")
+        assert stopped_resp.status_code == 200
+        assert '"stopped": true' in stopped_resp.text
+
+        failed_resp = await client.get(f"/ui/chat/stream/{failed_msg.id}")
+        assert failed_resp.status_code == 200
+        assert "event: error" in failed_resp.text
+
+
+def test_all_template_delete_actions_require_hx_confirm() -> None:
+    """Every destructive HTMX action across all HTML templates must specify non-empty hx-confirm."""
+
+    class _ConfirmAuditParser(HTMLParser):
+        def __init__(self, filename: str) -> None:
+            super().__init__()
+            self.filename = filename
+            self.violations: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            hx_delete = attr_map.get("hx-delete", "")
+            hx_post = attr_map.get("hx-post", "")
+            is_destructive = bool(hx_delete) or "/delete" in hx_post or "/cancel" in hx_post
+            if is_destructive and not attr_map.get("hx-confirm", "").strip():
+                action = hx_delete or hx_post
+                self.violations.append(f"{self.filename}: <{tag}> missing hx-confirm for {action}")
+
+    templates_dir = Path(__file__).resolve().parent.parent / "src" / "llm_proxy" / "templates"
+    all_violations: list[str] = []
+    template_files = sorted(templates_dir.glob("*.html"))
+    assert template_files, "Expected Jinja2 templates directory to be non-empty"
+    for tpl_path in template_files:
+        parser = _ConfirmAuditParser(tpl_path.name)
+        parser.feed(tpl_path.read_text(encoding="utf-8"))
+        all_violations.extend(parser.violations)
+
+    assert all_violations == []
+
+
+async def test_ui_chat_and_message_crud_missing_target_error_paths(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Missing conversation or message targets return clean responses without corrupting existing chats."""
+    conv = await fake_db.create_conversation(title="Existing Chat", model="qwen-32b")
+    msg = await fake_db.add_chat_message(conv.id, role="user", content="Keep me")
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        rename_missing = await client.post(
+            "/ui/partials/chat/99999/rename",
+            data={"title": "Ghost"},
+        )
+        assert rename_missing.status_code < 500
+
+        del_missing_conv = await client.delete("/ui/partials/chat/99999")
+        assert del_missing_conv.status_code < 500
+
+        del_missing_msg = await client.delete(
+            f"/ui/partials/chat/{conv.id}/messages/99999"
+        )
+        assert del_missing_msg.status_code < 500
+
+    persisted_conv = await fake_db.get_conversation(conv.id)
+    assert persisted_conv is not None and persisted_conv.title == "Existing Chat"
+    persisted_msg = await fake_db.get_chat_message(msg.id)
+    assert persisted_msg is not None and persisted_msg.content == "Keep me"
+
+
+async def test_chat_stream_and_templates_break_out_interleaved_thinking_blocks(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Interleaved reasoning, chat output, and tool calls break into chronological segments."""
+    from llm_proxy.ui.chat_service import ChatStreamManager
+
+    mgr = ChatStreamManager()
+    job1, _q1 = mgr.start_job(101, lambda _j: asyncio.sleep(0))
+    mgr.publish(job1, "delta", {"reasoning": "R1"})
+    mgr.publish(job1, "delta", {"content": "C1"})
+    mgr.publish(job1, "delta", {"reasoning": "R2"})
+    mgr.publish(job1, "delta", {"content": "C2"})
+    assert job1.segments == [
+        {"type": "thinking", "text": "R1"},
+        {"type": "content", "text": "C1"},
+        {"type": "thinking", "text": "R2"},
+        {"type": "content", "text": "C2"},
+    ]
+
+    job2, _q2 = mgr.start_job(102, lambda _j: asyncio.sleep(0))
+    mgr.publish(job2, "delta", {"reasoning": "R1"})
+    mgr.publish(job2, "tool_call", {"calls": [{"id": "c1", "name": "search_notebook"}]})
+    mgr.publish(job2, "tool_result", {"results": [{"id": "c1", "name": "search_notebook", "status": "ok", "output": "ok"}]})
+    mgr.publish(job2, "delta", {"reasoning": "R2"})
+    mgr.publish(job2, "delta", {"content": "C1"})
+    assert job2.segments == [
+        {"type": "thinking", "text": "R1"},
+        {"type": "thinking", "text": "R2"},
+        {"type": "content", "text": "C1"},
+    ]
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Segments NB"))
+    standalone_conv = await fake_db.create_conversation(title="Standalone Segments", model="qwen-32b")
+    nb_conv = await fake_db.create_conversation(
+        title="Notebook Segments", model="qwen-32b", notebook_id=nb.id
+    )
+    segs = [
+        {"type": "thinking", "text": "Thought one"},
+        {"type": "content", "text": "Answer part 1."},
+        {"type": "thinking", "text": "Thought two"},
+        {"type": "content", "text": "Answer part 2."},
+    ]
+    msg_standalone = await fake_db.add_chat_message(
+        standalone_conv.id,
+        role="assistant",
+        content="Answer part 1.Answer part 2.",
+        reasoning="Thought one\nThought two",
+        status="completed",
+        model="qwen-32b",
+        node_name="gpu-1",
+        segments=segs,
+    )
+    await fake_db.add_chat_message(
+        nb_conv.id,
+        role="assistant",
+        content="Answer part 1.Answer part 2.",
+        reasoning="Thought one\nThought two",
+        status="completed",
+        model="qwen-32b",
+        node_name="gpu-1",
+        segments=segs,
+    )
+    legacy_conv = await fake_db.create_conversation(title="Legacy Conv", model="qwen-32b")
+    await fake_db.add_chat_message(
+        legacy_conv.id,
+        role="assistant",
+        content="Legacy body",
+        reasoning="Legacy thought",
+        status="completed",
+        model="qwen-32b",
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        for path in (
+            f"/ui/partials/chat?conversation_id={standalone_conv.id}",
+            f"/ui/partials/notebooks?notebook_id={nb.id}&view=chat&conversation_id={nb_conv.id}",
+        ):
+            r = await client.get(path)
+            assert r.status_code == 200
+            t1_idx = r.text.index("<summary>Thinking</summary>")
+            c1_idx = r.text.index("Answer part 1.")
+            t2_idx = r.text.index("<summary>Thinking (2)</summary>")
+            c2_idx = r.text.index("Answer part 2.")
+            assert t1_idx < c1_idx < t2_idx < c2_idx
+
+        legacy_r = await client.get(f"/ui/partials/chat?conversation_id={legacy_conv.id}")
+        assert legacy_r.status_code == 200
+        assert "<summary>Thinking</summary>" in legacy_r.text
+        assert "Legacy thought" in legacy_r.text
+        assert "Legacy body" in legacy_r.text
+
+        sync_r = await client.get(f"/ui/chat/stream/{msg_standalone.id}")
+        assert sync_r.status_code == 200
+        assert '"segments": [' in sync_r.text or '"segments":[' in sync_r.text
+        assert "Thought two" in sync_r.text
+
+
+async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_notes_do_not(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Notebook chat uses full-bleed viewport + two-row composer with no top notebook admin."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        shell_r = await client.get("/ui/")
+        assert shell_r.status_code == 200
+        assert '<header class="topbar">' not in shell_r.text
+        assert 'class="brand-title"' not in shell_r.text
+        assert 'id="sidebar-toggle"' in shell_r.text
+        assert 'id="mobile-new-chat-btn"' in shell_r.text
+        assert 'id="sidebar-settings-link"' in shell_r.text
+        assert 'id="setting-enter-to-send"' not in shell_r.text
+
+        settings_r = await client.get("/ui/?tab=settings")
+        assert settings_r.status_code == 200
+        assert 'id="settings-panel"' in settings_r.text
+        assert 'class="settings-sidebar"' in settings_r.text
+        assert 'id="setting-enter-to-send"' in settings_r.text
+        assert 'id="setting-enter-to-send" type="checkbox" checked' in settings_r.text
+        assert 'id="setting-ctrl-enter-to-send" type="checkbox" checked' in settings_r.text
+        assert 'id="setting-fast-write-finish"' in settings_r.text
+        assert 'id="setting-fast-write-finish" type="checkbox" checked' in settings_r.text
+        for sec in ("general", "nodes", "requests", "batch", "mcp"):
+            assert f"section={sec}" in settings_r.text
+
+        for sec, marker in (
+            ("nodes", "Managed GPU Nodes"),
+            ("requests", "Request Log"),
+            ("batch", "Batch Queue"),
+            ("mcp", 'id="mcp-panel"'),
+        ):
+            sec_r = await client.get(f"/ui/partials/settings?section={sec}")
+            assert sec_r.status_code == 200
+            assert 'id="settings-panel"' in sec_r.text
+            assert marker in sec_r.text
+
+        empty_r = await client.get("/ui/partials/notebooks")
+        assert empty_r.status_code == 200
+        assert "notebooks-chat-viewport" not in empty_r.text
+        assert 'placeholder="New notebook title…"' in empty_r.text
+
+        nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Viewport Anchored NB"))
+        conv = await fake_db.create_conversation(
+            title="Viewport NB Chat", model="qwen-32b", notebook_id=nb.id
+        )
+
+        for chat_path in (
+            f"/ui/partials/notebooks?notebook_id={nb.id}",
+            f"/ui/partials/notebooks?notebook_id={nb.id}&view=chat&conversation_id={conv.id}",
+        ):
+            chat_r = await client.get(chat_path)
+            assert chat_r.status_code == 200
+            assert 'class="chat-viewport notebooks-chat-viewport notebooks-split-layout"' in chat_r.text
+            assert 'id="notebook-title-heading"' in chat_r.text
+            assert f'data-notebook-id="{nb.id}"' in chat_r.text
+            assert 'data-right-open="false"' in chat_r.text
+            assert 'id="notebook-right-toggle"' in chat_r.text
+            assert 'aria-controls="notebook-right-sidebar"' in chat_r.text
+            assert 'aria-expanded="false"' in chat_r.text
+            assert 'id="notebook-right-sidebar"' in chat_r.text
+            assert 'class="notebook-right-sidebar open"' not in chat_r.text
+            assert 'id="notebook-right-tab-sources"' in chat_r.text
+            assert 'id="notebook-right-tab-notes"' in chat_r.text
+            assert 'id="notebook-right-pane-sources"' in chat_r.text
+            assert 'id="notebook-right-pane-notes"' in chat_r.text
+            assert 'id="notebook-right-close"' in chat_r.text
+            assert "chat-composer-card" in chat_r.text
+            assert "chat-composer-toolbar" in chat_r.text
+            assert 'id="notebook-chat-actions-menu"' in chat_r.text
+            assert 'id="notebook-detach-chat-btn"' in chat_r.text
+            assert 'id="notebook-delete-chat-btn"' in chat_r.text
+            assert 'id="chat-form" class="chat-composer chat-composer-wrap"' in chat_r.text
+            assert 'class="sidebar-chat-rename sidebar-notebook-rename"' in chat_r.text
+            assert 'id="notebook-chat-select"' not in chat_r.text
+            assert 'id="sidebar-notebook-chats-menu"' in chat_r.text
+            assert 'class="sidebar-chat-link sidebar-notebook-chat-link"' in chat_r.text
+            assert "Viewport NB Chat" in chat_r.text
+            assert "<svg" in chat_r.text
+            assert 'id="chat-panel"' not in chat_r.text
+            assert 'id="notebook-delete-btn"' not in chat_r.text
+            assert "Delete Notebook" not in chat_r.text
+            assert 'placeholder="New notebook title…"' not in chat_r.text
+            assert "composer-model-select" in chat_r.text
+            assert chat_r.text.index('id="chat-form"') < chat_r.text.index('id="chat_model"')
+            for q_id in (
+                'id="chat-queue-tray"',
+                'id="chat-queue-list"',
+                'id="chat-queue-count"',
+                'id="chat-queue-clear"',
+                'id="chat-queue-send-next"',
+            ):
+                assert q_id in chat_r.text
+            tray_tag = re.search(r'<div id="chat-queue-tray"[^>]*>', chat_r.text)
+            assert tray_tag is not None and "hidden" in tray_tag.group(0)
+            assert (
+                chat_r.text.index('id="chat-form"')
+                < chat_r.text.index('id="chat-queue-tray"')
+                < chat_r.text.index('class="chat-composer-pill chat-composer-card"')
+            )
+            assert "Open notebook sources" not in chat_r.text
+            assert "Open notebook notes" not in chat_r.text
+
+        for non_chat_view in ("sources", "notes"):
+            r = await client.get(f"/ui/partials/notebooks?notebook_id={nb.id}&view={non_chat_view}")
+            assert r.status_code == 200
+            assert 'class="chat-viewport notebooks-chat-viewport notebooks-split-layout"' in r.text
+            assert 'data-right-open="true"' in r.text
+            assert f'data-right-tab="{non_chat_view}"' in r.text
+            assert 'class="notebook-right-sidebar open"' in r.text
+            assert 'aria-expanded="true"' in r.text
+            assert 'id="notebook-delete-btn"' not in r.text
+            assert "Delete Notebook" not in r.text
+            assert 'placeholder="New notebook title…"' not in r.text
+            sources_tag = re.search(r'<section id="notebook-right-pane-sources"[^>]*>', r.text)
+            notes_tag = re.search(r'<section id="notebook-right-pane-notes"[^>]*>', r.text)
+            assert sources_tag is not None and notes_tag is not None
+            if non_chat_view == "sources":
+                assert "hidden" not in sources_tag.group(0)
+                assert "hidden" in notes_tag.group(0)
+            else:
+                assert "hidden" in sources_tag.group(0)
+                assert "hidden" not in notes_tag.group(0)
+
+        added_src = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources",
+            data={"title": "Viewport Spec", "document_text": "Grounded source text."},
+        )
+        assert added_src.status_code == 200
+        src_id = (await fake_db.list_notebook_sources(nb.id))[0].id
+        toggle_r = await client.post(f"/ui/partials/notebooks/{nb.id}/sources/{src_id}/toggle")
+        assert toggle_r.status_code == 200
+        assert 'data-right-open="true"' in toggle_r.text
+        assert 'data-right-tab="sources"' in toggle_r.text
+
+        standalone_r = await client.get(f"/ui/partials/chat?conversation_id={conv.id}")
+        assert standalone_r.status_code == 200
+        assert "chat-composer-card" in standalone_r.text
+        assert "chat-composer-toolbar" in standalone_r.text
+        assert 'id="chat-harness-toggle"' in standalone_r.text
+        assert "composer-model-select" in standalone_r.text
+        assert standalone_r.text.index('id="chat-form"') < standalone_r.text.index('id="chat_model"')
+        for q_id in (
+            'id="chat-queue-tray"',
+            'id="chat-queue-list"',
+            'id="chat-queue-count"',
+            'id="chat-queue-clear"',
+            'id="chat-queue-send-next"',
+        ):
+            assert q_id in standalone_r.text
+        st_tray_tag = re.search(r'<div id="chat-queue-tray"[^>]*>', standalone_r.text)
+        assert st_tray_tag is not None and "hidden" in st_tray_tag.group(0)
+        assert (
+            standalone_r.text.index('id="chat-form"')
+            < standalone_r.text.index('id="chat-queue-tray"')
+            < standalone_r.text.index('class="chat-composer-pill chat-composer-card"')
+        )
+
+        sb_r = await client.get(
+            f"/ui/partials/chat/sidebar?active_notebook_id={nb.id}&active_id={conv.id}"
+        )
+        assert sb_r.status_code == 200
+        assert 'id="sidebar-notebook-chats-menu"' in sb_r.text
+        assert "Viewport NB Chat" in sb_r.text
+        assert 'aria-current="page"' in sb_r.text
+
+        ren_r = await client.post(
+            f"/ui/partials/chat/{conv.id}/rename",
+            data={"title": "Renamed NB Chat"},
+        )
+        assert ren_r.status_code == 200
+        assert 'id="sidebar-notebook-chats-menu"' in ren_r.text
+        assert "sidebar-notebook-chat-sublist" in ren_r.text
+        assert "Renamed NB Chat" in ren_r.text
+
+
+def test_approval_preview_css_has_no_height_cap_or_duplicate_rule() -> None:
+    """Approval diff preview panel must not crop diffs with max-height or duplicate CSS blocks."""
+    css = (Path(__file__).resolve().parents[1] / "src" / "llm_proxy" / "static" / "ui.css").read_text(
+        encoding="utf-8"
+    )
+    blocks = re.findall(r"\.chat-approval-preview\s*\{([^}]*)\}", css)
+    assert len(blocks) == 1
+    body = blocks[0]
+    assert "max-height" not in body
+    assert "overflow-x: auto" in body
+
+
+async def test_ui_stop_runaway_chat_conversation_and_orphan_stream_cleanup(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Orphaned streaming turns render per-turn Stop, clean up on stream resume, and stop via conversation endpoint."""
+    from llm_proxy.models import NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Runaway NB"))
+    conv_nb = await fake_db.create_conversation(
+        title="Runaway NB Chat",
+        notebook_id=nb.id,
+    )
+    nb_msg = await fake_db.add_chat_message(
+        conv_nb.id,
+        role="assistant",
+        content="partial...",
+        status="streaming",
+        model="gemma-4",
+        node_name="amdmik",
+    )
+    conv_chat = await fake_db.create_conversation(title="Runaway Standalone")
+    chat_msg = await fake_db.add_chat_message(
+        conv_chat.id,
+        role="assistant",
+        content="stuck...",
+        status="streaming",
+        model="gemma-4",
+        node_name="amdmik",
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        nb_page = await client.get(
+            f"/ui/partials/notebooks?notebook_id={nb.id}&view=chat&conversation_id={conv_nb.id}"
+        )
+        assert nb_page.status_code == 200
+        assert f'data-stop-message="{nb_msg.id}"' in nb_page.text
+
+        chat_page = await client.get(f"/ui/partials/chat?conversation_id={conv_chat.id}")
+        assert chat_page.status_code == 200
+        assert f'data-stop-message="{chat_msg.id}"' in chat_page.text
+
+        # Stopping by conversation kills orphaned streaming messages in DB
+        stop_conv_r = await client.post(f"/ui/chat/conversations/{conv_nb.id}/stop")
+        assert stop_conv_r.status_code == 200
+        assert stop_conv_r.json()["stopped"] is True
+        updated_nb_msg = await fake_db.get_chat_message(nb_msg.id)
+        assert updated_nb_msg is not None and updated_nb_msg.status == "stopped"
+
+        # Stopping an orphaned streaming message without an active in-memory job marks it stopped
+        stop_msg_r = await client.post(f"/ui/chat/stop/{chat_msg.id}")
+        assert stop_msg_r.status_code == 200
+        assert stop_msg_r.json() == {"stopped": True}
+        updated_chat_msg = await fake_db.get_chat_message(chat_msg.id)
+        assert updated_chat_msg is not None and updated_chat_msg.status == "stopped"

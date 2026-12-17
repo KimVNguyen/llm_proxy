@@ -59,10 +59,18 @@ services:
       SSH_KNOWN_HOSTS_FILE: ${SSH_KNOWN_HOSTS_FILE:-/run/ssh/known_hosts}
       SSH_CONFIG_FILE: ${SSH_CONFIG_FILE:-/run/ssh/config}
       SSH_STRICT_HOST_KEY_CHECKING: ${SSH_STRICT_HOST_KEY_CHECKING:-true}
+      AGENT_WORKSPACE_ROOT: ${AGENT_WORKSPACE_ROOT:-/workspace}
+      AGENT_ALLOW_TERMINAL: ${AGENT_ALLOW_TERMINAL:-false}
+      AGENT_REQUIRE_TOOL_APPROVAL: ${AGENT_REQUIRE_TOOL_APPROVAL:-true}
+      NOTEBOOK_FULL_CONTEXT_MAX_TOKENS: ${NOTEBOOK_FULL_CONTEXT_MAX_TOKENS:-2000}
+      WEB_SEARCH_PROVIDER: ${WEB_SEARCH_PROVIDER:-brave}
+      WEB_SEARCH_URL: ${WEB_SEARCH_URL:-}
+      WEB_SEARCH_API_KEY: ${WEB_SEARCH_API_KEY:-}
     volumes:
       - ${SSH_IDENTITY_HOST_PATH:-~/.ssh/id_ed25519}:/run/ssh/identity:ro
       - ${SSH_KNOWN_HOSTS_HOST_PATH:-~/.ssh/known_hosts}:/run/ssh/known_hosts:ro
       - ${SSH_CONFIG_HOST_PATH:-~/.ssh/config}:/run/ssh/config:ro
+      - ${AGENT_WORKSPACE_HOST_PATH:-.}:/workspace
     healthcheck:
       test: ["CMD", "python", "-c", "import os, urllib.request; port = os.environ.get('LLM_PROXY_PORT', '8004'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=3)"]
       interval: 10s
@@ -101,10 +109,24 @@ services:
       SSH_KNOWN_HOSTS_FILE: ${SSH_KNOWN_HOSTS_FILE:-/run/ssh/known_hosts}
       SSH_CONFIG_FILE: ${SSH_CONFIG_FILE:-/run/ssh/config}
       SSH_STRICT_HOST_KEY_CHECKING: ${SSH_STRICT_HOST_KEY_CHECKING:-true}
+      AGENT_WORKSPACE_ROOT: ${AGENT_WORKSPACE_ROOT:-/workspace}
+      AGENT_ALLOW_TERMINAL: ${AGENT_ALLOW_TERMINAL:-false}
+      AGENT_REQUIRE_TOOL_APPROVAL: ${AGENT_REQUIRE_TOOL_APPROVAL:-true}
+      NOTEBOOK_FULL_CONTEXT_MAX_TOKENS: ${NOTEBOOK_FULL_CONTEXT_MAX_TOKENS:-2000}
+      WEB_SEARCH_PROVIDER: ${WEB_SEARCH_PROVIDER:-brave}
+      WEB_SEARCH_URL: ${WEB_SEARCH_URL:-}
+      WEB_SEARCH_API_KEY: ${WEB_SEARCH_API_KEY:-}
     volumes:
       - ${SSH_IDENTITY_HOST_PATH:-~/.ssh/id_ed25519}:/run/ssh/identity:ro
       - ${SSH_KNOWN_HOSTS_HOST_PATH:-~/.ssh/known_hosts}:/run/ssh/known_hosts:ro
       - ${SSH_CONFIG_HOST_PATH:-~/.ssh/config}:/run/ssh/config:ro
+      - ${AGENT_WORKSPACE_HOST_PATH:-.}:/workspace
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, time; st = os.stat('/tmp/llm_proxy_worker.heartbeat'); assert (time.time() - st.st_mtime) < 30"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   test:
     build:

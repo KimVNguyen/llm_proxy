@@ -175,6 +175,7 @@
                   hx-target="#nodes-cards"
                   hx-swap="outerHTML"
                   hx-sync="#nodes-cards:replace"
+                  hx-confirm="Revoke lease for {{ lease.owner }}?"
                   hx-disabled-elt="this">Revoke</button>
         </div>
       {% endfor %}

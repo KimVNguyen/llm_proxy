@@ -23,6 +23,7 @@
                       class="btn btn-secondary btn-sm"
                       hx-post="{{ mount_path }}/partials/batch/{{ job.id }}/cancel"
                       hx-target="#tab-content"
+                      hx-confirm="Cancel batch job #{{ job.job_id }}?"
                       hx-disabled-elt="this">Cancel</button>
             {% elif job.status in ('failed', 'timeout') %}
               <button type="button"

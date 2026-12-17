@@ -1,0 +1,20 @@
+<div id="chat-queue-tray"
+     class="chat-queue-tray"
+     hidden
+     role="region"
+     aria-label="Queued messages"
+     aria-live="polite">
+  <div class="chat-queue-header">
+    <span id="chat-queue-count" class="chat-queue-title">Queued (0)</span>
+    <div class="chat-queue-header-actions">
+      <button type="button"
+              id="chat-queue-send-next"
+              class="chat-queue-send-next-btn"
+              hidden>Send next</button>
+      <button type="button"
+              id="chat-queue-clear"
+              class="chat-queue-clear-btn">Clear all</button>
+    </div>
+  </div>
+  <ul id="chat-queue-list" class="chat-queue-list"></ul>
+</div>

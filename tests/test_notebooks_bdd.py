@@ -94,6 +94,20 @@ async def test_bdd_notebook_workspace_sources_grounded_chat_and_notes(
         assert created.status_code == 200
         assert "World Lore" in created.text
         nb_id = (await fake_db.list_notebooks())[0].id
+        assert f"notebook_id={nb_id}&amp;view=sources" in created.text
+        assert f"notebook_id={nb_id}&amp;view=notes" in created.text
+
+        sources_view = await client.get(
+            f"/ui/partials/notebooks?notebook_id={nb_id}&view=sources"
+        )
+        assert sources_view.status_code == 200
+        assert "Add Source" in sources_view.text
+
+        notes_view = await client.get(
+            f"/ui/partials/notebooks?notebook_id={nb_id}&view=notes"
+        )
+        assert notes_view.status_code == 200
+        assert "Save Note" in notes_view.text
 
         # Upload a source inside the Notebook
         added_src = await client.post(
@@ -170,6 +184,15 @@ async def test_bdd_notebook_rejects_bad_source_file_cleanly(
         batch_enqueue=fake_batch_enqueue,
     )
     async with app.router.lifespan_context(app), client:
+        # Valid .md file upload via multipart form (regression for Starlette UploadFile)
+        ok_upload = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources",
+            files={"file": ("lore.md", b"# Master Story\n\n## Premise\nGrounded drama.", "text/markdown")},
+        )
+        assert ok_upload.status_code == 200
+        assert 'class="alert alert-success"' in ok_upload.text
+        assert "lore" in ok_upload.text
+
         bad = await client.post(
             f"/ui/partials/notebooks/{nb.id}/sources",
             files={"file": ("script.exe", b"MZ", "application/octet-stream")},
@@ -276,3 +299,458 @@ async def test_bdd_sidebar_unified_chats_and_notebooks_create_rename_and_isolati
             data={"title": "Ghost"},
         )
         assert missing_rename.status_code == 404
+
+
+async def test_bdd_add_chat_to_notebook_move_switch_new_and_save_as_source(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """User can save a chat transcript as a Notebook source, move chats into/out of Notebooks, and start new Notebook chats."""
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Project Alpha"))
+    conv = await fake_db.create_conversation(title="Deployment Notes", model="qwen-32b")
+    await fake_db.add_chat_message(
+        conv.id,
+        role="user",
+        content="What is the rollout threshold?",
+        model="qwen-32b",
+    )
+    await fake_db.add_chat_message(
+        conv.id,
+        role="assistant",
+        content="Canary rollout threshold is 5 percent before full promotion.",
+        model="qwen-32b",
+    )
+    empty_conv = await fake_db.create_conversation(title="Blank Draft")
+
+    app, client = _ui_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        # 1. Chat view renders Notebook dropdown actions for standalone chat
+        chat_tab = await client.get(f"/ui/?tab=chat&conversation_id={conv.id}")
+        assert chat_tab.status_code == 200
+        assert 'id="chat-notebook-menu"' in chat_tab.text
+        assert "Move chat to notebook: Project Alpha" in chat_tab.text
+        assert "Save chat as source in notebook: Project Alpha" in chat_tab.text
+
+        # 2. Save chat transcript as searchable Notebook Source
+        saved_src = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources/from-chat/{conv.id}"
+        )
+        assert saved_src.status_code == 200
+        assert 'class="alert alert-success"' in saved_src.text
+        assert 'hx-swap-oob="outerHTML"' in saved_src.text
+        assert saved_src.headers.get("hx-push-url") == f"/ui/?tab=notebooks&notebook_id={nb.id}"
+        assert "Chat: Deployment Notes" in saved_src.text
+        nb_sources = await fake_db.list_notebook_sources(nb.id)
+        assert len(nb_sources) == 1
+        assert "Canary rollout threshold is 5 percent" in nb_sources[0].content
+
+        # 3. Move standalone chat into Notebook -> removes from standalone Recent, renders in Notebook chat pane
+        attached = await client.post(f"/ui/partials/notebooks/{nb.id}/chats/{conv.id}/attach")
+        assert attached.status_code == 200
+        assert 'class="alert alert-success"' in attached.text
+        assert 'hx-swap-oob="outerHTML"' in attached.text
+        assert (
+            attached.headers.get("hx-push-url")
+            == f"/ui/?tab=notebooks&notebook_id={nb.id}&conversation_id={conv.id}"
+        )
+        assert "Canary rollout threshold is 5 percent" in attached.text
+        assert 'id="notebook-chat-select"' not in attached.text
+        assert 'id="sidebar-notebook-chats-menu"' in attached.text
+        assert "sidebar-notebook-chat-link" in attached.text
+        moved_conv = await fake_db.get_conversation(conv.id)
+        assert moved_conv is not None and moved_conv.notebook_id == nb.id
+
+        sidebar_after_attach = await client.get("/ui/partials/chat/sidebar")
+        assert sidebar_after_attach.status_code == 200
+        assert "Deployment Notes" not in sidebar_after_attach.text
+
+        # 4. Create a second + New Chat inside Notebook and switch between them
+        new_nb_chat = await client.post(f"/ui/partials/notebooks/{nb.id}/chats/new")
+        assert new_nb_chat.status_code == 200
+        nb_convs = await fake_db.list_conversations(notebook_id=nb.id)
+        assert len(nb_convs) == 2
+        created_conv = next(c for c in nb_convs if c.id != conv.id)
+        assert (
+            new_nb_chat.headers.get("hx-push-url")
+            == f"/ui/?tab=notebooks&notebook_id={nb.id}&conversation_id={created_conv.id}"
+        )
+        assert "Deployment Notes" in new_nb_chat.text
+
+        switched = await client.get(
+            f"/ui/partials/notebooks?notebook_id={nb.id}&conversation_id={conv.id}"
+        )
+        assert switched.status_code == 200
+        assert "Canary rollout threshold is 5 percent" in switched.text
+        assert (
+            switched.headers.get("hx-push-url")
+            == f"/ui/?tab=notebooks&notebook_id={nb.id}&conversation_id={conv.id}"
+        )
+
+        # 5. Move chat back to standalone Chats
+        detached = await client.post(f"/ui/partials/notebooks/{nb.id}/chats/{conv.id}/detach")
+        assert detached.status_code == 200
+        assert 'id="chat-panel"' in detached.text
+        assert 'hx-swap-oob="outerHTML"' in detached.text
+        assert detached.headers.get("hx-push-url") == f"/ui/?tab=chat&conversation_id={conv.id}"
+        detached_conv = await fake_db.get_conversation(conv.id)
+        assert detached_conv is not None and detached_conv.notebook_id is None
+
+        sidebar_after_detach = await client.get("/ui/partials/chat/sidebar")
+        assert "Deployment Notes" in sidebar_after_detach.text
+
+        # 6. Delete chats from Notebook (first with remaining chat, then last chat)
+        extra_nb_chat = await client.post(f"/ui/partials/notebooks/{nb.id}/chats/new")
+        assert extra_nb_chat.status_code == 200
+        nb_convs_before_del = await fake_db.list_conversations(notebook_id=nb.id)
+        assert len(nb_convs_before_del) == 2
+        del_first, keep_second = nb_convs_before_del[0], nb_convs_before_del[1]
+
+        deleted_first = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/chats/{del_first.id}/delete"
+        )
+        assert deleted_first.status_code == 200
+        assert 'class="alert alert-success"' in deleted_first.text
+        assert 'hx-swap-oob="outerHTML"' in deleted_first.text
+        assert (
+            deleted_first.headers.get("hx-push-url")
+            == f"/ui/?tab=notebooks&notebook_id={nb.id}&conversation_id={keep_second.id}"
+        )
+        assert await fake_db.get_conversation(del_first.id) is None
+
+        deleted_last = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/chats/{keep_second.id}/delete"
+        )
+        assert deleted_last.status_code == 200
+        assert 'class="alert alert-success"' in deleted_last.text
+        assert (
+            deleted_last.headers.get("hx-push-url")
+            == f"/ui/?tab=notebooks&notebook_id={nb.id}"
+        )
+        assert await fake_db.get_conversation(keep_second.id) is None
+        assert await fake_db.list_conversations(notebook_id=nb.id) == []
+
+        # 7. Expected failure paths render scrubbed error alerts cleanly
+        empty_err = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources/from-chat/{empty_conv.id}"
+        )
+        assert empty_err.status_code == 200
+        assert 'class="alert alert-error"' in empty_err.text
+
+        missing_attach = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/chats/99999/attach"
+        )
+        assert missing_attach.status_code == 200
+        assert 'class="alert alert-error"' in missing_attach.text
+
+        missing_delete = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/chats/99999/delete"
+        )
+        assert missing_delete.status_code == 200
+        assert 'class="alert alert-error"' in missing_delete.text
+
+        wrong_nb_delete = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/chats/{conv.id}/delete"
+        )
+        assert wrong_nb_delete.status_code == 200
+        assert 'class="alert alert-error"' in wrong_nb_delete.text
+        assert await fake_db.get_conversation(conv.id) is not None
+
+
+async def test_bdd_notebook_auto_smart_index_badge_and_manual_reindex(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Uploading a source in auto mode enqueues background smart indexing and renders status badges."""
+    enqueued: list[tuple[int, int]] = []
+
+    async def _fake_nb_enqueue(notebook_id: int, source_id: int) -> int:
+        enqueued.append((notebook_id, source_id))
+        return len(enqueued)
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Auto Smart NB"))
+    app = create_app(
+        settings=test_settings,
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        notebook_index_enqueue_fn=_fake_nb_enqueue,
+        mount_ui_app=True,
+    )
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"HX-Request": "true"},
+    ) as client:
+        added = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources",
+            data={"title": "Auto Doc", "document_text": "Paragraph one.\n\nParagraph two."},
+        )
+        assert added.status_code == 200
+        assert "Refining" in added.text
+        assert len(enqueued) == 1
+        src_id = enqueued[0][1]
+
+        reindexed = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources/{src_id}/reindex"
+        )
+        assert reindexed.status_code == 200
+        assert len(enqueued) == 2
+
+        # View source contents and chunks
+        viewed = await client.get(f"/ui/partials/notebooks/{nb.id}/sources/{src_id}")
+        assert viewed.status_code == 200
+        assert 'id="notebook-source-viewer"' in viewed.text
+        assert "Paragraph one." in viewed.text
+        assert "Chunks (" in viewed.text
+
+        # Edit source title and content via UI partial
+        edited = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources/{src_id}/edit",
+            data={"title": "Edited Auto Doc", "content": "Updated body text for RAG."},
+        )
+        assert edited.status_code == 200
+        assert 'class="alert alert-success"' in edited.text
+        assert "Edited Auto Doc" in edited.text
+        updated_src = await fake_db.get_notebook_source(nb.id, src_id)
+        assert updated_src is not None and updated_src.content == "Updated body text for RAG."
+        assert len(enqueued) == 3
+
+        # Expected failure: blank edit content renders error alert
+        bad_edit = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources/{src_id}/edit",
+            data={"title": "Edited Auto Doc", "content": "   "},
+        )
+        assert bad_edit.status_code == 200
+        assert 'class="alert alert-error"' in bad_edit.text
+
+        # Expected failure: missing source returns 404
+        missing_view = await client.get(f"/ui/partials/notebooks/{nb.id}/sources/99999")
+        assert missing_view.status_code == 404
+
+        # Delete source, delete note, and delete notebook buttons require explicit hx-confirm
+        sources_panel = await client.get(
+            f"/ui/partials/notebooks?notebook_id={nb.id}&view=sources"
+        )
+        assert sources_panel.status_code == 200
+        assert 'hx-confirm="Delete notebook Auto Smart NB and all its sources and notes?"' in sources_panel.text
+        assert 'hx-confirm="Delete source Edited Auto Doc and its indexed chunks?"' in sources_panel.text
+
+        created_note = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/notes",
+            data={"title": "Key Finding", "content": "Important note body."},
+        )
+        assert created_note.status_code == 200
+        assert 'hx-confirm="Delete note Key Finding?"' in created_note.text
+
+
+async def test_bdd_notebooks_ui_full_crud_delete_and_error_paths(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """UI partials cover create, read, rename, source toggle/edit/delete, note delete, notebook delete, and 404/error alerts."""
+    app, client = _ui_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        created = await client.post(
+            "/ui/partials/notebooks",
+            data={"title": "UI Crud NB", "description": "UI test"},
+        )
+        assert created.status_code == 200
+        assert "Created notebook" in created.text
+        notebooks = await fake_db.list_notebooks()
+        assert len(notebooks) == 1
+        nb_id = notebooks[0].id
+
+        fetched = await client.get(f"/ui/partials/notebooks?notebook_id={nb_id}")
+        assert fetched.status_code == 200
+        assert "UI Crud NB" in fetched.text
+
+        renamed = await client.post(
+            f"/ui/partials/notebooks/{nb_id}/rename",
+            data={"title": "Renamed NB"},
+        )
+        assert renamed.status_code == 200
+        assert "Renamed NB" in renamed.text
+        nb_after_rename = await fake_db.get_notebook(nb_id)
+        assert nb_after_rename is not None and nb_after_rename.title == "Renamed NB"
+        assert (
+            await client.post("/ui/partials/notebooks/99999/rename", data={"title": "Missing"})
+        ).status_code == 404
+
+        added_src = await client.post(
+            f"/ui/partials/notebooks/{nb_id}/sources",
+            data={"title": "UI Source", "document_text": "Line 1.\nLine 2."},
+        )
+        assert added_src.status_code == 200
+        assert "Added source" in added_src.text
+        sources = await fake_db.list_notebook_sources(nb_id)
+        assert len(sources) == 1
+        sid = sources[0].id
+
+        viewed = await client.get(f"/ui/partials/notebooks/{nb_id}/sources/{sid}")
+        assert viewed.status_code == 200
+        assert "Line 1." in viewed.text
+
+        toggled_off = await client.post(f"/ui/partials/notebooks/{nb_id}/sources/{sid}/toggle")
+        assert toggled_off.status_code == 200
+        src_off = await fake_db.get_notebook_source(nb_id, sid)
+        assert src_off is not None and src_off.enabled is False
+
+        toggled_on = await client.post(f"/ui/partials/notebooks/{nb_id}/sources/{sid}/toggle")
+        assert toggled_on.status_code == 200
+        src_on = await fake_db.get_notebook_source(nb_id, sid)
+        assert src_on is not None and src_on.enabled is True
+
+        missing_toggle = await client.post(f"/ui/partials/notebooks/{nb_id}/sources/99999/toggle")
+        assert missing_toggle.status_code == 200
+        assert "Source not found." in missing_toggle.text
+
+        edited_src = await client.post(
+            f"/ui/partials/notebooks/{nb_id}/sources/{sid}/edit",
+            data={"title": "UI Source v2", "content": "Updated UI content."},
+        )
+        assert edited_src.status_code == 200
+        assert "Updated source" in edited_src.text
+
+        missing_edit = await client.post(
+            f"/ui/partials/notebooks/{nb_id}/sources/99999/edit",
+            data={"title": "Nope", "content": "Body"},
+        )
+        assert missing_edit.status_code == 200
+        assert "Source not found." in missing_edit.text
+
+        del_src = await client.post(f"/ui/partials/notebooks/{nb_id}/sources/{sid}/delete")
+        assert del_src.status_code == 200
+        assert "Removed source." in del_src.text
+        assert await fake_db.get_notebook_source(nb_id, sid) is None
+
+        missing_del_src = await client.post(f"/ui/partials/notebooks/{nb_id}/sources/{sid}/delete")
+        assert missing_del_src.status_code == 200
+        assert "Source not found." in missing_del_src.text
+
+        created_note = await client.post(
+            f"/ui/partials/notebooks/{nb_id}/notes",
+            data={"title": "UI Note", "content": "Important detail."},
+        )
+        assert created_note.status_code == 200
+        notes = await fake_db.list_notebook_notes(nb_id)
+        assert len(notes) == 1
+        nid = notes[0].id
+
+        notes_view = await client.get(f"/ui/partials/notebooks?notebook_id={nb_id}&view=notes")
+        assert notes_view.status_code == 200
+        assert "Important detail." in notes_view.text
+
+        del_note = await client.post(f"/ui/partials/notebooks/{nb_id}/notes/{nid}/delete")
+        assert del_note.status_code == 200
+        assert "Deleted note." in del_note.text
+        assert await fake_db.list_notebook_notes(nb_id) == []
+
+        missing_del_note = await client.post(f"/ui/partials/notebooks/{nb_id}/notes/{nid}/delete")
+        assert missing_del_note.status_code == 200
+        assert "Note not found." in missing_del_note.text
+
+        del_nb = await client.post(f"/ui/partials/notebooks/{nb_id}/delete")
+        assert del_nb.status_code == 200
+        assert "Deleted notebook." in del_nb.text
+        assert await fake_db.get_notebook(nb_id) is None
+
+        events = await fake_db.list_audit_events(limit=20)
+        assert any(e.action == "notebook.delete" and e.target == str(nb_id) for e in events)
+
+        missing_del_nb = await client.post(f"/ui/partials/notebooks/{nb_id}/delete")
+        assert missing_del_nb.status_code == 200
+        assert "Notebook not found." in missing_del_nb.text
+
+
+async def test_bdd_save_assistant_message_directly_to_notebook_note(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Notebook chat turns render Copy + Save Note actions that save verbatim replies to Notes."""
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Direct Save Note NB"))
+    other_nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Other NB"))
+    conv = await fake_db.create_conversation(
+        title="Drafting Chat", model="qwen-32b", notebook_id=nb.id
+    )
+    other_conv = await fake_db.create_conversation(
+        title="Other Chat", model="qwen-32b", notebook_id=other_nb.id
+    )
+    prose = '# Chapter 1 — The Anniversary Night\n\n"I\'m so sorry honey," she whispered.'
+    msg = await fake_db.add_chat_message(
+        conv.id,
+        role="assistant",
+        content=prose,
+        status="completed",
+        model="qwen-32b",
+        node_name="gpu-1",
+    )
+    other_msg = await fake_db.add_chat_message(
+        other_conv.id,
+        role="assistant",
+        content="Other notebook content",
+        status="completed",
+    )
+
+    app, client = _ui_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        chat_view = await client.get(
+            f"/ui/partials/notebooks?notebook_id={nb.id}&view=chat&conversation_id={conv.id}"
+        )
+        assert chat_view.status_code == 200
+        assert f"/ui/partials/notebooks/{nb.id}/notes/from-message/{msg.id}" in chat_view.text
+        assert "Save Note" in chat_view.text
+        assert "data-copy-text" in chat_view.text
+
+        saved_resp = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/notes/from-message/{msg.id}"
+        )
+        assert saved_resp.status_code == 200
+        assert 'class="alert alert-success"' in saved_resp.text
+        assert "Saved message to Notes" in saved_resp.text
+
+        notes = await fake_db.list_notebook_notes(nb.id)
+        assert len(notes) == 1
+        assert notes[0].title == "Chapter 1 — The Anniversary Night"
+        assert notes[0].content == prose
+
+        events = await fake_db.list_audit_events(limit=10)
+        assert any(
+            e.action == "notebook.note.from_message" and e.target == f"{nb.id}:{notes[0].id}"
+            for e in events
+        )
+
+        # Cross-notebook / missing message IDs render an error cleanly without saving
+        cross = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/notes/from-message/{other_msg.id}"
+        )
+        assert cross.status_code == 200
+        assert 'class="alert alert-error"' in cross.text
+        missing = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/notes/from-message/99999"
+        )
+        assert missing.status_code == 200
+        assert 'class="alert alert-error"' in missing.text
+        assert len(await fake_db.list_notebook_notes(nb.id)) == 1

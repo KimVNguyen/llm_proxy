@@ -1,13 +1,19 @@
 """Phase 0 unit tests for runtime configuration loading and validation."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from llm_proxy.config import Settings, load_settings
 
 
-def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_settings_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     """Default configuration targets default LAN broadcast and port 8004."""
+    monkeypatch.chdir(tmp_path)
     for var in (
         "DATABASE_URL",
         "LLM_PROXY_API_KEY",
@@ -37,8 +43,12 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.ui_mount_path == "/ui"
 
 
-def test_load_settings_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_settings_env_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     """Environment variables override default settings."""
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@127.0.0.1:5433/llm_proxy")
     monkeypatch.setenv("LLM_PROXY_API_KEY", "super-secret")
     monkeypatch.setenv("LLM_PROXY_HOST", "127.0.0.1")
@@ -80,10 +90,12 @@ def test_load_settings_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 )
 def test_load_settings_rejects_invalid_values(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     env_overrides: dict[str, str],
     reason: str,
 ) -> None:
     """Invalid timing, port, or concurrency configuration fails validation."""
+    monkeypatch.chdir(tmp_path)
     for key, val in env_overrides.items():
         monkeypatch.setenv(key, val)
 

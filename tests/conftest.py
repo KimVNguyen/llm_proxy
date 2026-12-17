@@ -24,12 +24,16 @@ from llm_proxy.models import (
     NodeNotFoundError,
     NodeRecord,
     NodeUpsertRequest,
+    NotebookChunkingMode,
+    NotebookChunkInput,
     NotebookChunkRecord,
+    NotebookIndexingStatus,
     NotebookNoteCreateRequest,
     NotebookNoteRecord,
     NotebookNotFoundError,
     NotebookRecord,
     NotebookSourceCreateRequest,
+    NotebookSourceNotFoundError,
     NotebookSourceRecord,
     NotebookUpsertRequest,
     RequestRecord,
@@ -367,6 +371,22 @@ class FakeDatabase:
         self.conversations[conversation_id] = updated
         return updated
 
+    async def set_conversation_notebook(
+        self,
+        conversation_id: int,
+        notebook_id: int | None,
+    ) -> ChatConversation | None:
+        if notebook_id is not None and notebook_id not in self.notebooks:
+            raise NotebookNotFoundError(f"Notebook {notebook_id} not found")
+        existing = self.conversations.get(conversation_id)
+        if existing is None:
+            return None
+        updated = existing.model_copy(
+            update={"notebook_id": notebook_id, "updated_at": self.now_fn()}
+        )
+        self.conversations[conversation_id] = updated
+        return updated
+
     async def delete_conversation(self, conversation_id: int) -> bool:
         self.chat_messages.pop(conversation_id, None)
         return self.conversations.pop(conversation_id, None) is not None
@@ -381,6 +401,7 @@ class FakeDatabase:
         status: str = "completed",
         model: str = "",
         node_name: str = "",
+        segments: list[dict[str, str]] | None = None,
     ) -> ChatMessage:
         now = self.now_fn()
         msg_id = self._next_msg_id
@@ -395,6 +416,7 @@ class FakeDatabase:
             model=sanitize_model_name(model),
             node_name=node_name,
             created_at=now,
+            segments=[dict(s) for s in segments] if segments else [],
         )
         self.chat_messages.setdefault(conversation_id, []).append(msg)
         if conversation_id in self.conversations:
@@ -419,6 +441,7 @@ class FakeDatabase:
         status: str | None = None,
         model: str | None = None,
         node_name: str | None = None,
+        segments: list[dict[str, str]] | None = None,
     ) -> ChatMessage | None:
         for conv_id, msgs in self.chat_messages.items():
             for idx, msg in enumerate(msgs):
@@ -434,6 +457,8 @@ class FakeDatabase:
                         updates["model"] = model
                     if node_name is not None:
                         updates["node_name"] = node_name
+                    if segments is not None:
+                        updates["segments"] = [dict(s) for s in segments]
                     updated = msg.model_copy(update=updates)
                     msgs[idx] = updated
                     if conv_id in self.conversations:
@@ -888,6 +913,9 @@ class FakeDatabase:
         self.notebook_sources.pop(notebook_id, None)
         self.notebook_chunks.pop(notebook_id, None)
         self.notebook_notes.pop(notebook_id, None)
+        for cid, conv in list(self.conversations.items()):
+            if conv.notebook_id == notebook_id:
+                self.conversations[cid] = conv.model_copy(update={"notebook_id": None})
         return self.notebooks.pop(notebook_id, None) is not None
 
     async def add_notebook_source(
@@ -895,15 +923,40 @@ class FakeDatabase:
         notebook_id: int,
         payload: NotebookSourceCreateRequest,
     ) -> NotebookSourceRecord:
-        from llm_proxy.notebooks_rag import chunk_document_text
+        import hashlib
+
+        from llm_proxy.notebooks_rag import build_structural_chunks
 
         if notebook_id not in self.notebooks:
             raise NotebookNotFoundError(f"Unknown notebook: {notebook_id}")
-        src_id = self._next_source_id
-        self._next_source_id += 1
-        chunks = chunk_document_text(payload.title, payload.content)
+
+        content_sha = hashlib.sha256(payload.content.encode("utf-8")).hexdigest()
+        token_count = max(1, (len(payload.content) + 3) // 4)
+        sources = self.notebook_sources.setdefault(notebook_id, [])
+
+        existing_idx: int | None = None
+        if payload.origin_conversation_id is not None:
+            for idx, existing in enumerate(sources):
+                if existing.origin_conversation_id == payload.origin_conversation_id:
+                    existing_idx = idx
+                    break
+        if existing_idx is None:
+            for existing in sources:
+                if existing.content_sha256 == content_sha:
+                    return existing
+
+        chunks = build_structural_chunks(payload.title, payload.content)
+        if existing_idx is not None:
+            src_id = sources[existing_idx].id
+            self.notebook_chunks[notebook_id] = [
+                c for c in self.notebook_chunks.get(notebook_id, []) if c.source_id != src_id
+            ]
+        else:
+            src_id = self._next_source_id
+            self._next_source_id += 1
+
         chunk_list = self.notebook_chunks.setdefault(notebook_id, [])
-        for idx, (c_title, c_body) in enumerate(chunks):
+        for idx, chunk in enumerate(chunks):
             cid = self._next_chunk_id
             self._next_chunk_id += 1
             chunk_list.append(
@@ -912,8 +965,12 @@ class FakeDatabase:
                     notebook_id=notebook_id,
                     source_id=src_id,
                     chunk_index=idx,
-                    title=c_title,
-                    content=c_body,
+                    title=chunk.title,
+                    content=chunk.content,
+                    heading_path=chunk.heading_path,
+                    token_count=chunk.token_count,
+                    start_char=chunk.start_char,
+                    end_char=chunk.end_char,
                 )
             )
         src = NotebookSourceRecord(
@@ -924,10 +981,28 @@ class FakeDatabase:
             content=payload.content,
             enabled=payload.enabled,
             chunk_count=len(chunks),
-            created_at=self.now_fn(),
+            content_sha256=content_sha,
+            token_count=token_count,
+            chunking_mode="structural",
+            indexing_status="ready_fast",
+            origin_conversation_id=payload.origin_conversation_id,
+            created_at=sources[existing_idx].created_at if existing_idx is not None else self.now_fn(),
         )
-        self.notebook_sources.setdefault(notebook_id, []).append(src)
+        if existing_idx is not None:
+            sources[existing_idx] = src
+        else:
+            sources.append(src)
         return src
+
+    async def get_notebook_source(
+        self,
+        notebook_id: int,
+        source_id: int,
+    ) -> NotebookSourceRecord | None:
+        for src in self.notebook_sources.get(notebook_id, []):
+            if src.id == source_id:
+                return src
+        return None
 
     async def list_notebook_sources(self, notebook_id: int) -> list[NotebookSourceRecord]:
         return list(self.notebook_sources.get(notebook_id, []))
@@ -945,6 +1020,138 @@ class FakeDatabase:
                 sources[idx] = updated
                 return updated
         return None
+
+    async def set_notebook_source_indexing_status(
+        self,
+        notebook_id: int,
+        source_id: int,
+        indexing_status: NotebookIndexingStatus,
+    ) -> NotebookSourceRecord | None:
+        sources = self.notebook_sources.get(notebook_id, [])
+        for idx, src in enumerate(sources):
+            if src.id == source_id:
+                updated = src.model_copy(update={"indexing_status": indexing_status})
+                sources[idx] = updated
+                return updated
+        return None
+
+    async def update_notebook_source(
+        self,
+        notebook_id: int,
+        source_id: int,
+        *,
+        title: str | None = None,
+        content: str | None = None,
+        enabled: bool | None = None,
+    ) -> NotebookSourceRecord | None:
+        import hashlib
+
+        from llm_proxy.notebooks_rag import build_structural_chunks
+
+        sources = self.notebook_sources.get(notebook_id, [])
+        src_idx = next((i for i, s in enumerate(sources) if s.id == source_id), None)
+        if src_idx is None:
+            return None
+        existing = sources[src_idx]
+        new_title = title.strip()[:120] if title is not None else existing.title
+        new_content = content.strip() if content is not None else existing.content
+        if not new_title or not new_content:
+            raise ValueError("Source title and content cannot be empty")
+        new_enabled = enabled if enabled is not None else existing.enabled
+        text_changed = (new_title != existing.title) or (new_content != existing.content)
+
+        if not text_changed:
+            updated = existing.model_copy(update={"enabled": new_enabled})
+            sources[src_idx] = updated
+            return updated
+
+        chunks = build_structural_chunks(new_title, new_content)
+        remaining = [
+            c for c in self.notebook_chunks.get(notebook_id, []) if c.source_id != source_id
+        ]
+        for idx, chunk in enumerate(chunks):
+            cid = self._next_chunk_id
+            self._next_chunk_id += 1
+            remaining.append(
+                NotebookChunkRecord(
+                    id=cid,
+                    notebook_id=notebook_id,
+                    source_id=source_id,
+                    chunk_index=idx,
+                    title=chunk.title,
+                    content=chunk.content,
+                    heading_path=chunk.heading_path,
+                    token_count=chunk.token_count,
+                    start_char=chunk.start_char,
+                    end_char=chunk.end_char,
+                )
+            )
+        self.notebook_chunks[notebook_id] = remaining
+        updated = existing.model_copy(
+            update={
+                "title": new_title,
+                "content": new_content,
+                "enabled": new_enabled,
+                "chunk_count": len(chunks),
+                "content_sha256": hashlib.sha256(new_content.encode("utf-8")).hexdigest(),
+                "token_count": max(1, (len(new_content) + 3) // 4),
+                "chunking_mode": "structural",
+                "indexing_status": "ready_fast",
+            }
+        )
+        sources[src_idx] = updated
+        return updated
+
+    async def replace_notebook_chunks(
+        self,
+        notebook_id: int,
+        source_id: int,
+        chunks: list[NotebookChunkInput],
+        *,
+        chunking_mode: NotebookChunkingMode,
+        indexing_status: NotebookIndexingStatus,
+    ) -> list[NotebookChunkRecord]:
+        sources = self.notebook_sources.get(notebook_id, [])
+        src_idx = next((i for i, s in enumerate(sources) if s.id == source_id), None)
+        if src_idx is None:
+            raise NotebookSourceNotFoundError(
+                f"Unknown notebook source: {notebook_id}:{source_id}"
+            )
+        remaining = [
+            c for c in self.notebook_chunks.get(notebook_id, []) if c.source_id != source_id
+        ]
+        created: list[NotebookChunkRecord] = []
+        for idx, chunk in enumerate(chunks):
+            cid = self._next_chunk_id
+            self._next_chunk_id += 1
+            rec = NotebookChunkRecord(
+                id=cid,
+                notebook_id=notebook_id,
+                source_id=source_id,
+                chunk_index=idx,
+                title=chunk.title,
+                content=chunk.content,
+                context_summary=chunk.context_summary,
+                heading_path=chunk.heading_path,
+                token_count=(
+                    chunk.token_count
+                    if chunk.token_count > 0
+                    else max(1, (len(chunk.content) + 3) // 4)
+                ),
+                start_char=chunk.start_char,
+                end_char=chunk.end_char,
+            )
+            remaining.append(rec)
+            created.append(rec)
+        self.notebook_chunks[notebook_id] = remaining
+        sources[src_idx] = sources[src_idx].model_copy(
+            update={
+                "chunk_count": len(created),
+                "chunking_mode": chunking_mode,
+                "indexing_status": indexing_status,
+            }
+        )
+        return created
 
     async def delete_notebook_source(self, notebook_id: int, source_id: int) -> bool:
         sources = self.notebook_sources.get(notebook_id, [])
@@ -996,10 +1203,34 @@ class FakeDatabase:
         for ch in self.notebook_chunks.get(notebook_id, []):
             if ch.source_id not in enabled_ids:
                 continue
-            haystack = f"{ch.title} {ch.content}".lower()
+            haystack = f"{ch.title} {ch.context_summary} {ch.content}".lower()
             hits = sum(1 for t in tokens if t in haystack)
             if hits > 0:
                 scored.append((ch, float(hits) / len(tokens)))
+        scored.sort(key=lambda item: (-item[1], item[0].source_id, item[0].chunk_index))
+        return scored[: max(1, limit)]
+
+    async def search_notebook_chunks_vector(
+        self,
+        notebook_id: int,
+        query_embedding: list[float],
+        *,
+        limit: int = 30,
+    ) -> list[tuple[NotebookChunkRecord, float]]:
+        from llm_proxy.notebooks_rag import cosine_similarity
+
+        if not query_embedding:
+            return []
+        enabled_ids = {
+            s.id for s in self.notebook_sources.get(notebook_id, []) if s.enabled
+        }
+        scored: list[tuple[NotebookChunkRecord, float]] = []
+        for ch in self.notebook_chunks.get(notebook_id, []):
+            if ch.source_id not in enabled_ids or not ch.embedding:
+                continue
+            sim = cosine_similarity(query_embedding, ch.embedding)
+            if sim > 0.0:
+                scored.append((ch, sim))
         scored.sort(key=lambda item: (-item[1], item[0].source_id, item[0].chunk_index))
         return scored[: max(1, limit)]
 

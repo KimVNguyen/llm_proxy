@@ -400,3 +400,28 @@ async def test_execute_batch_request_uses_persisted_instance_and_db_execution_sl
 
     assert res["id"] == "from-inst-2"
     assert max_seen == 1
+
+
+async def test_worker_heartbeat_loop_touches_and_cleans_up_file(tmp_path) -> None:
+    """_worker_heartbeat_loop creates/refreshes heartbeat file and removes it on cancellation."""
+    import asyncio
+    import contextlib
+
+    from llm_proxy.worker import _worker_heartbeat_loop
+
+    hb_path = tmp_path / "worker.heartbeat"
+    task = asyncio.create_task(_worker_heartbeat_loop(hb_path, interval_seconds=0.02))
+    try:
+        for _ in range(25):
+            if hb_path.exists():
+                break
+            await asyncio.sleep(0.01)
+        assert hb_path.exists()
+        first_mtime = hb_path.stat().st_mtime
+        await asyncio.sleep(0.04)
+        assert hb_path.stat().st_mtime >= first_mtime
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert not hb_path.exists()

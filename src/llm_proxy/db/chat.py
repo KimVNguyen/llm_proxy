@@ -2,13 +2,20 @@
 
 from typing import Any
 
+from psycopg.types.json import Jsonb
+
 from llm_proxy.db.schema import (
     _CHAT_CONV_COLUMNS,
     _CHAT_MSG_COLUMNS,
     _row_to_chat_conversation,
     _row_to_chat_message,
 )
-from llm_proxy.models import ChatConversation, ChatMessage, sanitize_model_name
+from llm_proxy.models import (
+    ChatConversation,
+    ChatMessage,
+    NotebookNotFoundError,
+    sanitize_model_name,
+)
 
 
 class ChatRepositoryMixin:
@@ -137,6 +144,30 @@ class ChatRepositoryMixin:
             await conn.commit()
         return _row_to_chat_conversation(row) if row is not None else None
 
+    async def set_conversation_notebook(
+        self,
+        conversation_id: int,
+        notebook_id: int | None,
+    ) -> ChatConversation | None:
+        """Assign a conversation to a Notebook, or detach it to standalone when None."""
+        sql = (
+            "UPDATE llm_chat_conversations "
+            f"SET notebook_id = %s, updated_at = NOW() WHERE id = %s RETURNING {_CHAT_CONV_COLUMNS}"
+        )
+        async with self._require_pool().connection() as conn:
+            async with conn.cursor() as cur:
+                if notebook_id is not None:
+                    await cur.execute(
+                        "SELECT 1 FROM llm_notebooks WHERE id = %s",
+                        (notebook_id,),
+                    )
+                    if await cur.fetchone() is None:
+                        raise NotebookNotFoundError(f"Notebook {notebook_id} not found")
+                await cur.execute(sql, (notebook_id, conversation_id))
+                row = await cur.fetchone()
+            await conn.commit()
+        return _row_to_chat_conversation(row) if row is not None else None
+
     async def delete_conversation(self, conversation_id: int) -> bool:
         """Delete a chat conversation and its messages."""
         async with self._require_pool().connection() as conn:
@@ -159,13 +190,14 @@ class ChatRepositoryMixin:
         status: str = "completed",
         model: str = "",
         node_name: str = "",
+        segments: list[dict[str, str]] | None = None,
     ) -> ChatMessage:
         """Append a message to a chat conversation and bump updated_at."""
         sql = f"""
         INSERT INTO llm_chat_messages (
-            conversation_id, role, content, reasoning, status, model, node_name
+            conversation_id, role, content, reasoning, status, model, node_name, segments
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING {_CHAT_MSG_COLUMNS}
         """
         async with self._require_pool().connection() as conn:
@@ -180,6 +212,7 @@ class ChatRepositoryMixin:
                         status,
                         sanitize_model_name(model),
                         node_name,
+                        Jsonb(segments or []),
                     ),
                 )
                 row = await cur.fetchone()
@@ -209,6 +242,7 @@ class ChatRepositoryMixin:
         status: str | None = None,
         model: str | None = None,
         node_name: str | None = None,
+        segments: list[dict[str, str]] | None = None,
     ) -> ChatMessage | None:
         """Update an existing chat message's content, reasoning, or status."""
         sets: list[str] = []
@@ -228,6 +262,9 @@ class ChatRepositoryMixin:
         if node_name is not None:
             sets.append("node_name = %s")
             params.append(node_name)
+        if segments is not None:
+            sets.append("segments = %s")
+            params.append(Jsonb(segments))
         if not sets:
             return await self.get_chat_message(message_id)
         params.append(message_id)

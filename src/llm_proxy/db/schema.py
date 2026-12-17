@@ -45,7 +45,7 @@ _CHAT_CONV_COLUMNS = """
 """.strip()
 
 _CHAT_MSG_COLUMNS = """
-    id, conversation_id, role, content, reasoning, status, model, node_name, created_at
+    id, conversation_id, role, content, reasoning, status, model, node_name, created_at, segments
 """.strip()
 
 _MCP_SERVER_COLUMNS = """
@@ -57,11 +57,14 @@ _MCP_SERVER_COLUMNS = """
 _NOTEBOOK_SOURCE_COLUMNS = """
     s.id, s.notebook_id, s.title, s.source_type, s.content, s.enabled,
     (SELECT COUNT(*) FROM llm_notebook_chunks c WHERE c.source_id = s.id) AS chunk_count,
-    s.created_at
+    s.content_sha256, s.token_count, s.chunking_mode, s.indexing_status,
+    s.origin_conversation_id, s.created_at
 """.strip()
 
 _NOTEBOOK_CHUNK_COLUMNS = """
-    id, notebook_id, source_id, chunk_index, title, content, embedding::text
+    id, notebook_id, source_id, chunk_index, title, content,
+    context_summary, heading_path, token_count, start_char, end_char,
+    embedding::text
 """.strip()
 
 _NOTEBOOK_NOTE_COLUMNS = """
@@ -207,6 +210,8 @@ CREATE TABLE IF NOT EXISTS llm_chat_messages (
 
 ALTER TABLE llm_chat_messages
     ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'completed';
+ALTER TABLE llm_chat_messages
+    ADD COLUMN IF NOT EXISTS segments JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_llm_chat_messages_conv_id
     ON llm_chat_messages (conversation_id, id ASC);
@@ -255,8 +260,27 @@ CREATE TABLE IF NOT EXISTS llm_notebook_sources (
     source_type TEXT NOT NULL DEFAULT 'text',
     content TEXT NOT NULL,
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    content_sha256 TEXT NOT NULL DEFAULT '',
+    token_count INTEGER NOT NULL DEFAULT 0,
+    chunking_mode TEXT NOT NULL DEFAULT 'structural',
+    indexing_status TEXT NOT NULL DEFAULT 'ready_fast',
+    origin_conversation_id BIGINT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE llm_notebook_sources
+    ADD COLUMN IF NOT EXISTS content_sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_notebook_sources
+    ADD COLUMN IF NOT EXISTS token_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE llm_notebook_sources
+    ADD COLUMN IF NOT EXISTS chunking_mode TEXT NOT NULL DEFAULT 'structural';
+ALTER TABLE llm_notebook_sources
+    ADD COLUMN IF NOT EXISTS indexing_status TEXT NOT NULL DEFAULT 'ready_fast';
+ALTER TABLE llm_notebook_sources
+    ADD COLUMN IF NOT EXISTS origin_conversation_id BIGINT;
+
+CREATE INDEX IF NOT EXISTS idx_llm_notebook_sources_sha
+    ON llm_notebook_sources (notebook_id, content_sha256);
 
 CREATE TABLE IF NOT EXISTS llm_notebook_chunks (
     id BIGSERIAL PRIMARY KEY,
@@ -265,14 +289,33 @@ CREATE TABLE IF NOT EXISTS llm_notebook_chunks (
     chunk_index INTEGER NOT NULL DEFAULT 0,
     title TEXT NOT NULL,
     content TEXT NOT NULL,
+    context_summary TEXT NOT NULL DEFAULT '',
+    heading_path TEXT NOT NULL DEFAULT '',
+    token_count INTEGER NOT NULL DEFAULT 0,
+    start_char INTEGER NOT NULL DEFAULT 0,
+    end_char INTEGER NOT NULL DEFAULT 0,
     search_tsv tsvector GENERATED ALWAYS AS (
         to_tsvector('english', coalesce(title, '') || ' ' || coalesce(content, ''))
     ) STORED,
     embedding vector
 );
 
+ALTER TABLE llm_notebook_chunks
+    ADD COLUMN IF NOT EXISTS context_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_notebook_chunks
+    ADD COLUMN IF NOT EXISTS heading_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_notebook_chunks
+    ADD COLUMN IF NOT EXISTS token_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE llm_notebook_chunks
+    ADD COLUMN IF NOT EXISTS start_char INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE llm_notebook_chunks
+    ADD COLUMN IF NOT EXISTS end_char INTEGER NOT NULL DEFAULT 0;
+
 CREATE INDEX IF NOT EXISTS idx_llm_notebook_chunks_tsv
     ON llm_notebook_chunks USING GIN (search_tsv);
+
+CREATE INDEX IF NOT EXISTS idx_llm_notebook_chunks_ctx_tsv
+    ON llm_notebook_chunks USING GIN (to_tsvector('english', coalesce(context_summary, '')));
 
 CREATE INDEX IF NOT EXISTS idx_llm_notebook_chunks_nb_src
     ON llm_notebook_chunks (notebook_id, source_id, chunk_index ASC);
@@ -371,7 +414,12 @@ def _row_to_notebook_source(row: tuple[Any, ...]) -> NotebookSourceRecord:
         content=str(row[4]),
         enabled=bool(row[5]),
         chunk_count=int(row[6] or 0),
-        created_at=row[7],
+        content_sha256=str(row[7] or ""),
+        token_count=int(row[8] or 0),
+        chunking_mode=row[9] or "structural",
+        indexing_status=row[10] or "ready_fast",
+        origin_conversation_id=int(row[11]) if row[11] is not None else None,
+        created_at=row[12],
     )
 
 
@@ -383,7 +431,12 @@ def _row_to_notebook_chunk(row: tuple[Any, ...]) -> NotebookChunkRecord:
         chunk_index=int(row[3] or 0),
         title=str(row[4]),
         content=str(row[5]),
-        embedding=_parse_vector_text(row[6] if isinstance(row[6], str) else None),
+        context_summary=str(row[6] or ""),
+        heading_path=str(row[7] or ""),
+        token_count=int(row[8] or 0),
+        start_char=int(row[9] or 0),
+        end_char=int(row[10] or 0),
+        embedding=_parse_vector_text(row[11] if isinstance(row[11], str) else None),
     )
 
 
@@ -443,6 +496,12 @@ def _row_to_chat_conversation(row: tuple[Any, ...]) -> ChatConversation:
 
 
 def _row_to_chat_message(row: tuple[Any, ...]) -> ChatMessage:
+    raw_segments = row[9] if len(row) > 9 and isinstance(row[9], list) else []
+    segments = [
+        {"type": str(seg.get("type", "")), "text": str(seg.get("text", ""))}
+        for seg in raw_segments
+        if isinstance(seg, dict)
+    ]
     return ChatMessage(
         id=row[0],
         conversation_id=row[1],
@@ -453,6 +512,7 @@ def _row_to_chat_message(row: tuple[Any, ...]) -> ChatMessage:
         model=row[6],
         node_name=row[7],
         created_at=row[8],
+        segments=segments,
     )
 
 
@@ -503,7 +563,12 @@ def _row_to_notebook_source(row: tuple[Any, ...]) -> NotebookSourceRecord:
         content=str(row[4]),
         enabled=bool(row[5]),
         chunk_count=int(row[6] or 0),
-        created_at=row[7],
+        content_sha256=str(row[7] or ""),
+        token_count=int(row[8] or 0),
+        chunking_mode=row[9] or "structural",
+        indexing_status=row[10] or "ready_fast",
+        origin_conversation_id=int(row[11]) if row[11] is not None else None,
+        created_at=row[12],
     )
 
 
@@ -515,7 +580,12 @@ def _row_to_notebook_chunk(row: tuple[Any, ...]) -> NotebookChunkRecord:
         chunk_index=int(row[3] or 0),
         title=str(row[4]),
         content=str(row[5]),
-        embedding=_parse_vector_text(row[6] if isinstance(row[6], str) else None),
+        context_summary=str(row[6] or ""),
+        heading_path=str(row[7] or ""),
+        token_count=int(row[8] or 0),
+        start_char=int(row[9] or 0),
+        end_char=int(row[10] or 0),
+        embedding=_parse_vector_text(row[11] if isinstance(row[11], str) else None),
     )
 
 

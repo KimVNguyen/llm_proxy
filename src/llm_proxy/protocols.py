@@ -15,7 +15,10 @@ from llm_proxy.models import (
     NodeLease,
     NodeRecord,
     NodeUpsertRequest,
+    NotebookChunkingMode,
+    NotebookChunkInput,
     NotebookChunkRecord,
+    NotebookIndexingStatus,
     NotebookNoteCreateRequest,
     NotebookNoteRecord,
     NotebookRecord,
@@ -90,6 +93,11 @@ class DatabaseProtocol(Protocol):
         notebook_id: int,
         payload: NotebookSourceCreateRequest,
     ) -> NotebookSourceRecord: ...
+    async def get_notebook_source(
+        self,
+        notebook_id: int,
+        source_id: int,
+    ) -> NotebookSourceRecord | None: ...
     async def list_notebook_sources(self, notebook_id: int) -> list[NotebookSourceRecord]: ...
     async def set_notebook_source_enabled(
         self,
@@ -97,7 +105,31 @@ class DatabaseProtocol(Protocol):
         source_id: int,
         enabled: bool,
     ) -> NotebookSourceRecord | None: ...
+    async def update_notebook_source(
+        self,
+        notebook_id: int,
+        source_id: int,
+        *,
+        title: str | None = None,
+        content: str | None = None,
+        enabled: bool | None = None,
+    ) -> NotebookSourceRecord | None: ...
+    async def set_notebook_source_indexing_status(
+        self,
+        notebook_id: int,
+        source_id: int,
+        indexing_status: NotebookIndexingStatus,
+    ) -> NotebookSourceRecord | None: ...
     async def delete_notebook_source(self, notebook_id: int, source_id: int) -> bool: ...
+    async def replace_notebook_chunks(
+        self,
+        notebook_id: int,
+        source_id: int,
+        chunks: list[NotebookChunkInput],
+        *,
+        chunking_mode: NotebookChunkingMode,
+        indexing_status: NotebookIndexingStatus,
+    ) -> list[NotebookChunkRecord]: ...
     async def list_notebook_chunks(
         self,
         notebook_id: int,
@@ -111,6 +143,13 @@ class DatabaseProtocol(Protocol):
         query: str,
         *,
         limit: int = 20,
+    ) -> list[tuple[NotebookChunkRecord, float]]: ...
+    async def search_notebook_chunks_vector(
+        self,
+        notebook_id: int,
+        query_embedding: list[float],
+        *,
+        limit: int = 30,
     ) -> list[tuple[NotebookChunkRecord, float]]: ...
     async def add_notebook_note(
         self,
@@ -208,6 +247,11 @@ class DatabaseProtocol(Protocol):
         summary: str | None = None,
         summary_through_message_id: int | None = None,
     ) -> ChatConversation | None: ...
+    async def set_conversation_notebook(
+        self,
+        conversation_id: int,
+        notebook_id: int | None,
+    ) -> ChatConversation | None: ...
     async def delete_conversation(self, conversation_id: int) -> bool: ...
     async def add_chat_message(
         self,
@@ -219,6 +263,7 @@ class DatabaseProtocol(Protocol):
         status: str = "completed",
         model: str = "",
         node_name: str = "",
+        segments: list[dict[str, str]] | None = None,
     ) -> ChatMessage: ...
     async def get_chat_message(self, message_id: int) -> ChatMessage | None: ...
     async def update_chat_message(
@@ -230,6 +275,7 @@ class DatabaseProtocol(Protocol):
         status: str | None = None,
         model: str | None = None,
         node_name: str | None = None,
+        segments: list[dict[str, str]] | None = None,
     ) -> ChatMessage | None: ...
     async def list_chat_messages(self, conversation_id: int) -> list[ChatMessage]: ...
     async def delete_chat_message(self, message_id: int) -> bool: ...

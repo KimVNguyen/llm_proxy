@@ -3,8 +3,10 @@
 import asyncio
 import contextlib
 import logging
+import tempfile
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -30,6 +32,23 @@ from llm_proxy.wol import PowerManager
 
 logger = logging.getLogger(__name__)
 
+WORKER_HEARTBEAT_PATH = Path(tempfile.gettempdir()) / "llm_proxy_worker.heartbeat"
+
+
+async def _worker_heartbeat_loop(
+    heartbeat_path: Path = WORKER_HEARTBEAT_PATH,
+    *,
+    interval_seconds: float = 10.0,
+) -> None:
+    """Periodically touch the worker heartbeat file for container healthchecks."""
+    try:
+        while True:
+            heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+            heartbeat_path.touch()
+            await asyncio.sleep(interval_seconds)
+    finally:
+        heartbeat_path.unlink(missing_ok=True)
+
 
 @dataclass(frozen=True)
 class WorkerRuntime:
@@ -44,6 +63,7 @@ def create_procrastinate_app(
     database_url: str,
     *,
     runtime: WorkerRuntime | None = None,
+    settings: Settings | None = None,
 ) -> procrastinate.App:
     """Configure and return the Procrastinate application with PsycopgConnector."""
     proc_app = procrastinate.App(
@@ -67,6 +87,25 @@ def create_procrastinate_app(
             db=runtime.db,
             power_manager=runtime.power_manager,
             http_client=runtime.http_client,
+        )
+
+    @proc_app.task(name="llm_proxy.index_notebook_source", queue="llm_notebooks")
+    async def _index_notebook_source_task(
+        notebook_id: int,
+        source_id: int,
+    ) -> str:
+        from llm_proxy.notebooks_rag import index_notebook_source_job
+
+        if runtime is None:
+            raise RuntimeError("Worker runtime is not initialized")
+        resolved_settings = settings if settings is not None else load_settings()
+        return await index_notebook_source_job(
+            notebook_id,
+            source_id,
+            db=runtime.db,
+            power_manager=runtime.power_manager,
+            http_client=runtime.http_client,
+            settings=resolved_settings,
         )
 
     return proc_app
@@ -209,17 +248,27 @@ async def run_worker(settings: Settings | None = None) -> None:
     try:
         await db.run_migrations()
         runtime = WorkerRuntime(db=db, power_manager=pm, http_client=http_client)
-        proc_app = create_procrastinate_app(resolved_settings.database_url, runtime=runtime)
+        proc_app = create_procrastinate_app(
+            resolved_settings.database_url,
+            runtime=runtime,
+            settings=resolved_settings,
+        )
         async with proc_app.open_async():
             await ensure_procrastinate_schema(proc_app, db)
+            heartbeat_task = asyncio.create_task(_worker_heartbeat_loop())
             logger.info(
-                "Starting llm-proxy Procrastinate worker (queue=llm_batch, concurrency=%d)",
+                "Starting llm-proxy Procrastinate worker (queues=llm_batch,llm_notebooks, concurrency=%d)",
                 resolved_settings.worker_concurrency,
             )
-            await proc_app.run_worker_async(
-                queues=["llm_batch"],
-                concurrency=resolved_settings.worker_concurrency,
-            )
+            try:
+                await proc_app.run_worker_async(
+                    queues=["llm_batch", "llm_notebooks"],
+                    concurrency=resolved_settings.worker_concurrency,
+                )
+            finally:
+                heartbeat_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await heartbeat_task
     finally:
         await http_client.aclose()
         await db.close()

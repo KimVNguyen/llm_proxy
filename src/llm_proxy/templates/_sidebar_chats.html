@@ -1,3 +1,15 @@
+{% macro pencil_icon() %}
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M12 20h9"></path>
+  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+</svg>
+{% endmacro %}
+{% macro trash_icon() %}
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <polyline points="3 6 5 6 21 6"></polyline>
+  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+</svg>
+{% endmacro %}
 <div id="sidebar-chats"
      class="sidebar-chats"
      {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
@@ -58,15 +70,74 @@
                   title="Rename notebook"
                   aria-label="Rename notebook: {{ nb.title }}"
                   data-notebook-id="{{ nb.id }}"
-                  data-notebook-title="{{ nb.title }}">&#9998;</button>
+                  data-notebook-title="{{ nb.title }}">{{ pencil_icon() }}</button>
           <button type="button"
                   class="sidebar-chat-del"
                   title="Delete notebook"
                   aria-label="Delete notebook: {{ nb.title }}"
                   hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/delete"
                   hx-target="#tab-content"
-                  hx-confirm="Delete this notebook?">&times;</button>
+                  hx-confirm="Delete notebook {{ nb.title }} and all its sources and notes?">{{ trash_icon() }}</button>
         </div>
+        {% if is_notebook_view and active_notebook and nb.id == active_notebook.id %}
+          <div class="sidebar-notebook-children" role="group" aria-label="{{ nb.title }} sections">
+            <details id="sidebar-notebook-chats-menu"
+                     class="sidebar-notebook-chats-group"
+                     {% if (notebook_view or 'chat') == 'chat' %}open{% endif %}>
+              <summary class="sidebar-notebook-chats-summary {% if (notebook_view or 'chat') == 'chat' %}active{% endif %}"
+                       aria-label="Toggle {{ nb.title }} chats">
+                <span class="sidebar-notebook-chats-caret" aria-hidden="true">&#9656;</span>
+                <span>Chats{% if notebook_conversations %} ({{ notebook_conversations | length }}){% endif %}</span>
+              </summary>
+              <div class="sidebar-notebook-chat-sublist" role="group" aria-label="{{ nb.title }} chats">
+                {% if notebook_conversations %}
+                  {% for conv in notebook_conversations %}
+                    <div class="sidebar-chat-item sidebar-notebook-chat-item {% if (notebook_view or 'chat') == 'chat' and active_conversation and conv.id == active_conversation.id %}active{% endif %}">
+                      <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}"
+                         class="sidebar-chat-link sidebar-notebook-chat-link"
+                         {% if (notebook_view or 'chat') == 'chat' and active_conversation and conv.id == active_conversation.id %}aria-current="page"{% endif %}
+                         hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}"
+                         hx-target="#tab-content"
+                         hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}">{{ conv.title }}</a>
+                      <button type="button"
+                              class="sidebar-chat-rename"
+                              title="Rename chat"
+                              aria-label="Rename chat: {{ conv.title }}"
+                              data-conv-id="{{ conv.id }}"
+                              data-conv-title="{{ conv.title }}">{{ pencil_icon() }}</button>
+                      <button type="button"
+                              class="sidebar-chat-del"
+                              title="Delete chat"
+                              aria-label="Delete chat: {{ conv.title }}"
+                              hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/chats/{{ conv.id }}/delete"
+                              hx-target="#tab-content"
+                              hx-confirm="Delete conversation {{ conv.title }}?">{{ trash_icon() }}</button>
+                    </div>
+                  {% endfor %}
+                {% else %}
+                  <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat"
+                     class="sidebar-chat-link sidebar-notebook-child sidebar-notebook-chat-link {% if (notebook_view or 'chat') == 'chat' %}active{% endif %}"
+                     {% if (notebook_view or 'chat') == 'chat' %}aria-current="page"{% endif %}
+                     hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=chat"
+                     hx-target="#tab-content"
+                     hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat">New Chat</a>
+                {% endif %}
+              </div>
+            </details>
+            <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources"
+               class="sidebar-chat-link sidebar-notebook-child {% if notebook_view == 'sources' %}active{% endif %}"
+               {% if notebook_view == 'sources' %}aria-current="page"{% endif %}
+               hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=sources"
+               hx-target="#tab-content"
+               hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources">Sources ({{ nb.source_count }})</a>
+            <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=notes"
+               class="sidebar-chat-link sidebar-notebook-child {% if notebook_view == 'notes' %}active{% endif %}"
+               {% if notebook_view == 'notes' %}aria-current="page"{% endif %}
+               hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=notes"
+               hx-target="#tab-content"
+               hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=notes">Notes ({{ nb.note_count }})</a>
+          </div>
+        {% endif %}
       {% endfor %}
     </div>
   {% endif %}
@@ -87,14 +158,14 @@
                   title="Rename chat"
                   aria-label="Rename chat: {{ conv.title }}"
                   data-conv-id="{{ conv.id }}"
-                  data-conv-title="{{ conv.title }}">&#9998;</button>
+                  data-conv-title="{{ conv.title }}">{{ pencil_icon() }}</button>
           <button type="button"
                   class="sidebar-chat-del"
                   title="Delete chat"
                   aria-label="Delete chat: {{ conv.title }}"
                   hx-delete="{{ mount_path }}/partials/chat/{{ conv.id }}"
                   hx-target="#tab-content"
-                  hx-confirm="Delete this conversation?">&times;</button>
+                  hx-confirm="Delete conversation {{ conv.title }}?">{{ trash_icon() }}</button>
         </div>
       {% endfor %}
       {% if chat_has_more %}

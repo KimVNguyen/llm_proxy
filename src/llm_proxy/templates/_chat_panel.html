@@ -1,3 +1,4 @@
+{% from "_chat_turn_body.html" import render_assistant_body %}
 {% if oob %}
   {% include "_sidebar_chats.html" %}
 {% endif %}
@@ -6,19 +7,55 @@
   <h1 class="sr-only">Chat</h1>
   <div class="chat-topbar">
     <div class="chat-model-picker">
-      <select id="chat_model" name="model" aria-label="Select model" class="model-select">
-        {% if not model_options %}
-          <option value="">Default (auto-select)</option>
-        {% endif %}
-        {% for opt in model_options %}
-          <option value="{{ opt.id }}" {% if active_conversation and active_conversation.model == opt.id %}selected{% endif %}>
-            {{ opt.label }}
-          </option>
-        {% endfor %}
-      </select>
       <span id="chat-status" class="badge badge-checking" role="status" aria-live="polite">Ready</span>
     </div>
     <div class="chat-topbar-actions">
+      <button type="button"
+              id="mobile-new-chat-btn"
+              class="icon-action-btn mobile-new-chat-btn"
+              title="New chat"
+              aria-label="New chat"
+              hx-post="{{ mount_path }}/partials/chat/new"
+              hx-target="#tab-content"
+              hx-push-url="{{ mount_path }}/?tab=chat"
+              hx-disabled-elt="this">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+      </button>
+      {% if notebooks %}
+        <details id="chat-notebook-menu"
+                 class="chat-export-menu"
+                 {% if not active_conversation %}style="display: none;"{% endif %}>
+          <summary class="btn btn-secondary btn-sm" aria-label="Add chat to notebook">Notebook &#9662;</summary>
+          <div class="chat-export-dropdown chat-notebook-dropdown" role="menu">
+            <div class="chat-dropdown-label">Move chat to Notebook</div>
+            {% for nb in notebooks %}
+              <button type="button"
+                      role="menuitem"
+                      class="chat-export-item"
+                      data-nb-action="attach"
+                      data-notebook-id="{{ nb.id }}"
+                      aria-label="Move chat to notebook: {{ nb.title }}"
+                      hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/chats/{{ active_conversation.id if active_conversation else 0 }}/attach"
+                      hx-target="#tab-content">{{ nb.title }}</button>
+            {% endfor %}
+            <div class="chat-dropdown-divider" role="separator"></div>
+            <div class="chat-dropdown-label">Save transcript as Source</div>
+            {% for nb in notebooks %}
+              <button type="button"
+                      role="menuitem"
+                      class="chat-export-item"
+                      data-nb-action="source"
+                      data-notebook-id="{{ nb.id }}"
+                      aria-label="Save chat as source in notebook: {{ nb.title }}"
+                      hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/sources/from-chat/{{ active_conversation.id if active_conversation else 0 }}"
+                      hx-target="#tab-content">{{ nb.title }}</button>
+            {% endfor %}
+          </div>
+        </details>
+      {% endif %}
       <details id="chat-export-menu"
                class="chat-export-menu"
                {% if not active_conversation %}style="display: none;"{% endif %}>
@@ -93,6 +130,11 @@
                   {% endif %}
                 {% endif %}
                 <div class="chat-turn-actions-inline">
+                  {% if msg.status == 'streaming' %}
+                    <button type="button"
+                            class="chat-copy-btn"
+                            data-stop-message="{{ msg.id }}">Stop</button>
+                  {% endif %}
                   {% if active_conversation and loop.last %}
                     <button type="button"
                             class="chat-copy-btn"
@@ -109,11 +151,7 @@
                   {% endif %}
                 </div>
               </div>
-              <details class="chat-thinking" {% if not msg.reasoning %}style="display: none;"{% endif %}>
-                <summary>Thinking</summary>
-                <pre class="chat-thinking-body">{{ msg.reasoning }}</pre>
-              </details>
-              <div class="chat-prose" data-raw-markdown>{{ msg.content }}</div>
+              {{ render_assistant_body(msg) }}
             </div>
           {% endif %}
         </article>
@@ -121,7 +159,7 @@
     {% else %}
       <div class="chat-empty" id="chat-empty-hint">
         <h2 class="chat-empty-title">What can I help with?</h2>
-        <p class="meta">Select a model above and send a message. Sleeping GPU nodes wake automatically.</p>
+        <p class="meta">Select a model below and send a message. Sleeping GPU nodes wake automatically.</p>
       </div>
     {% endif %}
   </div>
@@ -165,38 +203,76 @@
           </div>
         </div>
         {% endif %}
+        {% if builtin_tool_options %}
+        <div class="field">
+          <span>Built-in Tools</span>
+          <div class="mcp-toggle-list">
+            {% for btool in builtin_tool_options %}
+            <label class="checkbox-field">
+              <input type="checkbox" name="builtin_tools" value="{{ btool.id }}">
+              <span>{{ btool.label }}</span>
+            </label>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
       </div>
     </div>
 
     <input type="hidden" id="chat_conv_id" name="conversation_id" value="{{ active_conversation.id if active_conversation else '' }}">
-    <div class="chat-composer-pill">
-      <button type="button"
-              id="chat-harness-toggle"
-              class="composer-harness-btn"
-              title="Harness settings"
-              aria-label="Harness settings"
-              aria-controls="chat-harness-drawer"
-              aria-expanded="false">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="4" y1="21" x2="4" y2="14"></line>
-          <line x1="4" y1="10" x2="4" y2="3"></line>
-          <line x1="12" y1="21" x2="12" y2="12"></line>
-          <line x1="12" y1="8" x2="12" y2="3"></line>
-          <line x1="20" y1="21" x2="20" y2="16"></line>
-          <line x1="20" y1="12" x2="20" y2="3"></line>
-          <line x1="1" y1="14" x2="7" y2="14"></line>
-          <line x1="9" y1="8" x2="15" y2="8"></line>
-          <line x1="17" y1="16" x2="23" y2="16"></line>
-        </svg>
-      </button>
+    {% include "_chat_queue_tray.html" %}
+    <div class="chat-composer-pill chat-composer-card">
       <textarea id="chat_input"
                 name="message"
                 rows="1"
                 required
                 aria-label="Message LLM Proxy"
-                placeholder="Message LLM Proxy…"></textarea>
-      <button type="button" id="chat-stop-btn" class="composer-action-btn composer-stop-btn" style="display: none;" title="Stop streaming" aria-label="Stop streaming">&#9632;</button>
-      <button type="submit" id="chat-send-btn" class="composer-action-btn composer-send-btn" title="Send message" aria-label="Send message">&#8593;</button>
+                placeholder="Ask LLM Proxy…"></textarea>
+      <div class="chat-composer-toolbar">
+        <div class="chat-composer-tools">
+          <select id="chat_model" name="model" aria-label="Select model" class="model-select composer-model-select">
+            {% if not model_options %}
+              <option value="">Default (auto-select)</option>
+            {% endif %}
+            {% for opt in model_options %}
+              <option value="{{ opt.id }}" {% if active_conversation and active_conversation.model == opt.id %}selected{% endif %}>
+                {{ opt.label }}
+              </option>
+            {% endfor %}
+          </select>
+          <button type="button"
+                  id="chat-harness-toggle"
+                  class="composer-harness-btn composer-chip-btn"
+                  title="Harness settings"
+                  aria-label="Harness settings"
+                  aria-controls="chat-harness-drawer"
+                  aria-expanded="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="21" x2="4" y2="14"></line>
+              <line x1="4" y1="10" x2="4" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="12"></line>
+              <line x1="12" y1="8" x2="12" y2="3"></line>
+              <line x1="20" y1="21" x2="20" y2="16"></line>
+              <line x1="20" y1="12" x2="20" y2="3"></line>
+              <line x1="1" y1="14" x2="7" y2="14"></line>
+              <line x1="9" y1="8" x2="15" y2="8"></line>
+              <line x1="17" y1="16" x2="23" y2="16"></line>
+            </svg>
+            <span>Tools</span>
+          </button>
+        </div>
+        <div class="chat-composer-submit">
+          <button type="button" id="chat-stop-btn" class="composer-action-btn composer-stop-btn" style="display: none;" title="Stop streaming" aria-label="Stop streaming">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"></rect></svg>
+          </button>
+          <button type="submit" id="chat-send-btn" class="composer-action-btn composer-send-btn" title="Send message" aria-label="Send message">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="19" x2="12" y2="5"></line>
+              <polyline points="5 12 12 5 19 12"></polyline>
+            </svg>
+          </button>
+        </div>
+      </div>
     </div>
     <div class="chat-composer-hint">Enter to send &middot; Shift+Enter for new line</div>
   </form>

@@ -4,16 +4,18 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from llm_proxy.catalog import build_model_catalog, parse_model_selection
 from llm_proxy.config import Settings
 from llm_proxy.db import NodeSelector
 from llm_proxy.dispatch import acquire_and_prepare_upstream
 from llm_proxy.models import (
+    ConversationNotFoundError,
     LLMProxyError,
     NotebookNoteCreateRequest,
     NotebookNoteType,
@@ -23,11 +25,14 @@ from llm_proxy.models import (
 )
 from llm_proxy.net import build_upstream_client
 from llm_proxy.notebooks_rag import (
-    format_notebook_prompt_block,
     ingest_source_to_notebook,
+    maybe_enqueue_notebook_index,
+    save_conversation_as_notebook_source,
+    select_notebook_studio_context,
 )
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 from llm_proxy.security import actor_from_request
+from llm_proxy.ui.routes_chat import build_chat_context
 from llm_proxy.ui.sidebar import build_sidebar_context
 
 _NOTE_PROMPTS: dict[str, tuple[str, str]] = {
@@ -59,10 +64,13 @@ async def build_notebooks_context(
     *,
     mount_path: str,
     notebook_id: int | None = None,
+    conversation_id: int | None = None,
+    view: str = "chat",
     error: str | None = None,
     message: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble Jinja2 template context for the 3-pane Notebooks workspace."""
+    """Assemble Jinja2 template context for the Notebooks workspace."""
+    resolved_view = view if view in {"chat", "sources", "notes"} else "chat"
     notebooks = await db.list_notebooks()
     active_nb = None
     if notebook_id is not None:
@@ -73,14 +81,29 @@ async def build_notebooks_context(
     sources = await db.list_notebook_sources(active_nb.id) if active_nb else []
     notes = await db.list_notebook_notes(active_nb.id) if active_nb else []
     nb_convs = (
-        await db.list_conversations(limit=10, notebook_id=active_nb.id) if active_nb else []
+        await db.list_conversations(limit=50, notebook_id=active_nb.id) if active_nb else []
     )
-    active_conv = nb_convs[0] if nb_convs else None
+    active_conv = None
+    if active_nb is not None and conversation_id is not None:
+        active_conv = next((c for c in nb_convs if c.id == conversation_id), None)
+        if active_conv is None:
+            candidate = await db.get_conversation(conversation_id)
+            if candidate is not None and candidate.notebook_id == active_nb.id:
+                active_conv = candidate
+                nb_convs = [candidate, *nb_convs]
+    if active_conv is None and nb_convs:
+        active_conv = nb_convs[0]
+
     nb_messages = await db.list_chat_messages(active_conv.id) if active_conv else []
     instances = await db.list_instances()
     catalog = build_model_catalog(instances, disambiguate_duplicates=True)
     model_options = [{"id": entry.option_id, "label": entry.label} for entry in catalog]
-    sidebar_ctx = await build_sidebar_context(db, active_notebook=active_nb)
+    sidebar_ctx = await build_sidebar_context(
+        db,
+        active_notebook=active_nb,
+        active_conversation=active_conv,
+        notebook_conversations=nb_convs,
+    )
 
     return {
         "mount_path": mount_path,
@@ -88,6 +111,8 @@ async def build_notebooks_context(
         **sidebar_ctx,
         "notebook_sources": sources,
         "notebook_notes": notes,
+        "notebook_conversations": nb_convs,
+        "notebook_view": resolved_view,
         "active_conversation": active_conv,
         "messages": nb_messages,
         "model_options": model_options,
@@ -112,6 +137,8 @@ def register_notebooks_routes(
         request: Request,
         *,
         notebook_id: int | None = None,
+        conversation_id: int | None = None,
+        view: str = "chat",
         error: str | None = None,
         message: str | None = None,
         oob: bool = True,
@@ -121,6 +148,8 @@ def register_notebooks_routes(
             db,
             mount_path=mount_path,
             notebook_id=notebook_id,
+            conversation_id=conversation_id,
+            view=view,
             error=error,
             message=message,
         )
@@ -131,8 +160,191 @@ def register_notebooks_routes(
         return resp
 
     @router.get("/partials/notebooks", response_class=HTMLResponse)
-    async def partial_notebooks(request: Request, notebook_id: int | None = None) -> HTMLResponse:
-        return await _render_panel(request, notebook_id=notebook_id, oob=True)
+    async def partial_notebooks(
+        request: Request,
+        notebook_id: int | None = None,
+        conversation_id: int | None = None,
+        view: str = "chat",
+    ) -> HTMLResponse:
+        resolved_view = view if view in {"chat", "sources", "notes"} else "chat"
+        push_url: str | None = None
+        if notebook_id is not None:
+            push_url = f"{mount_path}/?tab=notebooks&notebook_id={notebook_id}"
+            if resolved_view != "chat":
+                push_url += f"&view={resolved_view}"
+            elif conversation_id is not None:
+                push_url += f"&conversation_id={conversation_id}"
+        return await _render_panel(
+            request,
+            notebook_id=notebook_id,
+            conversation_id=conversation_id,
+            view=resolved_view,
+            oob=True,
+            push_url=push_url,
+        )
+
+    @router.post("/partials/notebooks/{notebook_id}/chats/new", response_class=HTMLResponse)
+    async def new_notebook_chat_partial(notebook_id: int, request: Request) -> HTMLResponse:
+        """Create a new blank conversation scoped inside the given Notebook."""
+        nb = await db.get_notebook(notebook_id)
+        if nb is None:
+            return await _render_panel(request, error="Notebook not found.")
+        conv = await db.create_conversation(title="New Chat", notebook_id=notebook_id)
+        return await _render_panel(
+            request,
+            notebook_id=notebook_id,
+            conversation_id=conv.id,
+            oob=True,
+            push_url=f"{mount_path}/?tab=notebooks&notebook_id={notebook_id}&conversation_id={conv.id}",
+        )
+
+    @router.post(
+        "/partials/notebooks/{notebook_id}/chats/{conversation_id}/attach",
+        response_class=HTMLResponse,
+    )
+    async def attach_chat_to_notebook_partial(
+        notebook_id: int,
+        conversation_id: int,
+        request: Request,
+    ) -> HTMLResponse:
+        """Attach an existing standalone conversation into a Notebook workspace."""
+        try:
+            updated = await db.set_conversation_notebook(conversation_id, notebook_id)
+        except NotebookNotFoundError:
+            return await _render_panel(request, error="Notebook not found.")
+        if updated is None:
+            return await _render_panel(
+                request, notebook_id=notebook_id, error="Conversation not found."
+            )
+        await db.record_audit_event(
+            actor=actor_from_request(request),
+            action="notebook.chat.assign",
+            target=f"{notebook_id}:{conversation_id}",
+        )
+        return await _render_panel(
+            request,
+            notebook_id=notebook_id,
+            conversation_id=conversation_id,
+            message=f"Moved chat '{updated.title}' into notebook.",
+            oob=True,
+            push_url=f"{mount_path}/?tab=notebooks&notebook_id={notebook_id}&conversation_id={conversation_id}",
+        )
+
+    @router.post(
+        "/partials/notebooks/{notebook_id}/chats/{conversation_id}/detach",
+        response_class=HTMLResponse,
+    )
+    async def detach_chat_from_notebook_partial(
+        notebook_id: int,
+        conversation_id: int,
+        request: Request,
+    ) -> HTMLResponse:
+        """Detach a conversation from a Notebook and switch back to the Chat view."""
+        existing = await db.get_conversation(conversation_id)
+        if existing is None or existing.notebook_id != notebook_id:
+            return await _render_panel(
+                request,
+                notebook_id=notebook_id,
+                error="Conversation not found in this notebook.",
+            )
+        await db.set_conversation_notebook(conversation_id, None)
+        await db.record_audit_event(
+            actor=actor_from_request(request),
+            action="notebook.chat.detach",
+            target=f"{notebook_id}:{conversation_id}",
+        )
+        ctx = await build_chat_context(
+            db,
+            conversation_id,
+            mount_path=mount_path,
+            status_cache=getattr(request.app.state, "status_cache", None),
+        )
+        ctx["oob"] = True
+        resp = templates.TemplateResponse(request=request, name="_chat_panel.html", context=ctx)
+        resp.headers["HX-Push-Url"] = f"{mount_path}/?tab=chat&conversation_id={conversation_id}"
+        return resp
+
+    @router.post(
+        "/partials/notebooks/{notebook_id}/chats/{conversation_id}/delete",
+        response_class=HTMLResponse,
+    )
+    async def delete_notebook_chat_partial(
+        notebook_id: int,
+        conversation_id: int,
+        request: Request,
+    ) -> HTMLResponse:
+        """Permanently delete a conversation belonging to a Notebook."""
+        existing = await db.get_conversation(conversation_id)
+        if existing is None or existing.notebook_id != notebook_id:
+            return await _render_panel(
+                request,
+                notebook_id=notebook_id,
+                error="Conversation not found in this notebook.",
+            )
+        await db.delete_conversation(conversation_id)
+        await db.record_audit_event(
+            actor=actor_from_request(request),
+            action="notebook.chat.delete",
+            target=f"{notebook_id}:{conversation_id}",
+        )
+        remaining = await db.list_conversations(limit=1, notebook_id=notebook_id)
+        next_conv_id = remaining[0].id if remaining else None
+        push_url = f"{mount_path}/?tab=notebooks&notebook_id={notebook_id}"
+        if next_conv_id is not None:
+            push_url = f"{push_url}&conversation_id={next_conv_id}"
+        return await _render_panel(
+            request,
+            notebook_id=notebook_id,
+            conversation_id=next_conv_id,
+            view="chat",
+            message=f"Deleted chat '{existing.title}'.",
+            oob=True,
+            push_url=push_url,
+        )
+
+    @router.post(
+        "/partials/notebooks/{notebook_id}/sources/from-chat/{conversation_id}",
+        response_class=HTMLResponse,
+    )
+    async def save_chat_as_notebook_source_partial(
+        notebook_id: int,
+        conversation_id: int,
+        request: Request,
+    ) -> HTMLResponse:
+        """Snapshot a conversation transcript as a searchable Markdown source inside a Notebook."""
+        try:
+            conv, saved = await save_conversation_as_notebook_source(
+                db,
+                notebook_id=notebook_id,
+                conversation_id=conversation_id,
+            )
+        except (NotebookNotFoundError, ConversationNotFoundError, ValueError) as exc:
+            return await _render_panel(
+                request,
+                notebook_id=notebook_id,
+                error=public_error_message(exc, fallback="Could not save chat as source."),
+            )
+        await maybe_enqueue_notebook_index(
+            request.app.state,
+            db,
+            settings,
+            notebook_id=notebook_id,
+            source_id=saved.id,
+        )
+        await db.record_audit_event(
+            actor=actor_from_request(request),
+            action="notebook.source.from_chat",
+            target=f"{notebook_id}:{saved.id}",
+            detail=f"conversation_id={conversation_id},chunks={saved.chunk_count}",
+        )
+        return await _render_panel(
+            request,
+            notebook_id=notebook_id,
+            view="sources",
+            message=f"Saved chat '{conv.title}' as source ({saved.chunk_count} chunks).",
+            oob=True,
+            push_url=f"{mount_path}/?tab=notebooks&notebook_id={notebook_id}",
+        )
 
     @router.post("/partials/notebooks/new", response_class=HTMLResponse)
     async def new_notebook_partial(request: Request) -> HTMLResponse:
@@ -234,7 +446,7 @@ def register_notebooks_routes(
         upload = form.get("file")
 
         try:
-            if isinstance(upload, UploadFile) and (upload.filename or "").strip():
+            if isinstance(upload, StarletteUploadFile) and (upload.filename or "").strip():
                 raw_bytes = await upload.read(5 * 1024 * 1024 + 1)
                 filename = upload.filename or ""
             else:
@@ -248,8 +460,17 @@ def register_notebooks_routes(
                 filename=filename,
             )
         except (ValueError, NotebookNotFoundError) as exc:
-            return await _render_panel(request, notebook_id=notebook_id, error=str(exc))
+            return await _render_panel(
+                request, notebook_id=notebook_id, view="sources", error=str(exc)
+            )
 
+        await maybe_enqueue_notebook_index(
+            request.app.state,
+            db,
+            settings,
+            notebook_id=notebook_id,
+            source_id=saved.id,
+        )
         await db.record_audit_event(
             actor=actor_from_request(request),
             action="notebook.source.upload",
@@ -259,6 +480,7 @@ def register_notebooks_routes(
         return await _render_panel(
             request,
             notebook_id=notebook_id,
+            view="sources",
             message=f"Added source '{saved.title}' ({saved.chunk_count} chunks).",
         )
 
@@ -275,10 +497,119 @@ def register_notebooks_routes(
         current = next((s for s in sources if s.id == source_id), None)
         if current is None:
             return await _render_panel(
-                request, notebook_id=notebook_id, error="Source not found."
+                request, notebook_id=notebook_id, view="sources", error="Source not found."
             )
         await db.set_notebook_source_enabled(notebook_id, source_id, not current.enabled)
-        return await _render_panel(request, notebook_id=notebook_id)
+        return await _render_panel(request, notebook_id=notebook_id, view="sources")
+
+    @router.get(
+        "/partials/notebooks/{notebook_id}/sources/{source_id}",
+        response_class=HTMLResponse,
+    )
+    async def view_notebook_source_partial(
+        notebook_id: int,
+        source_id: int,
+        request: Request,
+    ) -> HTMLResponse:
+        """Render extracted text and indexed chunks for a Notebook source."""
+        source = await db.get_notebook_source(notebook_id, source_id)
+        if source is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Source not found"
+            )
+        chunks = await db.list_notebook_chunks(notebook_id, source_id=source_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="_notebook_source_viewer.html",
+            context={
+                "mount_path": mount_path,
+                "source": source,
+                "chunks": chunks,
+            },
+        )
+
+    @router.post(
+        "/partials/notebooks/{notebook_id}/sources/{source_id}/edit",
+        response_class=HTMLResponse,
+    )
+    async def edit_notebook_source_partial(
+        notebook_id: int,
+        source_id: int,
+        request: Request,
+    ) -> HTMLResponse:
+        """Update a Notebook source's title and content, re-chunk, and re-index."""
+        form = await request.form()
+        title = str(form.get("title", "")).strip()
+        content = str(form.get("content", "")).strip()
+        try:
+            updated = await db.update_notebook_source(
+                notebook_id,
+                source_id,
+                title=title,
+                content=content,
+            )
+        except ValueError as exc:
+            return await _render_panel(
+                request, notebook_id=notebook_id, view="sources", error=str(exc)
+            )
+        if updated is None:
+            return await _render_panel(
+                request, notebook_id=notebook_id, view="sources", error="Source not found."
+            )
+        await maybe_enqueue_notebook_index(
+            request.app.state,
+            db,
+            settings,
+            notebook_id=notebook_id,
+            source_id=updated.id,
+        )
+        await db.record_audit_event(
+            actor=actor_from_request(request),
+            action="notebook.source.update",
+            target=f"{notebook_id}:{source_id}",
+        )
+        return await _render_panel(
+            request,
+            notebook_id=notebook_id,
+            view="sources",
+            message=f"Updated source '{updated.title}' ({updated.chunk_count} chunks).",
+        )
+
+    @router.post(
+        "/partials/notebooks/{notebook_id}/sources/{source_id}/reindex",
+        response_class=HTMLResponse,
+    )
+    async def reindex_notebook_source_partial(
+        notebook_id: int,
+        source_id: int,
+        request: Request,
+    ) -> HTMLResponse:
+        """Enqueue background LLM logical chunking for a Notebook source."""
+        existing = await db.get_notebook_source(notebook_id, source_id)
+        if existing is None:
+            return await _render_panel(
+                request, notebook_id=notebook_id, view="sources", error="Source not found."
+            )
+        enqueued = await maybe_enqueue_notebook_index(
+            request.app.state,
+            db,
+            settings,
+            notebook_id=notebook_id,
+            source_id=source_id,
+            force=True,
+        )
+        msg = (
+            f"Queued smart indexing for '{existing.title}'."
+            if enqueued
+            else "Background indexing worker is not configured."
+        )
+        return await _render_panel(
+            request,
+            notebook_id=notebook_id,
+            view="sources",
+            message=msg if enqueued else None,
+            error=None if enqueued else msg,
+        )
 
     @router.post(
         "/partials/notebooks/{notebook_id}/sources/{source_id}/delete",
@@ -292,10 +623,10 @@ def register_notebooks_routes(
         deleted = await db.delete_notebook_source(notebook_id, source_id)
         if not deleted:
             return await _render_panel(
-                request, notebook_id=notebook_id, error="Source not found."
+                request, notebook_id=notebook_id, view="sources", error="Source not found."
             )
         return await _render_panel(
-            request, notebook_id=notebook_id, message="Removed source."
+            request, notebook_id=notebook_id, view="sources", message="Removed source."
         )
 
     @router.post("/partials/notebooks/{notebook_id}/notes", response_class=HTMLResponse)
@@ -308,10 +639,16 @@ def register_notebooks_routes(
             saved = await db.add_notebook_note(notebook_id, payload)
         except (ValueError, ValidationError, NotebookNotFoundError) as exc:
             return await _render_panel(
-                request, notebook_id=notebook_id, error=_clean_validation_error(exc)
+                request,
+                notebook_id=notebook_id,
+                view="notes",
+                error=_clean_validation_error(exc),
             )
         return await _render_panel(
-            request, notebook_id=notebook_id, message=f"Saved note '{saved.title}'."
+            request,
+            notebook_id=notebook_id,
+            view="notes",
+            message=f"Saved note '{saved.title}'.",
         )
 
     @router.post(
@@ -332,12 +669,9 @@ def register_notebooks_routes(
             return await _render_panel(
                 request,
                 notebook_id=notebook_id,
+                view="notes",
                 error="Enable at least one source before generating a briefing.",
             )
-        chunks = await db.list_notebook_chunks(notebook_id)
-        enabled_ids = {s.id for s in sources}
-        active_chunks = [c for c in chunks if c.source_id in enabled_ids][:12]
-        prompt_block, _meta = format_notebook_prompt_block(active_chunks)
 
         app_state = request.app.state
         selector = getattr(app_state, "node_selector", None) or NodeSelector(db)
@@ -353,6 +687,17 @@ def register_notebooks_routes(
             node, instance = await selector.select_target(
                 requested_instance=selected_instance,
                 model=chosen_model or None,
+            )
+            context_length = (
+                instance.model_context_lengths.get(chosen_model, 8192)
+                if instance is not None and chosen_model
+                else 8192
+            )
+            prompt_block, _meta = await select_notebook_studio_context(
+                db=db,
+                notebook_id=notebook_id,
+                context_length=context_length,
+                settings=settings,
             )
             prepared = await acquire_and_prepare_upstream(
                 stack,
@@ -385,6 +730,7 @@ def register_notebooks_routes(
                 return await _render_panel(
                     request,
                     notebook_id=notebook_id,
+                    view="notes",
                     error=f"Upstream returned HTTP {resp.status_code}.",
                 )
             data = resp.json()
@@ -393,7 +739,10 @@ def register_notebooks_routes(
             generated_text = str(msg.get("content", "")).strip()
             if not generated_text:
                 return await _render_panel(
-                    request, notebook_id=notebook_id, error="Model returned an empty briefing."
+                    request,
+                    notebook_id=notebook_id,
+                    view="notes",
+                    error="Model returned an empty briefing.",
                 )
             await db.add_notebook_note(
                 notebook_id,
@@ -404,12 +753,13 @@ def register_notebooks_routes(
                 ),
             )
             return await _render_panel(
-                request, notebook_id=notebook_id, message=f"Generated {note_title}."
+                request, notebook_id=notebook_id, view="notes", message=f"Generated {note_title}."
             )
         except (httpx.HTTPError, LLMProxyError, ValueError, RuntimeError, OSError) as exc:
             return await _render_panel(
                 request,
                 notebook_id=notebook_id,
+                view="notes",
                 error=public_error_message(exc, fallback="Failed to generate notebook note."),
             )
         finally:
@@ -429,8 +779,69 @@ def register_notebooks_routes(
         deleted = await db.delete_notebook_note(notebook_id, note_id)
         if not deleted:
             return await _render_panel(
-                request, notebook_id=notebook_id, error="Note not found."
+                request, notebook_id=notebook_id, view="notes", error="Note not found."
             )
         return await _render_panel(
-            request, notebook_id=notebook_id, message="Deleted note."
+            request, notebook_id=notebook_id, view="notes", message="Deleted note."
+        )
+
+    @router.post(
+        "/partials/notebooks/{notebook_id}/notes/from-message/{message_id}",
+        response_class=HTMLResponse,
+    )
+    async def save_message_as_notebook_note_partial(
+        notebook_id: int,
+        message_id: int,
+        request: Request,
+    ) -> HTMLResponse:
+        """Persist an existing Notebook assistant message verbatim as a Notebook note."""
+        nb = await db.get_notebook(notebook_id)
+        if nb is None:
+            return await _render_panel(request, error="Notebook not found.")
+        msg = await db.get_chat_message(message_id)
+        if msg is None:
+            return await _render_panel(
+                request, notebook_id=notebook_id, view="chat", error="Message not found."
+            )
+        conv = await db.get_conversation(msg.conversation_id)
+        if conv is None or conv.notebook_id != notebook_id:
+            return await _render_panel(
+                request,
+                notebook_id=notebook_id,
+                view="chat",
+                error="Message does not belong to this notebook.",
+            )
+        if not msg.content.strip():
+            return await _render_panel(
+                request,
+                notebook_id=notebook_id,
+                view="chat",
+                conversation_id=msg.conversation_id,
+                error="Message content is empty.",
+            )
+        first_line = next(
+            (ln.strip().lstrip("#*_ ").rstrip("*_ ").strip() for ln in msg.content.splitlines() if ln.strip()),
+            "",
+        )
+        note_title = (first_line[:80] or "Saved Note").strip()
+        saved = await db.add_notebook_note(
+            notebook_id,
+            NotebookNoteCreateRequest(
+                title=note_title,
+                content=msg.content,
+                note_type="note",
+            ),
+        )
+        await db.record_audit_event(
+            actor=actor_from_request(request),
+            action="notebook.note.from_message",
+            target=f"{notebook_id}:{saved.id}",
+        )
+        return await _render_panel(
+            request,
+            notebook_id=notebook_id,
+            view="chat",
+            conversation_id=msg.conversation_id,
+            message=f"Saved message to Notes as '{saved.title}'.",
+            oob=True,
         )

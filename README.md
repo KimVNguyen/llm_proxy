@@ -14,11 +14,25 @@ flowchart LR
     Server --> Dispatch["Shared Dispatch\n(Queue, DB Advisory Slot, Lease)"]
     Dispatch --> Power["PowerManager\n(WoL UDP, Port-22 Check, SSH Gate)"]
     Power --> GPU["GPU Nodes (1:N Instances)\nllama-server / vLLM / Ollama"]
-    Server --> DB[("PostgreSQL 16\nNodes, Instances, Requests,\nLeases, Chat, Audit Log")]
+    Server --> DB[("PostgreSQL 16\nNodes, Instances, Requests,\nLeases, Chat, Notebooks, Audit Log")]
     Server --> Queue["Procrastinate (llm_batch)"]
     Queue --> Worker["Batch Worker"]
     Worker --> Dispatch
     Worker --> DB
+```
+
+### Tool-Calling Execution Pipeline
+
+```mermaid
+flowchart LR
+    Calls["LLM tool_calls"] --> Preval["Pre-approval Validation"]
+    Preval --> ReadBatch["Read-only Built-ins (Concurrent asyncio.gather)"]
+    Preval --> WriteBatch["Write & Patch Tools (Atomic edits[] + Diff Approval)"]
+    WriteBatch --> FastCheck{"Fast Finish Enabled?"}
+    FastCheck -- "Yes (Terminal Write Only)" --> Done["Emit Receipt & Finish Turn"]
+    FastCheck -- "No / Mixed Tools" --> Compact["Compact Completed Args (<applied N chars>)"]
+    ReadBatch --> Compact
+    Compact --> NextRound["Next LLM Round"]
 ```
 
 ---
@@ -30,8 +44,8 @@ flowchart LR
 - **Interactive Chat UI & Rolling Compaction:** Persistent multi-turn chat interface with SSE streaming, reconnect resume (`/ui/chat/stream/{message_id}`), live inline node status badges (`Waking` / `Online` / `Sleeping`), rolling context compaction, message edit/regenerate/delete, and Markdown/JSON export.
 - **OpenAI-Compatible Pass-Through:** Proxies `/v1/*` requests (streaming and non-streaming) with bounded per-instance queues, PostgreSQL advisory-lock concurrency slots shared between `server` and `worker`, upstream model ID mapping, and request/response logging.
 - **Durable Batch Queue:** Enqueues offline/batch OpenAI requests onto Procrastinate (`llm_batch`) executed by a dedicated `worker` service with pagination, retry, and cancel controls in the UI.
-- **Notebooks Workspace (Gemini / NotebookLM-style):** Dedicated 3-pane **Notebooks** workspace with hardened `.md`/`.txt`/`.pdf` source uploads (`pypdf`), per-source enable/disable checkboxes, hybrid `pgvector` + `tsvector` RRF retrieval, `[1]`/`[2]` grounded citations, and one-click **Summarize** / **FAQ** / **Briefing** studio notes.
-- **MCP Tools & Chat Tool Calling:** Register external MCP tool servers (`streamable_http`, `sse`, and setting-gated `stdio`) with Fernet-encrypted API keys, SSRF/command validation, tool discovery sync (`tools/list`), per-server `allowed_tools` allowlists, per-chat MCP toggles, and a bounded multi-round OpenAI `tool_calls` execution loop.
+- **Notebooks Workspace (Gemini / NotebookLM-style):** Dedicated 3-pane **Notebooks** workspace with hardened `.md`/`.txt`/`.pdf` source uploads (`pypdf`), per-source enable/disable checkboxes, hybrid `pgvector` + `tsvector` RRF retrieval, `[1]`/`[2]` grounded citations, multi-chat Notebook threads (`+ New Chat`, thread switcher, moving chats to/from Notebooks, and saving chat transcripts as searchable sources), and one-click **Summarize** / **FAQ** / **Briefing** studio notes.
+- **MCP & Built-in Harness Tools:** Register external MCP tool servers (`streamable_http`, `sse`, and setting-gated `stdio`) with Fernet-encrypted API keys, SSRF/command validation, tool discovery sync (`tools/list`), and per-server `allowed_tools` allowlists—plus built-in Harness toggles for workspace-jailed **Files & Patch** (`list_files`, `grep_search`, `read_file`, `patch_file`, `write_file`), env-scrubbed **Terminal** (`run_command`), SSRF-safe **Web Search & Fetch** (`web_search`, `fetch_url` via DuckDuckGo, SearXNG, Brave, or Tavily), and active **Notebook** tools (`search_notebook`, `read_notebook_source`, `patch_notebook_source`, `save_notebook_source`, `save_notebook_note`) inside a bounded multi-round OpenAI `tool_calls` loop featuring pre-approval validation, full-content `replace_all=true`, EOF `end_line` clamping, title-only source renames, atomic `edits[]` batching with unified diff approvals, concurrent read-only built-in execution, **Fast finish after saves & patches** (`Settings -> General`), and completed write-argument history compaction.
 - **Security & Accessibility:** Bearer API-key auth, optional trusted-proxy SSO (`X-Auth-Request-User`/`Email`) + CSRF guards, rate limiting, audit logging (`llm_audit_log`), URL/IP/path error scrubbing, strict CSP (`script-src 'self'`), and WCAG 2.1 AA keyboard/screen-reader support.
 
 ---
@@ -91,6 +105,9 @@ Every supported setting is documented in [.env.example](.env.example) and valida
 | `WORKER_CONCURRENCY` | Procrastinate concurrency for batch job execution |
 | `MCP_ALLOW_STDIO`, `MCP_TOOL_TIMEOUT_SECONDS`, `MCP_MAX_TOOL_ROUNDS` | Optional `stdio` MCP subprocess toggle (`false` default), per-call timeout, and max tool-calling rounds |
 | `MEMORY_EMBEDDING_MODEL`, `MEMORY_TOP_K`, `MEMORY_MAX_CHARS` | Optional `/v1/embeddings` model for semantic RRF retrieval, top-K cap, and injected prompt character budget |
+| `NOTEBOOK_SMART_CHUNKING_MODE`, `NOTEBOOK_CHUNKING_MODEL`, `NOTEBOOK_SMART_CHUNK_WINDOW_TOKENS` | Background LLM logical chunking mode (`auto` default wakes sleeping GPU via Procrastinate, `manual`, or `off`), optional model override, and block-window token budget |
+| `AGENT_WORKSPACE_HOST_PATH`, `AGENT_WORKSPACE_ROOT`, `AGENT_ALLOW_TERMINAL`, `AGENT_REQUIRE_TOOL_APPROVAL`, `AGENT_COMMAND_TIMEOUT_SECONDS` | Compose host mount for `/workspace`, workspace jail path, terminal toggle (`false` default), interactive Approve/Deny prompt (`true` default), and command timeout |
+| `WEB_SEARCH_PROVIDER`, `WEB_SEARCH_URL`, `WEB_SEARCH_API_KEY`, `WEB_SEARCH_CACHE_TTL_SECONDS`, `WEB_SEARCH_CACHE_MAX_ENTRIES` | Built-in `web_search` provider (`brave` default, `duckduckgo`, `searxng`, `tavily`, or `none`), API key/URL, and bounded TTL result cache |
 
 ---
 
@@ -103,10 +120,10 @@ Every supported setting is documented in [.env.example](.env.example) and valida
 - `src/llm_proxy/upstream.py`: Upstream target resolution (URL, decrypted Bearer key, upstream model ID mapping) and SSE framing/parsing.
 - `src/llm_proxy/db/`: PostgreSQL repository package (`schema.py`, `nodes.py`, `requests.py`, `chat.py`, `mcp.py`, `notebooks.py`, `selector.py`).
 - `src/llm_proxy/routes/`: API routers (`nodes.py`, `mcp.py`, `notebooks.py`, `openai_proxy.py`, `sessions.py`, `batch.py`).
-- `src/llm_proxy/ui/`: Dashboard package (`chat_service.py`, `chat_runner.py`, `mcp_tools.py`, `status_cache.py`, `controller.py`, `routes_chat.py`, `routes_mcp.py`, `routes_notebooks.py`, `routes_nodes.py`, `routes_logs.py`).
+- `src/llm_proxy/ui/`: Dashboard package (`chat_service.py`, `chat_runner.py`, `chat_runner_helpers.py`, `mcp_tools.py`, `builtin_tools.py`, `patch_engine.py`, `workspace_tools.py`, `web_tools.py`, `notebook_tools.py`, `status_cache.py`, `controller.py`, `routes_chat.py`, `routes_mcp.py`, `routes_notebooks.py`, `routes_nodes.py`, `routes_logs.py`).
 - `src/llm_proxy/mcp_client.py`: JSON-RPC 2.0 MCP client (`streamable_http`, `sse`, gated `stdio`).
-- `src/llm_proxy/notebooks_rag.py`: Hardened upload extractor (`.md`/`.txt`/`.pdf`), chunker, and hybrid `tsvector` + `pgvector` RRF retriever.
-- `src/llm_proxy/static/htmx.min.js`: Vendored htmx `2.0.4` (`sha256:e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447`).
+- `src/llm_proxy/notebooks_rag.py` & `src/llm_proxy/notebooks_chunking.py`: Hardened upload extractor (`.md`/`.txt`/`.pdf`), structure-aware chunker, and hybrid `tsvector` + `pgvector` RRF retriever.
+- `src/llm_proxy/static/`: Modular UI scripts (`ui_markdown.js`, `ui_panels.js`, `ui_chat_cards.js`, `ui.js`), dark-workspace stylesheet (`ui.css`), and vendored htmx `2.0.4` (`htmx.min.js`, `sha256:e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447`).
 - `src/llm_proxy/wol.py`, `ssh.py`, `health.py`, `model_sync.py`, `worker.py`, `server.py`, `crypto.py`, `config.py`.
 
 ---
@@ -119,7 +136,7 @@ Every supported setting is documented in [.env.example](.env.example) and valida
 - **OpenAI proxy (Bearer auth):** `ALL /v1/{path}`
 - **Nodes & Instances API (Bearer auth):** `GET/PUT/DELETE /api/nodes`, `POST /api/nodes/{node_name}/wake`, `GET /api/nodes/{node_name}/status`, `GET/PUT/DELETE /api/instances`, `POST /api/instances/sync`, `POST /api/instances/{instance_name}/sync`
 - **MCP Servers API (Bearer auth):** `GET/PUT/DELETE /api/mcp-servers`
-- **Notebooks API (Bearer auth):** `GET/POST/PATCH/DELETE /api/notebooks`, `POST/PATCH/DELETE /api/notebooks/{id}/sources`, `POST /api/notebooks/{id}/sources/upload`, `POST/DELETE /api/notebooks/{id}/notes`
+- **Notebooks API (Bearer auth):** `GET/POST/PATCH/DELETE /api/notebooks`, `POST/PATCH/DELETE /api/notebooks/{id}/sources`, `POST /api/notebooks/{id}/sources/upload`, `POST /api/notebooks/{id}/sources/{source_id}/reindex`, `POST /api/notebooks/{id}/sources/from-chat/{conversation_id}`, `POST/DELETE /api/notebooks/{id}/chats/{conversation_id}`, `POST/DELETE /api/notebooks/{id}/notes`
 - **Sessions API (Bearer auth):** `POST/GET /api/sessions`, `POST /api/sessions/{session_id}/heartbeat`, `DELETE /api/sessions/{session_id}`
 - **Batch Queue API (Bearer auth):** `POST /api/batch/jobs`, `GET /api/batch/jobs/{job_id}`
 

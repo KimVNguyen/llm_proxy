@@ -43,6 +43,7 @@ def create_app(
     power_manager: PowerManagerProtocol | None = None,
     http_client: httpx.AsyncClient | None = None,
     batch_enqueue_fn: Callable[..., Awaitable[int]] | None = None,
+    notebook_index_enqueue_fn: Callable[..., Awaitable[int]] | None = None,
     mount_ui_app: bool = False,
 ) -> FastAPI:
     """Construct and wire the llm-proxy FastAPI application."""
@@ -74,6 +75,7 @@ def create_app(
         else None
     )
     resolved_enqueue_fn = batch_enqueue_fn
+    resolved_nb_enqueue_fn = notebook_index_enqueue_fn
     if proc_app is not None:
 
         async def _defer_batch_job(
@@ -91,7 +93,17 @@ def create_app(
                 )
             )
 
+        async def _defer_notebook_index(notebook_id: int, source_id: int) -> int:
+            return int(
+                await proc_app.tasks["llm_proxy.index_notebook_source"].defer_async(
+                    notebook_id=notebook_id,
+                    source_id=source_id,
+                )
+            )
+
         resolved_enqueue_fn = _defer_batch_job
+        if resolved_nb_enqueue_fn is None:
+            resolved_nb_enqueue_fn = _defer_notebook_index
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -206,6 +218,7 @@ def create_app(
     fastapi_app.state.http_client = resolved_http
     fastapi_app.state.power_manager = resolved_pm
     fastapi_app.state.batch_enqueue_fn = resolved_enqueue_fn
+    fastapi_app.state.notebook_index_enqueue_fn = resolved_nb_enqueue_fn
     fastapi_app.state.node_selector = node_selector
     fastapi_app.state.status_cache = status_cache
 

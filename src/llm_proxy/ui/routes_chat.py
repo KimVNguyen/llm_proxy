@@ -15,10 +15,24 @@ from llm_proxy.catalog import build_model_catalog, parse_model_selection
 from llm_proxy.config import Settings
 from llm_proxy.db import NodeSelector
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
+from llm_proxy.security import actor_from_request
+from llm_proxy.ui.builtin_tools import available_builtin_tool_options
 from llm_proxy.ui.chat_runner import ChatTurnRunner
-from llm_proxy.ui.chat_service import ChatStreamJob, ChatStreamManager
+from llm_proxy.ui.chat_service import (
+    ChatStreamJob,
+    ChatStreamManager,
+    format_conversation_markdown,
+)
 from llm_proxy.ui.sidebar import build_sidebar_context
 from llm_proxy.upstream import format_sse_event
+
+_SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+_TRUTHY_FORM_FLAGS = frozenset({"1", "true", "on", "yes"})
+
+
+def _is_form_flag_enabled(value: str | None) -> bool:
+    """Return True when an optional HTML form checkbox/flag value is enabled."""
+    return bool(value and value.strip().lower() in _TRUTHY_FORM_FLAGS)
 
 
 async def build_chat_context(
@@ -29,6 +43,7 @@ async def build_chat_context(
     chat_limit: int = 50,
     chat_query: str = "",
     status_cache: Any = None,
+    settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Assemble Chat panel template context with model options and conversation history."""
     instances, sidebar_ctx = await asyncio.gather(
@@ -67,6 +82,9 @@ async def build_chat_context(
         "model_options": model_options,
         "node_status_map": node_status_map,
         "mcp_servers": [s for s in await db.list_mcp_servers() if s.enabled and s.cached_tools],
+        "builtin_tool_options": (
+            available_builtin_tool_options(settings) if settings is not None else []
+        ),
     }
 
 
@@ -90,26 +108,26 @@ def register_chat_routes(
         limit: int = 50,
         q: str = "",
     ) -> HTMLResponse:
-        sidebar_ctx = await build_sidebar_context(
-            db,
-            chat_limit=limit,
-            chat_query=q,
-        )
-        conversations = sidebar_ctx["conversations"]
         active_notebook = (
             await db.get_notebook(active_notebook_id)
             if active_notebook_id is not None
             else None
         )
-        active_conv = None
-        if active_notebook is None:
-            active_conv = (
-                await db.get_conversation(active_id)
-                if active_id is not None
-                else (conversations[0] if conversations else None)
-            )
+        sidebar_ctx = await build_sidebar_context(
+            db,
+            active_notebook=active_notebook,
+            chat_limit=limit,
+            chat_query=q,
+        )
+        conversations = sidebar_ctx["conversations"]
+        nb_convs = sidebar_ctx["notebook_conversations"]
+        if active_id is not None:
+            active_conv = await db.get_conversation(active_id)
+        elif active_notebook is not None:
+            active_conv = nb_convs[0] if nb_convs else None
+        else:
+            active_conv = conversations[0] if conversations else None
         sidebar_ctx["active_conversation"] = active_conv
-        sidebar_ctx["active_notebook"] = active_notebook
         return templates.TemplateResponse(
             request=request,
             name="_sidebar_chats.html",
@@ -131,6 +149,7 @@ def register_chat_routes(
             conversation_id,
             mount_path=mount_path,
             status_cache=getattr(request.app.state, "status_cache", None),
+            settings=settings,
         )
         ctx["oob"] = True
         return templates.TemplateResponse(
@@ -163,6 +182,7 @@ def register_chat_routes(
             conv.id,
             mount_path=mount_path,
             status_cache=getattr(request.app.state, "status_cache", None),
+            settings=settings,
         )
         ctx["oob"] = True
         return templates.TemplateResponse(
@@ -181,13 +201,22 @@ def register_chat_routes(
         if cleaned_title:
             await db.update_conversation(conversation_id, title=cleaned_title)
         active_conv = await db.get_conversation(conversation_id)
-        sidebar_ctx = await build_sidebar_context(db, active_conversation=active_conv)
+        active_nb = (
+            await db.get_notebook(active_conv.notebook_id)
+            if active_conv is not None and active_conv.notebook_id is not None
+            else None
+        )
+        sidebar_ctx = await build_sidebar_context(
+            db,
+            active_conversation=active_conv,
+            active_notebook=active_nb,
+        )
         return templates.TemplateResponse(
             request=request,
             name="_sidebar_chats.html",
             context={
                 "mount_path": mount_path,
-                "active_tab": "chat",
+                "active_tab": "notebooks" if active_nb is not None else "chat",
                 **sidebar_ctx,
                 "oob": False,
             },
@@ -221,7 +250,9 @@ def register_chat_routes(
         message: str = Form(""),
         keep_awake: str | None = Form(None),
         mcp_servers: Annotated[list[str] | None, Form()] = None,
+        builtin_tools: Annotated[list[str] | None, Form()] = None,
         notebook_id: Annotated[str, Form()] = "",
+        fast_write_finish: Annotated[str | None, Form()] = None,
     ) -> StreamingResponse:
         user_text = message.strip()
         selected_instance, chosen_model = parse_model_selection(model)
@@ -324,7 +355,10 @@ def register_chat_routes(
                     temperature=temp_val,
                     keep_awake=keep_awake is not None,
                     mcp_servers=mcp_servers,
+                    builtin_tools=builtin_tools,
+                    actor=actor_from_request(request),
                     notebook_id=conv_notebook_id,
+                    fast_write_finish=_is_form_flag_enabled(fast_write_finish),
                 )
 
             job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
@@ -339,7 +373,11 @@ def register_chat_routes(
             finally:
                 job_ref.subscribers.discard(queue)
 
-        return StreamingResponse(_event_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _event_stream(),
+            media_type="text/event-stream",
+            headers=_SSE_HEADERS,
+        )
 
     async def _stream_existing_turn(
         request: Request,
@@ -351,6 +389,8 @@ def register_chat_routes(
         temperature: str,
         keep_awake: str | None,
         mcp_servers: list[str] | None = None,
+        builtin_tools: list[str] | None = None,
+        fast_write_finish: bool = False,
     ) -> StreamingResponse:
         """Create a fresh assistant message for an existing conversation and stream SSE."""
         try:
@@ -404,7 +444,10 @@ def register_chat_routes(
                     temperature=temp_val,
                     keep_awake=keep_awake is not None,
                     mcp_servers=mcp_servers,
+                    builtin_tools=builtin_tools,
+                    actor=actor_from_request(request),
                     notebook_id=conv.notebook_id,
+                    fast_write_finish=fast_write_finish,
                 )
 
             job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
@@ -418,7 +461,11 @@ def register_chat_routes(
             finally:
                 job_ref.subscribers.discard(queue)
 
-        return StreamingResponse(_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers=_SSE_HEADERS,
+        )
 
     @router.post("/chat/{conversation_id}/regenerate")
     async def chat_regenerate(
@@ -428,6 +475,7 @@ def register_chat_routes(
         system_prompt: str = Form(""),
         temperature: str = Form("0.7"),
         keep_awake: str | None = Form(None),
+        fast_write_finish: str | None = Form(None),
     ) -> StreamingResponse:
         conv = await db.get_conversation(conversation_id)
         if conv is None:
@@ -461,6 +509,7 @@ def register_chat_routes(
             system_prompt=system_prompt or conv.system_prompt,
             temperature=temperature,
             keep_awake=keep_awake,
+            fast_write_finish=_is_form_flag_enabled(fast_write_finish),
         )
 
     @router.post("/chat/{conversation_id}/messages/{message_id}/edit")
@@ -473,6 +522,7 @@ def register_chat_routes(
         system_prompt: str = Form(""),
         temperature: str = Form("0.7"),
         keep_awake: str | None = Form(None),
+        fast_write_finish: str | None = Form(None),
     ) -> StreamingResponse:
         user_text = message.strip()
         if not user_text:
@@ -511,6 +561,7 @@ def register_chat_routes(
             system_prompt=system_prompt or conv.system_prompt,
             temperature=temperature,
             keep_awake=keep_awake,
+            fast_write_finish=_is_form_flag_enabled(fast_write_finish),
         )
 
     @router.delete("/partials/chat/{conversation_id}/messages/{message_id}", response_class=HTMLResponse)
@@ -533,6 +584,7 @@ def register_chat_routes(
             conversation_id,
             mount_path=mount_path,
             status_cache=getattr(request.app.state, "status_cache", None),
+            settings=settings,
         )
         ctx["oob"] = True
         return templates.TemplateResponse(
@@ -582,31 +634,9 @@ def register_chat_routes(
                 headers={"Content-Disposition": f'attachment; filename="{slug}.json"'},
             )
 
-        lines = [f"# {conv.title}", ""]
-        if conv.model:
-            lines.append(f"- **Model:** `{conv.model}`")
-        lines.append(f"- **Temperature:** {conv.temperature}")
-        if conv.system_prompt.strip():
-            lines.extend(["", "## System Prompt", "", conv.system_prompt.strip()])
-        for m in messages:
-            role_label = "User" if m.role == "user" else "Assistant"
-            meta = f" ({m.model})" if m.model and m.role == "assistant" else ""
-            lines.extend(["", f"## {role_label}{meta}", ""])
-            if m.reasoning.strip():
-                lines.extend(
-                    [
-                        "<details>",
-                        "<summary>Reasoning</summary>",
-                        "",
-                        m.reasoning.strip(),
-                        "",
-                        "</details>",
-                        "",
-                    ]
-                )
-            lines.append(m.content)
+        markdown = format_conversation_markdown(conv, messages, include_reasoning=True)
         return Response(
-            content="\n".join(lines) + "\n",
+            content=markdown,
             media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{slug}.md"'},
         )
@@ -631,18 +661,45 @@ def register_chat_routes(
                 if (live_job is not None and len(live_job.reasoning) >= len(msg.reasoning))
                 else msg.reasoning
             )
+            initial_segments = (
+                list(live_job.segments)
+                if (live_job is not None and len(live_job.segments) >= len(msg.segments))
+                else list(msg.segments)
+            )
+            fallback_status = (
+                "Stopped"
+                if msg.status == "stopped"
+                else ("Error" if msg.status == "failed" else "Ready")
+            )
             yield format_sse_event(
                 "sync",
                 {
                     "id": msg.id,
                     "content": initial_content,
                     "reasoning": initial_reasoning,
+                    "segments": initial_segments,
                     "status": msg.status,
-                    "status_text": live_job.status_text if live_job is not None else "Ready",
+                    "status_text": live_job.status_text if live_job is not None else fallback_status,
                 },
             )
+            if live_job is not None:
+                if live_job.sources:
+                    yield format_sse_event("sources", {"sources": live_job.sources})
+                if live_job.pending_approval:
+                    yield format_sse_event("tool_approval", live_job.pending_approval)
             if sub is None:
-                yield format_sse_event("done", {"node_name": msg.node_name})
+                if msg.status == "failed":
+                    yield format_sse_event(
+                        "error", {"message": msg.content or "Chat request failed"}
+                    )
+                else:
+                    done_data: dict[str, Any] = {
+                        "node_name": msg.node_name,
+                        "stopped": msg.status == "stopped",
+                    }
+                    if live_job is not None and live_job.metrics_text:
+                        done_data["metrics_text"] = live_job.metrics_text
+                    yield format_sse_event("done", done_data)
                 return
 
             job, queue = sub
@@ -656,9 +713,37 @@ def register_chat_routes(
             finally:
                 job.subscribers.discard(queue)
 
-        return StreamingResponse(_resume(), media_type="text/event-stream")
+        return StreamingResponse(
+            _resume(),
+            media_type="text/event-stream",
+            headers=_SSE_HEADERS,
+        )
 
     @router.post("/chat/stop/{message_id}")
     async def chat_stop_generation(message_id: int) -> dict[str, bool]:
         stopped = await chat_manager.stop(message_id, db)
         return {"stopped": stopped}
+
+    @router.post("/chat/conversations/{conversation_id}/stop")
+    async def chat_stop_conversation(conversation_id: int) -> dict[str, bool]:
+        """Stop any running or orphaned streaming turns in a conversation."""
+        stopped = await chat_manager.stop_conversation(conversation_id, db)
+        return {"stopped": stopped}
+
+    @router.post("/chat/tool-approval/{approval_id}")
+    async def chat_tool_approval(
+        approval_id: str,
+        decision: str = Form("deny"),
+        feedback: str = Form(""),
+    ) -> dict[str, Any]:
+        """Approve, deny, or send revision feedback for a pending tool call."""
+        clean_feedback = feedback.strip()[:2000]
+        approved = decision.strip().lower() == "approve"
+        resolved = chat_manager.resolve_approval(
+            approval_id,
+            approved=approved,
+            feedback=clean_feedback,
+        )
+        if not resolved:
+            raise HTTPException(status_code=404, detail="Tool approval request not found")
+        return {"ok": True, "approved": approved, "feedback": clean_feedback}

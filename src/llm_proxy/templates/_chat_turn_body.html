@@ -1,0 +1,49 @@
+{% macro render_assistant_body(msg) -%}
+  {% if msg.segments %}
+    {% set ns = namespace(think_idx=0, has_prose=false) %}
+    {% for seg in msg.segments %}
+      {% if seg.type == 'thinking' and seg.text %}
+        {% set ns.think_idx = ns.think_idx + 1 %}
+        <details class="chat-thinking">
+          <summary>Thinking{% if ns.think_idx > 1 %} ({{ ns.think_idx }}){% endif %}</summary>
+          <pre class="chat-thinking-body">{{ seg.text }}</pre>
+        </details>
+      {% elif seg.type == 'content' %}
+        {% set ns.has_prose = true %}
+        <div class="chat-prose" data-raw-markdown>{{ seg.text }}</div>
+      {% elif seg.type == 'approval' %}
+        <div class="chat-approval-card" data-approval-id="{{ seg.approval_id or '' }}">
+          <div class="chat-approval-title">Approve tool: {{ seg.name or 'tool' }}</div>
+          {% if seg.preview %}
+            <pre class="chat-approval-preview">{% if seg.is_diff %}{% for dline in seg.preview.splitlines() %}<div class="diff-line{% if dline.startswith('+++') or dline.startswith('---') or dline.startswith('@@') %} diff-hunk{% elif dline.startswith('+') %} diff-add{% elif dline.startswith('-') %} diff-del{% endif %}">{{ dline }}</div>{% endfor %}{% else %}{{ seg.preview }}{% endif %}</pre>
+          {% endif %}
+          <div class="chat-approval-actions">
+            {% if seg.status == 'approved' %}
+              <span class="badge badge-healthy">Approved</span>
+            {% elif seg.status == 'feedback' %}
+              <span class="badge badge-waking">Feedback sent</span>
+              {% if seg.feedback %}
+                <span class="chat-approval-feedback-note">{{ seg.feedback }}</span>
+              {% endif %}
+            {% elif seg.status == 'denied' %}
+              <span class="badge badge-sleeping">Denied</span>
+            {% else %}
+              <span class="badge badge-waking">Pending</span>
+            {% endif %}
+          </div>
+        </div>
+      {% elif seg.type == 'metrics' and seg.text %}
+        <div class="chat-turn-metrics">{{ seg.text }}</div>
+      {% endif %}
+    {% endfor %}
+    {% if msg.status == 'streaming' and not ns.has_prose %}
+      <div class="chat-prose" data-raw-markdown></div>
+    {% endif %}
+  {% else %}
+    <details class="chat-thinking" {% if not msg.reasoning %}style="display: none;"{% endif %}>
+      <summary>Thinking</summary>
+      <pre class="chat-thinking-body">{{ msg.reasoning }}</pre>
+    </details>
+    <div class="chat-prose" data-raw-markdown>{{ msg.content }}</div>
+  {% endif %}
+{%- endmacro %}

@@ -369,3 +369,103 @@ async def test_node_and_instance_validation_rejects_ssrf_and_flag_injection(
             },
         )
         assert allowed_loopback.status_code == 200
+
+
+async def test_instances_api_full_crud_and_error_paths(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+    auth_headers: dict[str, str],
+) -> None:
+    """Instances REST API covers create, list/filter, get, update, secret preservation/clear, sync, delete, and 404s."""
+    async with _client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    ) as client:
+        created = await client.put(
+            "/api/instances/vllm-main",
+            headers=auth_headers,
+            json={
+                "node_name": "gpu-1",
+                "model_name": "qwen-32b",
+                "llm_base_url": "http://192.168.1.150:8000",
+                "api_key": "inst-secret-1",
+            },
+        )
+        assert created.status_code == 200
+        assert created.json()["has_api_key"] is True
+        assert await fake_db.get_instance_api_key("vllm-main") == "inst-secret-1"
+
+        orphan = await client.put(
+            "/api/instances/orphan",
+            headers=auth_headers,
+            json={
+                "node_name": "no-such-node",
+                "llm_base_url": "http://192.168.1.150:8000",
+            },
+        )
+        assert orphan.status_code == 404
+
+        listed_all = await client.get("/api/instances", headers=auth_headers)
+        assert listed_all.status_code == 200
+        assert any(i["instance_name"] == "vllm-main" for i in listed_all.json())
+
+        listed_filtered = await client.get("/api/instances?node_name=gpu-1", headers=auth_headers)
+        assert listed_filtered.status_code == 200
+        assert [i["instance_name"] for i in listed_filtered.json()] == ["vllm-main"]
+
+        fetched = await client.get("/api/instances/vllm-main", headers=auth_headers)
+        assert fetched.status_code == 200
+        assert fetched.json()["model_name"] == "qwen-32b"
+        assert (await client.get("/api/instances/missing", headers=auth_headers)).status_code == 404
+
+        updated = await client.put(
+            "/api/instances/vllm-main",
+            headers=auth_headers,
+            json={
+                "node_name": "gpu-1",
+                "model_name": "qwen-32b",
+                "llm_base_url": "http://192.168.1.150:8001",
+                "enabled": False,
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["llm_base_url"] == "http://192.168.1.150:8001"
+        assert updated.json()["enabled"] is False
+        assert updated.json()["has_api_key"] is True
+        assert await fake_db.get_instance_api_key("vllm-main") == "inst-secret-1"
+
+        cleared = await client.put(
+            "/api/instances/vllm-main",
+            headers=auth_headers,
+            json={
+                "node_name": "gpu-1",
+                "model_name": "qwen-32b",
+                "llm_base_url": "http://192.168.1.150:8001",
+                "api_key": "",
+            },
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["has_api_key"] is False
+        assert await fake_db.get_instance_api_key("vllm-main") == ""
+
+        synced = await client.post("/api/instances/vllm-main/sync", headers=auth_headers)
+        assert synced.status_code == 200
+        assert "synced" in synced.json()
+        assert (
+            await client.post("/api/instances/missing/sync", headers=auth_headers)
+        ).status_code == 404
+
+        deleted = await client.delete("/api/instances/vllm-main", headers=auth_headers)
+        assert deleted.status_code == 204
+        assert (await client.get("/api/instances/vllm-main", headers=auth_headers)).status_code == 404
+        assert (
+            await client.delete("/api/instances/vllm-main", headers=auth_headers)
+        ).status_code == 404
+
+        events = await fake_db.list_audit_events(limit=20)
+        actions = {e.action for e in events}
+        assert {"instance.upsert", "instance.delete"}.issubset(actions)

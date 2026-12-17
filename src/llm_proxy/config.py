@@ -2,6 +2,7 @@
 
 import ipaddress
 import logging
+from typing import Literal
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -51,6 +52,19 @@ class Settings(BaseSettings):
     memory_embedding_model: str = ""
     memory_top_k: int = 5
     memory_max_chars: int = 8000
+    notebook_smart_chunking_mode: Literal["auto", "manual", "off"] = "auto"
+    notebook_chunking_model: str = ""
+    notebook_smart_chunk_window_tokens: int = 4000
+    notebook_full_context_max_tokens: int = 2000
+    agent_workspace_root: str = ""
+    agent_allow_terminal: bool = False
+    agent_require_tool_approval: bool = True
+    agent_command_timeout_seconds: float = 30.0
+    web_search_provider: Literal["none", "duckduckgo", "searxng", "brave", "tavily"] = "brave"
+    web_search_url: str = ""
+    web_search_api_key: str = ""
+    web_search_cache_ttl_seconds: int = 300
+    web_search_cache_max_entries: int = 128
 
     @field_validator("llm_proxy_port")
     @classmethod
@@ -73,6 +87,9 @@ class Settings(BaseSettings):
         "mcp_max_tool_rounds",
         "memory_top_k",
         "memory_max_chars",
+        "notebook_smart_chunk_window_tokens",
+        "web_search_cache_ttl_seconds",
+        "web_search_cache_max_entries",
     )
     @classmethod
     def _validate_positive_int(cls, value: int) -> int:
@@ -80,14 +97,18 @@ class Settings(BaseSettings):
             raise ValueError("Timing, concurrency, and buffer settings must be >= 1")
         return value
 
-    @field_validator("mcp_tool_timeout_seconds")
+    @field_validator("mcp_tool_timeout_seconds", "agent_command_timeout_seconds")
     @classmethod
     def _validate_mcp_tool_timeout(cls, value: float) -> float:
         if value <= 0.0:
-            raise ValueError("mcp_tool_timeout_seconds must be > 0")
+            raise ValueError("Tool timeout seconds must be > 0")
         return value
 
-    @field_validator("rate_limit_api_per_minute", "rate_limit_ui_per_minute")
+    @field_validator(
+        "rate_limit_api_per_minute",
+        "rate_limit_ui_per_minute",
+        "notebook_full_context_max_tokens",
+    )
     @classmethod
     def _validate_rate_limit(cls, value: int) -> int:
         if value < 0:

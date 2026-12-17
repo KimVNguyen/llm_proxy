@@ -1,52 +1,61 @@
-"""Notebooks document extraction (MD/TXT/PDF), chunking, and Hybrid RRF retrieval."""
+"""Notebooks ingestion, Stage 2 LLM indexing, and Hybrid RRF retrieval."""
 
-import io
+import json
 import logging
 import math
-import re
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
 import httpx
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
 
 from llm_proxy.config import Settings
 from llm_proxy.models import (
+    ChatConversation,
+    ConversationNotFoundError,
+    LLMProxyError,
+    NotebookChunkInput,
     NotebookChunkRecord,
+    NotebookIndexingStatus,
+    NotebookNotFoundError,
     NotebookSourceCreateRequest,
     NotebookSourceRecord,
-    NotebookSourceType,
+    format_conversation_markdown,
 )
-from llm_proxy.protocols import DatabaseProtocol
+from llm_proxy.notebooks_chunking import (
+    _MAX_CHUNKS_PER_UPLOAD,
+    _MAX_EXTRACTED_CHARS,
+    AtomicBlock,
+    _estimate_chunk_tokens,
+    build_structural_chunks,
+    chunk_document_text,
+    extract_text_from_upload,
+    parse_atomic_blocks,
+)
+from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 
 logger = logging.getLogger(__name__)
-_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
-_MAX_CHUNKS_PER_UPLOAD = 200
-_MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MiB for PDFs / docs
-_MAX_PDF_PAGES = 200
-_MAX_EXTRACTED_CHARS = 500_000
-_TEXT_EXTS = frozenset({".txt", ".md", ".markdown", ".rst", ""})
-_FORBIDDEN_MAGIC_PREFIXES = (
-    b"MZ",  # Windows PE/EXE/DLL
-    b"\x7fELF",  # Linux ELF binary
-    b"\xca\xfe\xba\xbe",  # Mach-O / Java class
-    b"\xcf\xfa\xed\xfe",  # Mach-O 64-bit
-    b"PK\x03\x04",  # ZIP / JAR / Office macro container
-    b"%!PS",  # PostScript
-    b"#!",  # Shell/script shebang
-)
-_DANGEROUS_PDF_TOKENS = (
-    b"/JavaScript",
-    b"/JS",
-    b"/Launch",
-    b"/EmbeddedFile",
-    b"/OpenAction",
-    b"/AA",
-    b"/RichMedia",
-)
-_CONTROL_BYTES_RE = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+__all__ = [
+    "AtomicBlock",
+    "build_structural_chunks",
+    "chunk_document_text",
+    "compute_rrf_score",
+    "cosine_similarity",
+    "extract_text_from_upload",
+    "fetch_query_embedding",
+    "format_notebook_prompt_block",
+    "index_notebook_source_job",
+    "ingest_source_to_notebook",
+    "llm_logical_chunk_blocks",
+    "maybe_enqueue_notebook_index",
+    "parse_atomic_blocks",
+    "save_conversation_as_notebook_source",
+    "select_notebook_context",
+    "select_notebook_prompt_context",
+    "select_notebook_studio_context",
+]
 
 
 def compute_rrf_score(ranks: Sequence[int | None], *, k: int = 60) -> float:
@@ -64,134 +73,6 @@ def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
     return dot / (norm_a * norm_b)
-
-
-def extract_text_from_upload(
-    raw_bytes: bytes,
-    *,
-    filename: str = "",
-) -> tuple[str, NotebookSourceType]:
-    """Validate and extract UTF-8 text from a .txt, .md, or .pdf upload with malware guards."""
-    if not raw_bytes:
-        raise ValueError("Uploaded source cannot be empty")
-    if len(raw_bytes) > _MAX_UPLOAD_BYTES:
-        raise ValueError("Uploaded source exceeds 5 MiB size limit")
-
-    if filename and (
-        "\x00" in filename
-        or len(filename) > 255
-        or "/" in filename
-        or "\\" in filename
-        or ".." in filename
-    ):
-        raise ValueError("Invalid upload filename")
-
-    if any(raw_bytes.startswith(prefix) for prefix in _FORBIDDEN_MAGIC_PREFIXES):
-        raise ValueError("Executable, archive, or script payloads are not allowed")
-
-    ext = Path(filename).suffix.lower() if filename else ""
-    if ext == ".pdf":
-        if b"%PDF-" not in raw_bytes[:1024]:
-            raise ValueError("Invalid PDF header")
-        if any(token in raw_bytes for token in _DANGEROUS_PDF_TOKENS):
-            raise ValueError("PDF contains disallowed active content (JavaScript, Launch, or EmbeddedFile)")
-        try:
-            reader = PdfReader(io.BytesIO(raw_bytes))
-            if len(reader.pages) > _MAX_PDF_PAGES:
-                raise ValueError(f"PDF exceeds maximum {_MAX_PDF_PAGES} page limit")
-            pages: list[str] = []
-            total_chars = 0
-            for page in reader.pages:
-                page_txt = (page.extract_text() or "").strip()
-                if page_txt:
-                    total_chars += len(page_txt)
-                    if total_chars > _MAX_EXTRACTED_CHARS:
-                        raise ValueError("Extracted PDF text exceeds maximum allowed size")
-                    pages.append(page_txt)
-            text = "\n\n".join(pages).strip()
-        except ValueError:
-            raise
-        except (PdfReadError, OSError) as exc:
-            raise ValueError("Failed to parse PDF document") from exc
-        if not text:
-            raise ValueError("Uploaded PDF contains no extractable text")
-        return text, "pdf"
-
-    if ext not in _TEXT_EXTS:
-        raise ValueError("Only .txt, .md, .markdown, .rst, and .pdf sources are supported")
-    if _CONTROL_BYTES_RE.search(raw_bytes):
-        raise ValueError("Text source contains disallowed binary or control bytes")
-    try:
-        text = raw_bytes.decode("utf-8").strip()
-    except UnicodeDecodeError as exc:
-        raise ValueError("Uploaded document must be valid UTF-8 text") from exc
-    if len(text) > _MAX_EXTRACTED_CHARS:
-        raise ValueError("Uploaded document exceeds maximum extracted text limit")
-    if not text:
-        raise ValueError("Uploaded document contains no text to index")
-    source_type: NotebookSourceType = "markdown" if ext in {".md", ".markdown"} else "text"
-    return text, source_type
-
-
-def chunk_document_text(
-    base_title: str,
-    text: str,
-    *,
-    max_chars: int = 1000,
-    overlap: int = 150,
-) -> list[tuple[str, str]]:
-    """Split a document by Markdown headings and paragraphs into overlapping RAG chunks."""
-    cleaned = text.strip()
-    if not cleaned:
-        return []
-    safe_title = base_title.strip() or "Source"
-    safe_max = max(200, max_chars)
-    safe_overlap = max(0, min(overlap, safe_max // 2))
-
-    sections: list[tuple[str, list[str]]] = []
-    cur_heading = ""
-    cur_lines: list[str] = []
-    for line in cleaned.splitlines():
-        match = _HEADING_RE.match(line.strip())
-        if match:
-            if cur_lines:
-                sections.append((cur_heading, cur_lines))
-                cur_lines = []
-            cur_heading = match.group(2).strip()
-        else:
-            cur_lines.append(line)
-    if cur_lines:
-        sections.append((cur_heading, cur_lines))
-
-    chunks: list[tuple[str, str]] = []
-    for heading, lines in sections:
-        body = "\n".join(lines).strip()
-        if not body:
-            continue
-        sec_title = f"{safe_title} — {heading}" if heading else safe_title
-        if len(body) <= safe_max:
-            chunks.append((sec_title, body))
-        else:
-            start = 0
-            part = 1
-            while start < len(body) and len(chunks) < _MAX_CHUNKS_PER_UPLOAD:
-                end = min(len(body), start + safe_max)
-                if end < len(body):
-                    split_at = body.rfind("\n", start + safe_max // 2, end)
-                    if split_at == -1:
-                        split_at = body.rfind(" ", start + safe_max // 2, end)
-                    if split_at > start:
-                        end = split_at
-                piece = body[start:end].strip()
-                if piece:
-                    chunks.append((f"{sec_title} (part {part})", piece))
-                    part += 1
-                if end >= len(body):
-                    break
-                start = max(start + 1, end - safe_overlap)
-        if len(chunks) >= _MAX_CHUNKS_PER_UPLOAD:
-            break
-    return chunks[:_MAX_CHUNKS_PER_UPLOAD]
 
 
 async def ingest_source_to_notebook(
@@ -214,6 +95,387 @@ async def ingest_source_to_notebook(
             enabled=True,
         ),
     )
+
+
+async def save_conversation_as_notebook_source(
+    db: DatabaseProtocol,
+    *,
+    notebook_id: int,
+    conversation_id: int,
+) -> tuple[ChatConversation, NotebookSourceRecord]:
+    """Snapshot a chat conversation's transcript as an indexed Markdown source in a Notebook."""
+    nb = await db.get_notebook(notebook_id)
+    if nb is None:
+        raise NotebookNotFoundError(f"Notebook {notebook_id} not found")
+    conv = await db.get_conversation(conversation_id)
+    if conv is None:
+        raise ConversationNotFoundError(f"Conversation {conversation_id} not found")
+    messages = await db.list_chat_messages(conversation_id)
+    if not any(msg.content.strip() for msg in messages):
+        raise ValueError("Conversation has no messages to save as a source")
+    transcript = format_conversation_markdown(conv, messages, include_reasoning=False).strip()
+    transcript = transcript[:_MAX_EXTRACTED_CHARS]
+    base_title = conv.title.strip() or f"Chat #{conv.id}"
+    source_title = f"Chat: {base_title}"[:120]
+    saved = await db.add_notebook_source(
+        notebook_id,
+        NotebookSourceCreateRequest(
+            title=source_title,
+            content=transcript,
+            source_type="markdown",
+            enabled=True,
+            origin_conversation_id=conversation_id,
+        ),
+    )
+    return conv, saved
+
+
+def _extract_json_array(raw: str) -> list[dict[str, Any]] | None:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 2 and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    start_idx = text.find("[")
+    end_idx = text.rfind("]")
+    if start_idx == -1 or end_idx <= start_idx:
+        return None
+    try:
+        parsed = json.loads(text[start_idx : end_idx + 1])
+    except ValueError:
+        return None
+    if not isinstance(parsed, list):
+        return None
+    return [item for item in parsed if isinstance(item, dict)]
+
+
+async def llm_logical_chunk_blocks(
+    base_title: str,
+    text: str,
+    *,
+    client: httpx.AsyncClient,
+    target_url: str,
+    headers: dict[str, str],
+    upstream_model: str,
+    window_tokens: int = 4000,
+) -> list[NotebookChunkInput] | None:
+    """Group atomic blocks at logical topic boundaries via index-only LLM span selection."""
+    blocks = parse_atomic_blocks(text)
+    if not blocks:
+        return None
+
+    safe_title = base_title.strip() or "Source"
+    safe_window = max(500, window_tokens)
+    windows: list[list[AtomicBlock]] = []
+    cur_win: list[AtomicBlock] = []
+    cur_tok = 0
+    for blk in blocks:
+        if cur_win and cur_tok + blk.token_count > safe_window:
+            windows.append(cur_win)
+            cur_win = [blk]
+            cur_tok = blk.token_count
+        else:
+            cur_win.append(blk)
+            cur_tok += blk.token_count
+    if cur_win:
+        windows.append(cur_win)
+
+    result_chunks: list[NotebookChunkInput] = []
+    for win in windows:
+        first_id = win[0].block_id
+        last_id = win[-1].block_id
+        block_map = {b.block_id: b for b in win}
+        prompt_blocks = "\n\n".join(
+            f"[B{b.block_id}] ({b.heading_path or 'Body'})\n{b.text}" for b in win
+        )
+        payload: dict[str, Any] = {
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You segment documents into logical topic chunks using ONLY block IDs. "
+                        "Return strictly a JSON array of objects with keys: "
+                        '"start" (int), "end" (int), "title" (short topic title), '
+                        '"summary" (1-2 sentence retrieval context summary). '
+                        f"Every block ID from {first_id} to {last_id} must be covered contiguously "
+                        "without rewriting any source text."
+                    ),
+                },
+                {"role": "user", "content": prompt_blocks},
+            ],
+            "stream": False,
+            "temperature": 0.1,
+        }
+        if upstream_model:
+            payload["model"] = upstream_model
+
+        try:
+            resp = await client.post(target_url, headers=headers, json=payload, timeout=90.0)
+            if resp.status_code >= 400:
+                return None
+            data = resp.json()
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+
+        choices = data.get("choices") if isinstance(data, dict) else None
+        msg = choices[0].get("message") if isinstance(choices, list) and choices else None
+        raw_content = str(msg.get("content", "") if isinstance(msg, dict) else "")
+        spans = _extract_json_array(raw_content)
+        if not spans:
+            return None
+
+        # Normalize, sort, clamp, and repair any skipped block IDs in [first_id..last_id]
+        parsed_spans: list[tuple[int, int, str, str]] = []
+        for sp in spans:
+            try:
+                s_id = max(first_id, min(last_id, int(sp["start"])))
+                e_id = max(s_id, min(last_id, int(sp["end"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+            sp_title = str(sp.get("title", "")).strip()
+            sp_summary = str(sp.get("summary", "")).strip()
+            parsed_spans.append((s_id, e_id, sp_title, sp_summary))
+
+        if not parsed_spans:
+            return None
+        parsed_spans.sort(key=lambda item: (item[0], item[1]))
+
+        cursor = first_id
+        for s_id, e_id, sp_title, sp_summary in parsed_spans:
+            if s_id > cursor:
+                gap_blocks = [block_map[bid] for bid in range(cursor, s_id) if bid in block_map]
+                if gap_blocks:
+                    gap_body = "\n\n".join(b.text for b in gap_blocks).strip()
+                    if gap_body:
+                        heading = gap_blocks[0].heading_path
+                        result_chunks.append(
+                            NotebookChunkInput(
+                                title=(f"{safe_title} — {heading}" if heading else safe_title)[:240],
+                                content=gap_body,
+                                heading_path=heading[:240],
+                                token_count=_estimate_chunk_tokens(gap_body),
+                                start_char=gap_blocks[0].start_char,
+                                end_char=gap_blocks[-1].end_char,
+                            )
+                        )
+            eff_start = max(s_id, cursor)
+            if eff_start > e_id:
+                continue
+            span_blocks = [
+                block_map[bid] for bid in range(eff_start, e_id + 1) if bid in block_map
+            ]
+            if span_blocks:
+                span_body = "\n\n".join(b.text for b in span_blocks).strip()
+                if span_body:
+                    heading = span_blocks[0].heading_path
+                    chunk_title = f"{safe_title} — {sp_title}" if sp_title else safe_title
+                    result_chunks.append(
+                        NotebookChunkInput(
+                            title=chunk_title[:240],
+                            content=span_body,
+                            context_summary=sp_summary[:500],
+                            heading_path=heading[:240],
+                            token_count=_estimate_chunk_tokens(span_body),
+                            start_char=span_blocks[0].start_char,
+                            end_char=span_blocks[-1].end_char,
+                        )
+                    )
+            cursor = e_id + 1
+
+        if cursor <= last_id:
+            tail_blocks = [block_map[bid] for bid in range(cursor, last_id + 1) if bid in block_map]
+            if tail_blocks:
+                tail_body = "\n\n".join(b.text for b in tail_blocks).strip()
+                if tail_body:
+                    heading = tail_blocks[0].heading_path
+                    result_chunks.append(
+                        NotebookChunkInput(
+                            title=(f"{safe_title} — {heading}" if heading else safe_title)[:240],
+                            content=tail_body,
+                            heading_path=heading[:240],
+                            token_count=_estimate_chunk_tokens(tail_body),
+                            start_char=tail_blocks[0].start_char,
+                            end_char=tail_blocks[-1].end_char,
+                        )
+                    )
+
+    return result_chunks[:_MAX_CHUNKS_PER_UPLOAD] if result_chunks else None
+
+
+async def _embed_texts_batch(
+    texts: list[str],
+    *,
+    db: DatabaseProtocol,
+    settings: Settings,
+    http_client: httpx.AsyncClient,
+) -> list[list[float]] | None:
+    model_name = settings.memory_embedding_model.strip()
+    if not model_name or not texts:
+        return None
+    instances = await db.list_instances()
+    target_inst = next(
+        (
+            inst
+            for inst in instances
+            if inst.enabled and (inst.model_name == model_name or model_name in inst.models)
+        ),
+        None,
+    )
+    if target_inst is None:
+        return None
+    api_key = await db.get_instance_api_key(target_inst.instance_name)
+    url = f"{target_inst.llm_base_url.rstrip('/')}/v1/embeddings"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        resp = await http_client.post(
+            url,
+            headers=headers,
+            json={"model": model_name, "input": [t[:4000] for t in texts]},
+            timeout=30.0,
+        )
+        if resp.status_code >= 400:
+            return None
+        parsed = resp.json()
+        data = parsed.get("data", []) if isinstance(parsed, dict) else []
+        if not isinstance(data, list) or len(data) != len(texts):
+            return None
+        vectors: list[list[float]] = []
+        for item in sorted(
+            [d for d in data if isinstance(d, dict)],
+            key=lambda d: int(d.get("index", 0)),
+        ):
+            vec = item.get("embedding")
+            if not isinstance(vec, list) or not vec:
+                return None
+            floats = [float(x) for x in vec]
+            if not all(math.isfinite(f) for f in floats):
+                return None
+            vectors.append(floats)
+        return vectors if len(vectors) == len(texts) else None
+    except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
+        logger.debug("Batch embedding failed: %s", type(exc).__name__)
+        return None
+
+
+async def maybe_enqueue_notebook_index(
+    app_state: Any,
+    db: DatabaseProtocol,
+    settings: Settings,
+    *,
+    notebook_id: int,
+    source_id: int,
+    force: bool = False,
+) -> bool:
+    """Enqueue background smart chunking/embedding if configured and enqueue hook is available."""
+    mode = getattr(settings, "notebook_smart_chunking_mode", "auto")
+    if not force and mode != "auto":
+        return False
+    if mode == "off" and not force:
+        return False
+    enqueue_fn = getattr(app_state, "notebook_index_enqueue_fn", None)
+    if enqueue_fn is None:
+        return False
+    await db.set_notebook_source_indexing_status(notebook_id, source_id, "refining")
+    await enqueue_fn(notebook_id, source_id)
+    return True
+
+
+async def index_notebook_source_job(
+    notebook_id: int,
+    source_id: int,
+    *,
+    db: DatabaseProtocol,
+    power_manager: PowerManagerProtocol,
+    http_client: httpx.AsyncClient,
+    settings: Settings,
+) -> NotebookIndexingStatus:
+    """Wake target GPU if needed, run LLM logical chunking + embeddings, and swap chunks."""
+    from llm_proxy.db import NodeSelector
+    from llm_proxy.dispatch import acquire_and_prepare_upstream
+
+    source = await db.get_notebook_source(notebook_id, source_id)
+    if source is None:
+        return "failed"
+
+    await db.set_notebook_source_indexing_status(notebook_id, source_id, "refining")
+    selector = NodeSelector(db)
+    requested_model = settings.notebook_chunking_model.strip() or None
+    stack = AsyncExitStack()
+    final_status: NotebookIndexingStatus = "ready_fast"
+
+    try:
+        try:
+            node, instance = await selector.select_target(model=requested_model)
+        except LLMProxyError:
+            await db.set_notebook_source_indexing_status(notebook_id, source_id, "ready_fast")
+            return "ready_fast"
+
+        prepared = await acquire_and_prepare_upstream(
+            stack,
+            db=db,
+            power_manager=power_manager,
+            node=node,
+            instance=instance,
+            path="/v1/chat/completions",
+            model=requested_model or "",
+            lease_owner="notebook-indexer",
+            use_memory_queue=True,
+        )
+        target = prepared.target
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if target.auth_header:
+            headers["Authorization"] = target.auth_header
+
+        smart_chunks = await llm_logical_chunk_blocks(
+            source.title,
+            source.content,
+            client=http_client,
+            target_url=target.target_url,
+            headers=headers,
+            upstream_model=target.upstream_model,
+            window_tokens=settings.notebook_smart_chunk_window_tokens,
+        )
+        if smart_chunks:
+            persisted = await db.replace_notebook_chunks(
+                notebook_id,
+                source_id,
+                smart_chunks,
+                chunking_mode="llm_logical",
+                indexing_status="ready_smart",
+            )
+            final_status = "ready_smart"
+        else:
+            await db.set_notebook_source_indexing_status(notebook_id, source_id, "failed")
+            persisted = await db.list_notebook_chunks(notebook_id, source_id=source_id)
+            final_status = "failed"
+
+        if persisted and settings.memory_embedding_model.strip():
+            texts = [
+                f"{ch.title}\n{ch.context_summary}\n{ch.content}".strip() for ch in persisted
+            ]
+            vectors = await _embed_texts_batch(
+                texts, db=db, settings=settings, http_client=http_client
+            )
+            if vectors:
+                for ch, vec in zip(persisted, vectors, strict=True):
+                    await db.set_notebook_chunk_embedding(ch.id, vec)
+        return final_status
+    except (httpx.HTTPError, LLMProxyError, ValueError, RuntimeError, OSError) as exc:
+        logger.warning(
+            "Smart indexing failed for notebook=%s source=%s (%s)",
+            notebook_id,
+            source_id,
+            type(exc).__name__,
+        )
+        await db.set_notebook_source_indexing_status(notebook_id, source_id, "failed")
+        return "failed"
+    finally:
+        await stack.aclose()
 
 
 async def fetch_query_embedding(
@@ -274,15 +536,10 @@ async def select_notebook_context(
     settings: Settings,
     http_client: httpx.AsyncClient | None = None,
 ) -> list[NotebookChunkRecord]:
-    """Select relevant chunks from enabled sources in a Notebook using Hybrid RRF."""
+    """Select relevant chunks from enabled sources in a Notebook using SQL Hybrid RRF."""
     sources = await db.list_notebook_sources(notebook_id)
     enabled_sources = {s.id: s for s in sources if s.enabled}
     if not enabled_sources:
-        return []
-
-    all_chunks = await db.list_notebook_chunks(notebook_id)
-    candidates = {c.id: c for c in all_chunks if c.source_id in enabled_sources}
-    if not candidates:
         return []
 
     lexical_hits = await db.search_notebook_chunks_lexical(
@@ -290,11 +547,12 @@ async def select_notebook_context(
         query,
         limit=max(20, settings.memory_top_k * 4),
     )
-    lexical_ranks: dict[int, int] = {
-        chunk.id: idx + 1
-        for idx, (chunk, _score) in enumerate(lexical_hits)
-        if chunk.source_id in enabled_sources
-    }
+    lexical_ranks: dict[int, int] = {}
+    candidates: dict[int, NotebookChunkRecord] = {}
+    for idx, (chunk, _score) in enumerate(lexical_hits):
+        if chunk.source_id in enabled_sources:
+            candidates[chunk.id] = chunk
+            lexical_ranks[chunk.id] = idx + 1
 
     query_vec = await fetch_query_embedding(
         query=query,
@@ -304,25 +562,36 @@ async def select_notebook_context(
     )
     semantic_ranks: dict[int, int] = {}
     if query_vec is not None:
-        sim_scores: list[tuple[int, float]] = []
+        vec_hits = await db.search_notebook_chunks_vector(
+            notebook_id,
+            query_vec,
+            limit=max(20, settings.memory_top_k * 4),
+        )
+        rank_counter = 1
+        for chunk, sim in vec_hits:
+            if chunk.source_id in enabled_sources and sim >= 0.25:
+                candidates[chunk.id] = chunk
+                semantic_ranks[chunk.id] = rank_counter
+                rank_counter += 1
+
+    if not candidates:
+        # Broad-query fallback: return the lead chunk of each enabled source
+        all_chunks = await db.list_notebook_chunks(notebook_id)
+        seen_src: set[int] = set()
+        fallback_chunks: list[NotebookChunkRecord] = []
+        for ch in all_chunks:
+            if ch.source_id in enabled_sources and ch.source_id not in seen_src:
+                seen_src.add(ch.source_id)
+                fallback_chunks.append(ch)
+        top_chunks = fallback_chunks[: settings.memory_top_k]
+    else:
+        scored: list[tuple[NotebookChunkRecord, float]] = []
         for chunk_id, chunk in candidates.items():
-            if chunk.embedding:
-                sim = cosine_similarity(query_vec, chunk.embedding)
-                if sim >= 0.25:
-                    sim_scores.append((chunk_id, sim))
-        sim_scores.sort(key=lambda item: (-item[1], item[0]))
-        semantic_ranks = {
-            chunk_id: idx + 1 for idx, (chunk_id, _sim) in enumerate(sim_scores)
-        }
-
-    scored: list[tuple[NotebookChunkRecord, float]] = []
-    for chunk_id, chunk in candidates.items():
-        ranks = [lexical_ranks.get(chunk_id), semantic_ranks.get(chunk_id)]
-        if any(r is not None for r in ranks):
-            scored.append((chunk, compute_rrf_score(ranks)))
-
-    scored.sort(key=lambda item: (-item[1], item[0].source_id, item[0].chunk_index))
-    top_chunks = [chunk for chunk, _score in scored[: settings.memory_top_k]]
+            ranks = [lexical_ranks.get(chunk_id), semantic_ranks.get(chunk_id)]
+            if any(r is not None for r in ranks):
+                scored.append((chunk, compute_rrf_score(ranks)))
+        scored.sort(key=lambda item: (-item[1], item[0].source_id, item[0].chunk_index))
+        top_chunks = [chunk for chunk, _score in scored[: settings.memory_top_k]]
 
     selected: list[NotebookChunkRecord] = []
     used_chars = 0
@@ -335,6 +604,120 @@ async def select_notebook_context(
     return selected
 
 
+_NOTEBOOK_SOURCES_PROMPT_HEADER = (
+    "Notebook Sources (answer using these sources and cite them inline as [1], [2], etc.; "
+    "use source_id=N when calling read_notebook_source or patch_notebook_source):\n"
+)
+
+_NOTEBOOK_FULL_SOURCES_PROMPT_HEADER = (
+    "Notebook Sources (COMPLETE verbatim text with line numbers is already provided below; "
+    "cite inline as [1], [2], etc.; use source_id=N and start_line/end_line, edits[], or "
+    "replace_all=true when calling patch_notebook_source; do NOT call read_notebook_source "
+    "for sources already shown in full below):\n"
+)
+
+
+def _number_source_lines(content: str) -> str:
+    """Prefix each source line with its 1-based line number for direct line-range patching."""
+    if not content:
+        return ""
+    return "\n".join(f"{idx}: {line}" for idx, line in enumerate(content.splitlines(), start=1))
+
+
+def _format_full_sources_block(
+    sources: list[NotebookSourceRecord],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Format complete enabled Notebook sources with line numbers for full-context mode."""
+    if not sources:
+        return "", []
+    blocks: list[str] = []
+    sources_meta: list[dict[str, Any]] = []
+    for idx, src in enumerate(sources, start=1):
+        blocks.append(f"[{idx}] {src.title} (source_id={src.id})\n{_number_source_lines(src.content)}")
+        sources_meta.append(
+            {
+                "index": idx,
+                "title": src.title,
+                "source_id": src.id,
+                "snippet": src.content[:240],
+                "full_context": True,
+            }
+        )
+    prompt = _NOTEBOOK_FULL_SOURCES_PROMPT_HEADER + "\n\n".join(blocks)
+    return prompt, sources_meta
+
+
+async def select_notebook_prompt_context(
+    *,
+    db: DatabaseProtocol,
+    notebook_id: int,
+    query: str,
+    context_length: int,
+    settings: Settings,
+    http_client: httpx.AsyncClient | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Adaptively inject full sources when within context budget, or fall back to Hybrid RRF."""
+    enabled_sources = [s for s in await db.list_notebook_sources(notebook_id) if s.enabled]
+    if not enabled_sources:
+        return "", []
+    total_tokens = sum(s.token_count or _estimate_chunk_tokens(s.content) for s in enabled_sources)
+    full_cap = settings.notebook_full_context_max_tokens
+    full_budget = min(max(512, int(context_length * 0.45)), full_cap) if full_cap > 0 else 0
+    if full_cap > 0 and context_length >= 1024 and total_tokens <= full_budget:
+        return _format_full_sources_block(enabled_sources)
+    chunks = await select_notebook_context(
+        db=db,
+        notebook_id=notebook_id,
+        query=query,
+        settings=settings,
+        http_client=http_client,
+    )
+    return format_notebook_prompt_block(chunks)
+
+
+async def select_notebook_studio_context(
+    *,
+    db: DatabaseProtocol,
+    notebook_id: int,
+    context_length: int,
+    settings: Settings,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Select full sources or balanced per-source chunks for Studio briefings."""
+    enabled_sources = [s for s in await db.list_notebook_sources(notebook_id) if s.enabled]
+    if not enabled_sources:
+        return "", []
+    total_tokens = sum(s.token_count or _estimate_chunk_tokens(s.content) for s in enabled_sources)
+    studio_budget = max(1024, int(context_length * 0.55))
+    if total_tokens <= studio_budget:
+        return _format_full_sources_block(enabled_sources)
+
+    all_chunks = await db.list_notebook_chunks(notebook_id)
+    by_source: dict[int, list[NotebookChunkRecord]] = {}
+    for ch in all_chunks:
+        by_source.setdefault(ch.source_id, []).append(ch)
+    ordered_buckets = [by_source[s.id] for s in enabled_sources if s.id in by_source]
+    balanced: list[NotebookChunkRecord] = []
+    used_chars = 0
+    max_chars = max(settings.memory_max_chars, studio_budget * 3)
+    round_idx = 0
+    while ordered_buckets:
+        next_buckets: list[list[NotebookChunkRecord]] = []
+        for bucket in ordered_buckets:
+            if round_idx < len(bucket):
+                ch = bucket[round_idx]
+                ch_len = len(ch.title) + len(ch.content) + 16
+                if balanced and used_chars + ch_len > max_chars:
+                    next_buckets = []
+                    break
+                balanced.append(ch)
+                used_chars += ch_len
+                if round_idx + 1 < len(bucket):
+                    next_buckets.append(bucket)
+        ordered_buckets = next_buckets
+        round_idx += 1
+    return format_notebook_prompt_block(balanced)
+
+
 def format_notebook_prompt_block(
     chunks: list[NotebookChunkRecord],
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -344,7 +727,7 @@ def format_notebook_prompt_block(
     blocks: list[str] = []
     sources_meta: list[dict[str, Any]] = []
     for idx, chunk in enumerate(chunks, start=1):
-        blocks.append(f"[{idx}] {chunk.title}\n{chunk.content}")
+        blocks.append(f"[{idx}] {chunk.title} (source_id={chunk.source_id})\n{chunk.content}")
         sources_meta.append(
             {
                 "index": idx,
@@ -353,8 +736,5 @@ def format_notebook_prompt_block(
                 "snippet": chunk.content[:240],
             }
         )
-    prompt = (
-        "Notebook Sources (answer using these sources and cite them inline as [1], [2], etc.):\n"
-        + "\n\n".join(blocks)
-    )
+    prompt = _NOTEBOOK_SOURCES_PROMPT_HEADER + "\n\n".join(blocks)
     return prompt, sources_meta

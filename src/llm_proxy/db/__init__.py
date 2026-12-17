@@ -31,6 +31,7 @@ class Database(
         pool: Any = None,
         secret_box: SecretBox | None = None,
     ) -> None:
+        """Initialize repository; production callers must pass `secret_box=create_secret_box(settings)` so encrypted keys persist across restarts."""
         self.database_url = database_url
         self.pool = pool
         self.secret_box = secret_box if secret_box is not None else SecretBox("")

@@ -2,10 +2,12 @@
 
 import asyncio
 import codecs
+import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -25,15 +27,33 @@ from llm_proxy.models import (
 )
 from llm_proxy.net import build_upstream_client
 from llm_proxy.notebooks_rag import (
-    format_notebook_prompt_block,
-    select_notebook_context,
+    select_notebook_prompt_context,
 )
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 from llm_proxy.routes.openai_proxy import SSEStreamAccumulator
+from llm_proxy.ui.builtin_tools import (
+    build_openai_builtin_tools,
+    parse_optional_bool,
+    parse_optional_int,
+    prevalidate_file_patch,
+    prevalidate_notebook_source_patch,
+    preview_file_patch,
+    preview_file_write,
+    preview_notebook_source_patch,
+)
+from llm_proxy.ui.chat_runner_helpers import (
+    _CONTEXT_LIMIT_RE,
+    _TERMINAL_WRITE_TOOLS,
+    _compact_completed_tool_calls,
+    _compact_tool_args_dict,
+    _format_turn_metrics,
+    _parse_exceeded_context_size,
+)
 from llm_proxy.ui.chat_service import (
     ChatStreamJob,
     ChatStreamManager,
     _summarize_dropped_turns,
+    estimate_tokens,
     select_context_window,
 )
 from llm_proxy.ui.mcp_tools import (
@@ -44,6 +64,16 @@ from llm_proxy.ui.mcp_tools import (
 from llm_proxy.upstream import UpstreamTarget, parse_sse_data_line
 
 logger = logging.getLogger(__name__)
+
+__all__ = [
+    "_CONTEXT_LIMIT_RE",
+    "_TERMINAL_WRITE_TOOLS",
+    "ChatTurnRunner",
+    "_compact_completed_tool_calls",
+    "_compact_tool_args_dict",
+    "_format_turn_metrics",
+    "_parse_exceeded_context_size",
+]
 
 
 class ChatTurnRunner:
@@ -82,7 +112,10 @@ class ChatTurnRunner:
         temperature: float,
         keep_awake: bool,
         mcp_servers: list[str] | None = None,
+        builtin_tools: list[str] | None = None,
+        actor: str = "ui",
         notebook_id: int | None = None,
+        fast_write_finish: bool = False,
     ) -> None:
         """Execute target selection, wake, context compaction, streaming, and DB finalization."""
         stack = AsyncExitStack()
@@ -104,6 +137,7 @@ class ChatTurnRunner:
                 content="".join(content_parts),
                 reasoning="".join(reasoning_parts),
                 node_name=node_name_used,
+                segments=list(job.segments),
             )
 
         try:
@@ -197,7 +231,17 @@ class ChatTurnRunner:
                 )
             )
             try:
-                api_messages = await self._build_api_messages(
+                mcp_tool_schemas, tool_registry = (
+                    await build_openai_tools_for_servers(self.db, mcp_servers)
+                    if mcp_servers
+                    else ([], {})
+                )
+                # Reserve a conservative schema budget before building prompt context.
+                est_tool_tokens = estimate_tokens(json.dumps(mcp_tool_schemas)) if mcp_tool_schemas else 0
+                if notebook_id is not None or builtin_tools:
+                    est_tool_tokens += 1500
+
+                api_messages, full_sources_loaded = await self._build_api_messages(
                     client=client,
                     target=target,
                     headers=headers,
@@ -210,6 +254,7 @@ class ChatTurnRunner:
                     instance=instance,
                     job=job,
                     notebook_id=notebook_id,
+                    reserved_tokens=est_tool_tokens,
                 )
 
                 log_payload: dict[str, Any] = {
@@ -224,11 +269,18 @@ class ChatTurnRunner:
                 if target.upstream_model:
                     upstream_payload["model"] = target.upstream_model
 
-                openai_tools, tool_registry = (
-                    await build_openai_tools_for_servers(self.db, mcp_servers)
-                    if mcp_servers
-                    else ([], {})
+                builtin_schemas, builtin_handlers = build_openai_builtin_tools(
+                    builtin_tools,
+                    settings=self.settings,
+                    db=self.db,
+                    http_client=client,
+                    actor=actor,
+                    notebook_id=notebook_id,
+                    conversation_id=conv_id,
+                    exclude_message_id=assistant_msg.id,
+                    full_notebook_sources_loaded=full_sources_loaded,
                 )
+                openai_tools = [*mcp_tool_schemas, *builtin_schemas]
                 if openai_tools:
                     upstream_payload["tools"] = openai_tools
 
@@ -246,25 +298,110 @@ class ChatTurnRunner:
                     ),
                 )
 
+                retried_tool_json = False
+                retried_context = False
+                round_perfs: list[dict[str, Any]] = []
                 for round_idx in range(self.settings.mcp_max_tool_rounds + 1):
-                    tool_acc = ToolCallAccumulator() if openai_tools else None
-                    ok = await self._stream_upstream(
-                        client=client,
-                        target=target,
-                        headers=headers,
-                        upstream_payload=upstream_payload,
-                        req_record=req_record,
-                        assistant_msg=assistant_msg,
-                        node=node,
-                        job=job,
-                        content_parts=content_parts,
-                        reasoning_parts=reasoning_parts,
-                        acc=acc,
-                        flush_partial=_flush_partial,
-                        tool_acc=tool_acc,
-                    )
-                    if not ok:
-                        return
+                    while True:
+                        tool_acc = ToolCallAccumulator() if openai_tools else None
+                        exceeded_n_ctx: list[int] = []
+                        outcome = await self._stream_upstream(
+                            client=client,
+                            target=target,
+                            headers=headers,
+                            upstream_payload=upstream_payload,
+                            req_record=req_record,
+                            assistant_msg=assistant_msg,
+                            node=node,
+                            job=job,
+                            content_parts=content_parts,
+                            reasoning_parts=reasoning_parts,
+                            acc=acc,
+                            flush_partial=_flush_partial,
+                            tool_acc=tool_acc,
+                            allow_tool_json_retry=bool(openai_tools) and not retried_tool_json,
+                            allow_context_retry=(round_idx == 0) and not retried_context,
+                            context_limit_out=exceeded_n_ctx,
+                            perf_out=round_perfs,
+                        )
+                        if outcome == "error":
+                            return
+                        if outcome == "retry_context" and exceeded_n_ctx:
+                            retried_context = True
+                            parsed_n_ctx = exceeded_n_ctx[0]
+                            context_cap = max(512, int(parsed_n_ctx * 0.85))
+                            self.chat_manager.publish(
+                                job,
+                                "status",
+                                {
+                                    "text": f"Compacting context to fit {parsed_n_ctx} tokens…",
+                                    "node_name": node.node_name,
+                                    "state": "tool",
+                                },
+                            )
+                            actual_tool_tokens = (
+                                estimate_tokens(json.dumps(openai_tools)) if openai_tools else 0
+                            )
+                            api_messages, full_sources_loaded = await self._build_api_messages(
+                                client=client,
+                                target=target,
+                                headers=headers,
+                                conv_id=conv_id,
+                                assistant_id=assistant_msg.id,
+                                conv_summary=conv_summary,
+                                conv_summary_through=conv_summary_through,
+                                chosen_model=chosen_model,
+                                system_prompt=system_prompt,
+                                instance=instance,
+                                job=job,
+                                notebook_id=notebook_id,
+                                max_context_length=context_cap,
+                                reserved_tokens=actual_tool_tokens,
+                            )
+                            builtin_schemas, builtin_handlers = build_openai_builtin_tools(
+                                builtin_tools,
+                                settings=self.settings,
+                                db=self.db,
+                                http_client=client,
+                                actor=actor,
+                                notebook_id=notebook_id,
+                                conversation_id=conv_id,
+                                exclude_message_id=assistant_msg.id,
+                                full_notebook_sources_loaded=full_sources_loaded,
+                            )
+                            openai_tools = [*mcp_tool_schemas, *builtin_schemas]
+                            upstream_payload["messages"] = api_messages
+                            if openai_tools:
+                                upstream_payload["tools"] = openai_tools
+                            else:
+                                upstream_payload.pop("tools", None)
+                            continue
+                        if outcome == "retry_tool_json":
+                            retried_tool_json = True
+                            self.chat_manager.publish(
+                                job,
+                                "status",
+                                {
+                                    "text": "Retrying malformed tool call…",
+                                    "node_name": node.node_name,
+                                    "state": "tool",
+                                },
+                            )
+                            upstream_payload["messages"] = [
+                                *upstream_payload["messages"],
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        "Your previous tool call failed JSON parsing on the server "
+                                        "(likely unescaped quotes or truncated long text). Retry with "
+                                        "compact valid JSON arguments. When saving your previous reply "
+                                        "with save_notebook_note or save_notebook_source, set "
+                                        "use_last_assistant_message=true and omit the content field."
+                                    ),
+                                },
+                            ]
+                            continue
+                        break
                     round_calls = tool_acc.finalize() if tool_acc is not None else []
                     if not round_calls or round_idx >= self.settings.mcp_max_tool_rounds:
                         break
@@ -279,20 +416,86 @@ class ChatTurnRunner:
                             ]
                         },
                     )
+                    async def _prevalidate_fn(
+                        tool_name: str,
+                        args: dict[str, Any],
+                    ) -> str | None:
+                        return await self._prevalidate_tool_call(
+                            tool_name,
+                            args,
+                            notebook_id=notebook_id,
+                        )
+
+                    async def _approval_fn(
+                        tool_name: str,
+                        args: dict[str, Any],
+                    ) -> tuple[bool, str]:
+                        return await self._request_tool_approval(
+                            job=job,
+                            node=node,
+                            assistant_msg=assistant_msg,
+                            tool_name=tool_name,
+                            args=args,
+                            notebook_id=notebook_id,
+                            flush_partial=_flush_partial,
+                        )
+
+                    async def _on_tool_start(tool_name: str) -> None:
+                        self.chat_manager.publish(
+                            job,
+                            "status",
+                            {
+                                "text": f"Running tool: {tool_name}\u2026",
+                                "node_name": node.node_name,
+                                "state": "tool",
+                            },
+                        )
+
                     tool_messages, traces = await execute_tool_calls(
                         round_calls,
                         tool_registry,
                         http_client=client,
                         settings=self.settings,
+                        builtin_handlers=builtin_handlers,
+                        approval_fn=(
+                            _approval_fn
+                            if self.settings.agent_require_tool_approval
+                            else None
+                        ),
+                        prevalidate_fn=(
+                            _prevalidate_fn
+                            if self.settings.agent_require_tool_approval
+                            else None
+                        ),
+                        on_tool_start=_on_tool_start,
                     )
                     self.chat_manager.publish(job, "tool_result", {"results": traces})
                     for tr in traces:
                         reasoning_parts.append(
                             f"\n[tool_call {tr['name']} ({tr['status']})]: {tr['output']}\n"
                         )
+                    if (
+                        fast_write_finish
+                        and traces
+                        and all(
+                            tr.get("status") == "ok" and tr.get("name") in _TERMINAL_WRITE_TOOLS
+                            for tr in traces
+                        )
+                    ):
+                        confirm_body = (
+                            str(traces[0]["output"])
+                            if len(traces) == 1
+                            else "\n".join(f"- {tr['output']}" for tr in traces)
+                        )
+                        confirm_chunk = f"\n\n{confirm_body}" if content_parts else confirm_body
+                        content_parts.append(confirm_chunk)
+                        self.chat_manager.publish(job, "delta", {"content": confirm_chunk})
+                        await _flush_partial(force=True)
+                        break
+                    compacted_calls = _compact_completed_tool_calls(round_calls, traces)
                     upstream_payload["messages"] = [
                         *upstream_payload["messages"],
-                        {"role": "assistant", "content": None, "tool_calls": round_calls},
+                        {"role": "assistant", "content": None, "tool_calls": compacted_calls},
                         *tool_messages,
                     ]
             finally:
@@ -302,6 +505,7 @@ class ChatTurnRunner:
             assembled_text, summary = acc.finalize()
             final_content = "".join(content_parts) or assembled_text
             final_reasoning = "".join(reasoning_parts)
+            metrics_text = _format_turn_metrics(round_perfs)
             await self.db.complete_request(
                 req_record.id,
                 status="completed",
@@ -316,8 +520,12 @@ class ChatTurnRunner:
                 reasoning=final_reasoning,
                 status="completed",
                 node_name=node.node_name,
+                segments=list(job.segments),
             )
-            self.chat_manager.publish(job, "done", {"node_name": node.node_name})
+            done_payload: dict[str, Any] = {"node_name": node.node_name}
+            if metrics_text:
+                done_payload["metrics_text"] = metrics_text
+            self.chat_manager.publish(job, "done", done_payload)
             self.chat_manager.publish(
                 job,
                 "status",
@@ -339,6 +547,7 @@ class ChatTurnRunner:
                 reasoning=partial_reasoning,
                 status="stopped",
                 node_name=node_name_used,
+                segments=list(job.segments),
             )
             self.chat_manager.publish(job, "status", {"text": "Stopped"})
             self.chat_manager.publish(job, "done", {"stopped": True})
@@ -358,6 +567,7 @@ class ChatTurnRunner:
                 reasoning="".join(reasoning_parts),
                 status="failed",
                 node_name=node_name_used,
+                segments=list(job.segments),
             )
             self.chat_manager.publish(job, "error", {"message": client_err})
         finally:
@@ -378,12 +588,16 @@ class ChatTurnRunner:
         instance: InstanceRecord | None,
         job: ChatStreamJob,
         notebook_id: int | None = None,
-    ) -> list[dict[str, str]]:
+        max_context_length: int | None = None,
+        reserved_tokens: int = 0,
+    ) -> tuple[list[dict[str, str]], bool]:
         context_length = (
             instance.model_context_lengths.get(chosen_model, 8192)
             if instance is not None and chosen_model
             else 8192
         )
+        if max_context_length is not None and max_context_length > 0:
+            context_length = min(context_length, max_context_length)
         all_msgs = await self.db.list_chat_messages(conv_id)
         history = [
             m
@@ -391,12 +605,37 @@ class ChatTurnRunner:
             if m.id != assistant_id
             and not (m.role == "assistant" and (m.status != "completed" or not m.content.strip()))
         ]
+
+        prompt_block = ""
+        sources_meta: list[dict[str, Any]] = []
+        full_sources_loaded = False
+        if notebook_id is not None:
+            user_msgs = [m.content for m in history if m.role == "user"]
+            latest_query = user_msgs[-1] if user_msgs else ""
+            if len(latest_query) < 40 and len(user_msgs) >= 2:
+                latest_query = f"{user_msgs[-2]} {latest_query}".strip()
+            prompt_block, sources_meta = await select_notebook_prompt_context(
+                db=self.db,
+                notebook_id=notebook_id,
+                query=latest_query,
+                context_length=max(512, context_length - max(0, reserved_tokens)),
+                settings=self.settings,
+                http_client=client,
+            )
+            full_sources_loaded = bool(sources_meta) and all(
+                bool(item.get("full_context")) for item in sources_meta
+            )
+
+        total_reserved = max(0, reserved_tokens) + (
+            estimate_tokens(prompt_block) if prompt_block else 0
+        )
         active_summary = conv_summary
         dropped, kept = select_context_window(
             history,
             system_prompt=system_prompt,
             summary=active_summary,
             context_length=context_length,
+            reserved_tokens=total_reserved,
         )
         unsummarized = [m for m in dropped if m.id > conv_summary_through]
         if unsummarized:
@@ -426,27 +665,12 @@ class ChatTurnRunner:
                     system_prompt=system_prompt,
                     summary=active_summary,
                     context_length=context_length,
+                    reserved_tokens=total_reserved,
                 )
 
         api_messages: list[dict[str, str]] = []
         if system_prompt.strip():
             api_messages.append({"role": "system", "content": system_prompt.strip()})
-        if notebook_id is not None:
-            latest_query = next(
-                (m.content for m in reversed(history) if m.role == "user"),
-                "",
-            )
-            chunks = await select_notebook_context(
-                db=self.db,
-                notebook_id=notebook_id,
-                query=latest_query,
-                settings=self.settings,
-                http_client=client,
-            )
-            if chunks:
-                prompt_block, sources_meta = format_notebook_prompt_block(chunks)
-                api_messages.append({"role": "system", "content": prompt_block})
-                self.chat_manager.publish(job, "sources", {"sources": sources_meta})
         if active_summary.strip():
             api_messages.append(
                 {
@@ -454,9 +678,180 @@ class ChatTurnRunner:
                     "content": f"Earlier conversation summary:\n{active_summary.strip()}",
                 }
             )
-        for msg in kept:
-            api_messages.append({"role": msg.role, "content": msg.content})
-        return api_messages
+        if prompt_block:
+            self.chat_manager.publish(job, "sources", {"sources": sources_meta})
+        if prompt_block and kept and kept[-1].role == "user":
+            for msg in kept[:-1]:
+                api_messages.append({"role": msg.role, "content": msg.content})
+            # Attach dynamic Notebook RAG/source context to the latest user turn so
+            # prior conversation history remains byte-identical for KV prefix caching.
+            api_messages.append(
+                {
+                    "role": "user",
+                    "content": f"{prompt_block}\n\n---\nUser request:\n{kept[-1].content}",
+                }
+            )
+        else:
+            if prompt_block:
+                api_messages.append({"role": "system", "content": prompt_block})
+            for msg in kept:
+                api_messages.append({"role": msg.role, "content": msg.content})
+        return api_messages, full_sources_loaded
+
+    async def _prevalidate_tool_call(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        *,
+        notebook_id: int | None,
+    ) -> str | None:
+        """Validate mutable patch targets before requesting interactive user approval."""
+        edits_arg = args.get("edits") if isinstance(args.get("edits"), list) else None
+        replace_all_arg = parse_optional_bool(args.get("replace_all"))
+        if tool_name == "patch_notebook_source" and notebook_id is not None:
+            parsed_source_id = parse_optional_int(args.get("source_id")) or 0
+            return await prevalidate_notebook_source_patch(
+                self.db,
+                notebook_id,
+                parsed_source_id,
+                old_text=str(args.get("old_text", "") or ""),
+                new_text=str(args.get("new_text", "") or ""),
+                new_title=(
+                    str(args["new_title"]) if args.get("new_title") is not None else None
+                ),
+                start_line=parse_optional_int(args.get("start_line")),
+                end_line=parse_optional_int(args.get("end_line")),
+                edits=edits_arg,
+                replace_all=replace_all_arg,
+            )
+        if tool_name == "patch_file":
+            return prevalidate_file_patch(
+                self.settings.agent_workspace_root,
+                str(args.get("path", "")),
+                old_text=str(args.get("old_text", "") or ""),
+                new_text=str(args.get("new_text", "") or ""),
+                start_line=parse_optional_int(args.get("start_line")),
+                end_line=parse_optional_int(args.get("end_line")),
+                edits=edits_arg,
+                replace_all=replace_all_arg,
+            )
+        return None
+
+    async def _build_approval_preview(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        *,
+        notebook_id: int | None,
+    ) -> tuple[str, bool]:
+        """Build the unified diff or command preview string and `is_diff` flag for approval cards."""
+        is_diff = tool_name in {"patch_file", "write_file", "patch_notebook_source"}
+        edits_arg = args.get("edits") if isinstance(args.get("edits"), list) else None
+        replace_all_arg = parse_optional_bool(args.get("replace_all"))
+        if tool_name == "run_command":
+            return str(args.get("command", "")), is_diff
+        if tool_name == "patch_notebook_source" and notebook_id is not None:
+            parsed_source_id = parse_optional_int(args.get("source_id")) or 0
+            preview = await preview_notebook_source_patch(
+                self.db,
+                notebook_id,
+                parsed_source_id,
+                old_text=str(args.get("old_text", "") or ""),
+                new_text=str(args.get("new_text", "") or ""),
+                new_title=(
+                    str(args["new_title"]) if args.get("new_title") is not None else None
+                ),
+                start_line=parse_optional_int(args.get("start_line")),
+                end_line=parse_optional_int(args.get("end_line")),
+                edits=edits_arg,
+                replace_all=replace_all_arg,
+            )
+            return preview, is_diff
+        if tool_name == "patch_file":
+            preview = preview_file_patch(
+                self.settings.agent_workspace_root,
+                str(args.get("path", "")),
+                old_text=str(args.get("old_text", "") or ""),
+                new_text=str(args.get("new_text", "") or ""),
+                start_line=parse_optional_int(args.get("start_line")),
+                end_line=parse_optional_int(args.get("end_line")),
+                edits=edits_arg,
+                replace_all=replace_all_arg,
+            )
+            return preview, is_diff
+        if tool_name == "write_file":
+            preview = preview_file_write(
+                self.settings.agent_workspace_root,
+                str(args.get("path", "")),
+                content=str(args.get("content", "")),
+            )
+            return preview, is_diff
+        return f"{args.get('path', '')} ({len(str(args.get('content', '')))} chars)", is_diff
+
+    async def _request_tool_approval(
+        self,
+        *,
+        job: ChatStreamJob,
+        node: NodeRecord,
+        assistant_msg: ChatMessage,
+        tool_name: str,
+        args: dict[str, Any],
+        notebook_id: int | None,
+        flush_partial: Callable[..., Awaitable[None]],
+    ) -> tuple[bool, str]:
+        """Emit an approval card, persist its state in segments, and wait for user decision/feedback."""
+        entry = self.chat_manager.create_approval(assistant_msg.id, tool_name, args)
+        preview, is_diff = await self._build_approval_preview(
+            tool_name,
+            args,
+            notebook_id=notebook_id,
+        )
+        approval_seg: dict[str, str] = {
+            "type": "approval",
+            "approval_id": entry.approval_id,
+            "name": tool_name,
+            "preview": preview,
+            "is_diff": "1" if is_diff else "",
+            "status": "pending",
+            "feedback": "",
+        }
+        job.segments.append(approval_seg)
+        self.chat_manager.publish(
+            job,
+            "tool_approval",
+            {
+                "approval_id": entry.approval_id,
+                "name": tool_name,
+                "preview": preview,
+                "is_diff": is_diff,
+            },
+        )
+        self.chat_manager.publish(
+            job,
+            "status",
+            {
+                "text": f"Awaiting approval: {tool_name}",
+                "node_name": node.node_name,
+                "state": "waking",
+            },
+        )
+        try:
+            await asyncio.wait_for(entry.event.wait(), timeout=600.0)
+            approval_seg["feedback"] = entry.feedback
+            if entry.approved:
+                approval_seg["status"] = "approved"
+            elif entry.feedback:
+                approval_seg["status"] = "feedback"
+            else:
+                approval_seg["status"] = "denied"
+            await flush_partial(force=True)
+            return entry.approved, entry.feedback
+        except TimeoutError:
+            approval_seg["status"] = "denied"
+            await flush_partial(force=True)
+            return False, ""
+        finally:
+            self.chat_manager.pop_approval(entry.approval_id)
 
     async def _stream_upstream(
         self,
@@ -474,7 +869,11 @@ class ChatTurnRunner:
         acc: SSEStreamAccumulator,
         flush_partial: Any,
         tool_acc: ToolCallAccumulator | None = None,
-    ) -> bool:
+        allow_tool_json_retry: bool = False,
+        allow_context_retry: bool = False,
+        context_limit_out: list[int] | None = None,
+        perf_out: list[dict[str, Any]] | None = None,
+    ) -> Literal["ok", "retry_tool_json", "retry_context", "error"]:
         self.chat_manager.publish(
             job,
             "status",
@@ -484,9 +883,19 @@ class ChatTurnRunner:
                 "state": "streaming",
             },
         )
+        round_start = time.monotonic()
+        first_token_at: float | None = None
+        round_timings: dict[str, Any] | None = None
+        round_usage: dict[str, Any] | None = None
 
         async def _process_sse_line(line: str) -> None:
+            nonlocal first_token_at, round_timings, round_usage
             evt = parse_sse_data_line(line)
+            if evt is not None:
+                if isinstance(evt.get("timings"), dict):
+                    round_timings = evt["timings"]
+                if isinstance(evt.get("usage"), dict):
+                    round_usage = evt["usage"]
             choices = evt.get("choices") if evt is not None else None
             if not isinstance(choices, list) or not choices:
                 return
@@ -497,12 +906,18 @@ class ChatTurnRunner:
             reason_piece = delta.get("reasoning_content")
             out_delta: dict[str, str] = {}
             if isinstance(text_piece, str) and text_piece:
+                if first_token_at is None:
+                    first_token_at = time.monotonic()
                 content_parts.append(text_piece)
                 out_delta["content"] = text_piece
             if isinstance(reason_piece, str) and reason_piece:
+                if first_token_at is None:
+                    first_token_at = time.monotonic()
                 reasoning_parts.append(reason_piece)
                 out_delta["reasoning"] = reason_piece
             if tool_acc is not None and "tool_calls" in delta:
+                if first_token_at is None:
+                    first_token_at = time.monotonic()
                 tool_acc.feed_delta(delta.get("tool_calls"))
             if out_delta:
                 self.chat_manager.publish(job, "delta", out_delta)
@@ -516,6 +931,18 @@ class ChatTurnRunner:
         ) as upstream_resp:
             if upstream_resp.status_code >= 400:
                 err_body = (await upstream_resp.aread()).decode("utf-8", "replace")
+                if upstream_resp.status_code == 400 and allow_context_retry:
+                    parsed_n_ctx = _parse_exceeded_context_size(err_body)
+                    if parsed_n_ctx is not None:
+                        if context_limit_out is not None:
+                            context_limit_out.append(parsed_n_ctx)
+                        return "retry_context"
+                if (
+                    upstream_resp.status_code == 500
+                    and allow_tool_json_retry
+                    and "failed to parse tool call arguments as json" in err_body.lower()
+                ):
+                    return "retry_tool_json"
                 msg = sanitize_error_text(
                     f"Upstream HTTP {upstream_resp.status_code}: {err_body[:300]}"
                 )
@@ -527,7 +954,7 @@ class ChatTurnRunner:
                     node_name=node.node_name,
                 )
                 self.chat_manager.publish(job, "error", {"message": msg})
-                return False
+                return "error"
 
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             line_buf = ""
@@ -540,4 +967,16 @@ class ChatTurnRunner:
             line_buf += decoder.decode(b"", final=True)
             if line_buf.strip():
                 await _process_sse_line(line_buf)
-            return True
+            if perf_out is not None:
+                round_end = time.monotonic()
+                ttft_ms = ((first_token_at - round_start) * 1000.0) if first_token_at else 0.0
+                decode_ms = ((round_end - first_token_at) * 1000.0) if first_token_at else 0.0
+                perf_out.append(
+                    {
+                        "timings": round_timings,
+                        "usage": round_usage,
+                        "ttft_ms": ttft_ms,
+                        "decode_ms": decode_ms,
+                    }
+                )
+            return "ok"

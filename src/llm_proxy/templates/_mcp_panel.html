@@ -92,6 +92,7 @@
                     hx-post="{{ mount_path }}/partials/mcp/{{ srv.server_name }}/delete"
                     hx-target="#mcp-panel"
                     hx-swap="outerHTML"
+                    hx-confirm="Delete MCP server {{ srv.server_name }}?"
                     hx-disabled-elt="this">Delete</button>
           </div>
         </div>

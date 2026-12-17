@@ -92,6 +92,7 @@ async def test_bdd_admin_registers_syncs_mcp_server_and_handles_unreachable(
         synced = await client.post("/ui/partials/mcp/infravision/sync")
         assert synced.status_code == 200
         assert "get_metrics" in synced.text
+        assert 'hx-confirm="Delete MCP server infravision?"' in synced.text
 
         # Expected failure: unreachable MCP server shows scrubbed error without internal IP/URL
         await fake_db.upsert_mcp_server(
@@ -282,3 +283,81 @@ async def test_bdd_chat_handles_disallowed_tool_timeout_and_toggled_off(
         )
         assert off_resp.status_code == 200
         assert "tools" not in llm_calls[0]
+
+
+async def test_bdd_admin_mcp_ui_create_update_delete_and_not_found(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Admin can create, read, update (preserving/clearing API key), and delete MCP servers via UI."""
+    app, client = _ui_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        created = await client.post(
+            "/ui/partials/mcp",
+            data={
+                "server_name": "docs-mcp",
+                "transport": "streamable_http",
+                "base_url": "http://192.168.1.60:8080/mcp",
+                "api_key": "mcp-tok-1",
+                "enabled": "on",
+            },
+        )
+        assert created.status_code == 200
+        assert 'class="alert alert-success"' in created.text
+        assert await fake_db.get_mcp_server_api_key("docs-mcp") == "mcp-tok-1"
+
+        listed = await client.get("/ui/partials/mcp")
+        assert listed.status_code == 200
+        assert "docs-mcp" in listed.text
+
+        updated = await client.post(
+            "/ui/partials/mcp",
+            data={
+                "server_name": "docs-mcp",
+                "transport": "streamable_http",
+                "base_url": "http://192.168.1.60:8080/mcp",
+                "allowed_tools": "search_docs",
+                "api_key": "",
+                "enabled": "on",
+            },
+        )
+        assert updated.status_code == 200
+        assert await fake_db.get_mcp_server_api_key("docs-mcp") == "mcp-tok-1"
+        srv = await fake_db.get_mcp_server("docs-mcp")
+        assert srv is not None and srv.allowed_tools == ["search_docs"]
+
+        cleared = await client.post(
+            "/ui/partials/mcp",
+            data={
+                "server_name": "docs-mcp",
+                "transport": "streamable_http",
+                "base_url": "http://192.168.1.60:8080/mcp",
+                "clear_api_key": "on",
+                "enabled": "on",
+            },
+        )
+        assert cleared.status_code == 200
+        assert await fake_db.get_mcp_server_api_key("docs-mcp") == ""
+
+        deleted = await client.post("/ui/partials/mcp/docs-mcp/delete")
+        assert deleted.status_code == 200
+        assert "Deleted MCP server" in deleted.text
+        assert await fake_db.get_mcp_server("docs-mcp") is None
+
+        events = await fake_db.list_audit_events(limit=10)
+        assert any(e.action == "mcp.delete" and e.target == "docs-mcp" for e in events)
+
+        missing_del = await client.post("/ui/partials/mcp/docs-mcp/delete")
+        assert missing_del.status_code == 200
+        assert "MCP server not found." in missing_del.text
+
+        bad_slug = await client.post("/ui/partials/mcp/bad..slug/delete")
+        assert bad_slug.status_code == 200
+        assert 'class="alert alert-error"' in bad_slug.text

@@ -365,6 +365,10 @@ class NotebookNoteNotFoundError(LLMProxyError):
     """Raised when a requested Notebook note does not exist."""
 
 
+class ConversationNotFoundError(LLMProxyError):
+    """Raised when a requested chat conversation does not exist."""
+
+
 class NoNodesConfiguredError(LLMProxyError):
     """Raised when no GPU nodes are registered."""
 
@@ -572,6 +576,40 @@ class ChatMessage(BaseModel):
     model: str = ""
     node_name: str = ""
     created_at: datetime
+    segments: list[dict[str, str]] = Field(default_factory=list)
+
+
+def format_conversation_markdown(
+    conv: ChatConversation,
+    messages: list[ChatMessage],
+    *,
+    include_reasoning: bool = True,
+) -> str:
+    """Render a conversation and its messages as structured Markdown."""
+    lines = [f"# {conv.title}", ""]
+    if conv.model:
+        lines.append(f"- **Model:** `{conv.model}`")
+    lines.append(f"- **Temperature:** {conv.temperature}")
+    if conv.system_prompt.strip():
+        lines.extend(["", "## System Prompt", "", conv.system_prompt.strip()])
+    for msg in messages:
+        role_label = "User" if msg.role == "user" else "Assistant"
+        meta = f" ({msg.model})" if msg.model and msg.role == "assistant" else ""
+        lines.extend(["", f"## {role_label}{meta}", ""])
+        if include_reasoning and msg.reasoning.strip():
+            lines.extend(
+                [
+                    "<details>",
+                    "<summary>Reasoning</summary>",
+                    "",
+                    msg.reasoning.strip(),
+                    "",
+                    "</details>",
+                    "",
+                ]
+            )
+        lines.append(msg.content)
+    return "\n".join(lines) + "\n"
 
 
 class AuditLogEntry(BaseModel):
@@ -663,6 +701,8 @@ def validate_mcp_server_upsert_request(
 
 NotebookSourceType = Literal["text", "markdown", "pdf"]
 NotebookNoteType = Literal["note", "summary", "faq", "briefing"]
+NotebookChunkingMode = Literal["structural", "llm_logical"]
+NotebookIndexingStatus = Literal["ready_fast", "refining", "ready_smart", "failed"]
 
 
 class NotebookUpsertRequest(BaseModel):
@@ -699,6 +739,7 @@ class NotebookSourceCreateRequest(BaseModel):
     content: str
     source_type: NotebookSourceType = "text"
     enabled: bool = True
+    origin_conversation_id: int | None = None
 
     @field_validator("title", "content")
     @classmethod
@@ -710,9 +751,26 @@ class NotebookSourceCreateRequest(BaseModel):
 
 
 class NotebookSourceToggleRequest(BaseModel):
-    """Payload for enabling or disabling a source inside a Notebook."""
+    """Payload for toggling or modifying a source inside a Notebook."""
 
-    enabled: bool
+    enabled: bool | None = None
+    title: str | None = None
+    content: str | None = None
+
+    @field_validator("title", "content")
+    @classmethod
+    def _validate_optional_non_empty(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Source title and content cannot be empty")
+        return cleaned
+
+    @field_validator("title")
+    @classmethod
+    def _cap_title(cls, value: str | None) -> str | None:
+        return value[:120] if value is not None else None
 
 
 class NotebookSourceRecord(BaseModel):
@@ -725,7 +783,24 @@ class NotebookSourceRecord(BaseModel):
     content: str
     enabled: bool = True
     chunk_count: int = 0
+    content_sha256: str = ""
+    token_count: int = 0
+    chunking_mode: NotebookChunkingMode = "structural"
+    indexing_status: NotebookIndexingStatus = "ready_fast"
+    origin_conversation_id: int | None = None
     created_at: datetime
+
+
+class NotebookChunkInput(BaseModel):
+    """Input chunk payload used when replacing chunks for a Notebook source."""
+
+    title: str
+    content: str
+    context_summary: str = ""
+    heading_path: str = ""
+    token_count: int = 0
+    start_char: int = 0
+    end_char: int = 0
 
 
 class NotebookChunkRecord(BaseModel):
@@ -737,6 +812,11 @@ class NotebookChunkRecord(BaseModel):
     chunk_index: int
     title: str
     content: str
+    context_summary: str = ""
+    heading_path: str = ""
+    token_count: int = 0
+    start_char: int = 0
+    end_char: int = 0
     embedding: list[float] | None = None
 
 

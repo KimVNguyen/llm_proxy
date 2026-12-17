@@ -186,6 +186,7 @@ class SSEStreamAccumulator:
         self._tool_calls: dict[int, dict[str, Any]] = {}
         self._finish_reason: str | None = None
         self._usage: dict[str, Any] | None = None
+        self._timings: dict[str, Any] | None = None
 
     def _append_text(self, piece: str) -> None:
         if not piece or self.truncated:
@@ -211,6 +212,8 @@ class SSEStreamAccumulator:
 
         if isinstance(event.get("usage"), dict):
             self._usage = event["usage"]
+        if isinstance(event.get("timings"), dict):
+            self._timings = event["timings"]
 
         choices = event.get("choices")
         if not isinstance(choices, list) or not choices:
@@ -279,6 +282,7 @@ class SSEStreamAccumulator:
             "content": assembled_text,
             "finish_reason": self._finish_reason,
             "usage": self._usage,
+            "timings": self._timings,
             "tool_calls": ordered_tools,
             "truncated": self.truncated,
         }

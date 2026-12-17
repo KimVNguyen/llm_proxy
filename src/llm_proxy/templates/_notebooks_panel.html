@@ -1,194 +1,418 @@
 {% from "_alert.html" import alert_box %}
+{% from "_chat_turn_body.html" import render_assistant_body %}
 {% if oob %}
   {% include "_sidebar_chats.html" %}
 {% endif %}
-<section id="notebooks-panel" class="page-panel stack">
-  <div class="section-header">
-    <h1>{{ active_notebook.title if active_notebook else "Notebooks" }}</h1>
-    <div class="inline-form">
-      <form class="inline-form"
-            hx-post="{{ mount_path }}/partials/notebooks"
-            hx-target="#notebooks-panel"
-            hx-swap="outerHTML">
-        <input type="text"
-               name="title"
-               required
-               aria-label="New notebook title"
-               placeholder="New notebook title…">
-        <button type="submit" class="btn btn-primary btn-sm">New Notebook</button>
-      </form>
-      {% if active_notebook %}
+{% set cur_view = notebook_view or 'chat' %}
+{% set right_open = cur_view in ('sources', 'notes') %}
+{% set right_tab = cur_view if right_open else 'sources' %}
+{% if active_notebook %}
+<section id="notebooks-panel"
+         class="chat-viewport notebooks-chat-viewport notebooks-split-layout"
+         data-notebook-id="{{ active_notebook.id }}"
+         data-right-open="{{ 'true' if right_open else 'false' }}"
+         data-right-tab="{{ right_tab }}">
+  <div class="notebooks-chat-main">
+    <div class="chat-topbar notebook-chat-topbar">
+      <div class="chat-model-picker notebook-topbar-left">
+        <h1 id="notebook-title-heading"
+            data-notebook-id="{{ active_notebook.id }}"
+            class="chat-context-title">{{ active_notebook.title }}</h1>
+        <span id="chat-status" class="badge badge-checking" role="status" aria-live="polite">Ready</span>
+      </div>
+      <div class="chat-topbar-actions notebook-topbar-actions">
         <button type="button"
-                class="btn btn-danger btn-sm"
-                hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/delete"
-                hx-target="#notebooks-panel"
-                hx-swap="outerHTML">Delete Notebook</button>
+                id="notebook-new-chat-btn"
+                class="icon-action-btn"
+                title="New notebook chat"
+                aria-label="Start new chat in notebook"
+                hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/chats/new"
+                hx-target="#tab-content">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </button>
+        {% if conversations or active_conversation %}
+          <details id="notebook-chat-actions-menu" class="chat-export-menu">
+            <summary class="icon-action-btn" title="Chat options" aria-label="Notebook chat options">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="12" r="1.8"></circle>
+                <circle cx="12" cy="12" r="1.8"></circle>
+                <circle cx="19" cy="12" r="1.8"></circle>
+              </svg>
+            </summary>
+            <div class="chat-export-dropdown chat-notebook-dropdown" role="menu">
+              {% if active_conversation %}
+                <button type="button"
+                        id="notebook-detach-chat-btn"
+                        role="menuitem"
+                        class="chat-export-item"
+                        aria-label="Move chat back to standalone chats"
+                        hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/chats/{{ active_conversation.id }}/detach"
+                        hx-target="#tab-content">Move to Chats</button>
+                <button type="button"
+                        id="notebook-delete-chat-btn"
+                        role="menuitem"
+                        class="chat-export-item chat-export-item-danger"
+                        aria-label="Delete chat {{ active_conversation.title }}"
+                        hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/chats/{{ active_conversation.id }}/delete"
+                        hx-target="#tab-content"
+                        hx-confirm="Delete conversation {{ active_conversation.title }}?">Delete Chat</button>
+              {% endif %}
+              {% if conversations %}
+                {% if active_conversation %}
+                  <div class="chat-dropdown-divider" role="separator"></div>
+                {% endif %}
+                <div class="chat-dropdown-label">Move chat into Notebook</div>
+                {% for conv in conversations %}
+                  <button type="button"
+                          role="menuitem"
+                          class="chat-export-item"
+                          aria-label="Move existing chat to notebook: {{ conv.title }}"
+                          hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/chats/{{ conv.id }}/attach"
+                          hx-target="#tab-content">{{ conv.title }}</button>
+                {% endfor %}
+                <div class="chat-dropdown-divider" role="separator"></div>
+                <div class="chat-dropdown-label">Import transcript as Source</div>
+                {% for conv in conversations %}
+                  <button type="button"
+                          role="menuitem"
+                          class="chat-export-item"
+                          aria-label="Import chat as source: {{ conv.title }}"
+                          hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/from-chat/{{ conv.id }}"
+                          hx-target="#tab-content">{{ conv.title }}</button>
+                {% endfor %}
+              {% endif %}
+            </div>
+          </details>
+        {% endif %}
+        <button type="button"
+                id="notebook-right-toggle"
+                class="icon-action-btn notebook-right-toggle-btn{% if right_open %} active{% endif %}"
+                title="Sources &amp; Notes"
+                aria-label="Toggle Sources and Notes panel"
+                aria-controls="notebook-right-sidebar"
+                aria-expanded="{{ 'true' if right_open else 'false' }}">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+            <line x1="15" y1="3" x2="15" y2="21"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    {% if (not right_open) and (notebook_error or notebook_message) %}
+      <div class="chat-inline-alerts">
+        {% if notebook_error %}{{ alert_box(notebook_error, "error", true) }}{% endif %}
+        {% if notebook_message %}{{ alert_box(notebook_message, "success", true) }}{% endif %}
+      </div>
+    {% endif %}
+    <div id="chat-error" class="alert alert-error" role="alert" style="display: none;"></div>
+
+    <div id="chat-messages" class="chat-messages chat-thread" role="log" aria-live="polite" aria-relevant="additions text">
+      {% if messages %}
+        {% for m in messages %}
+          <article class="chat-turn chat-turn-{{ m.role }}"
+                   data-message-id="{{ m.id }}"
+                   {% if m.role == "assistant" and m.status == "streaming" %}data-streaming-message-id="{{ m.id }}"{% endif %}>
+            {% if m.role == "user" %}
+              <div class="chat-user-wrap">
+                <div class="chat-user-bubble">{{ m.content }}</div>
+              </div>
+            {% else %}
+              <div class="chat-assistant-wrap">
+                <div class="chat-turn-header">
+                  <span class="chat-turn-author">{{ m.model or "Assistant" }}</span>
+                  {% if m.node_name %}
+                    {% if m.status == 'streaming' %}
+                      <span class="badge badge-online chat-node-badge">{{ m.node_name }} &middot; Streaming</span>
+                    {% elif m.status == 'stopped' %}
+                      <span class="badge badge-sleeping chat-node-badge">{{ m.node_name }} &middot; Stopped</span>
+                    {% elif m.status == 'failed' %}
+                      <span class="badge badge-sleeping chat-node-badge">{{ m.node_name }} &middot; Error</span>
+                    {% else %}
+                      <span class="badge badge-healthy chat-node-badge">{{ m.node_name }}</span>
+                    {% endif %}
+                  {% endif %}
+                  <div class="chat-turn-actions-inline">
+                    {% if m.status == 'streaming' %}
+                      <button type="button"
+                              class="chat-copy-btn"
+                              data-stop-message="{{ m.id }}">Stop</button>
+                    {% endif %}
+                    <button type="button" class="chat-copy-btn" data-copy-text>Copy</button>
+                    {% if m.status != 'streaming' and m.content %}
+                      <button type="button"
+                              class="chat-copy-btn"
+                              aria-label="Save message to notes"
+                              hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes/from-message/{{ m.id }}"
+                              hx-target="#notebooks-panel"
+                              hx-swap="outerHTML">Save Note</button>
+                    {% endif %}
+                  </div>
+                </div>
+                {{ render_assistant_body(m) }}
+              </div>
+            {% endif %}
+          </article>
+        {% endfor %}
+      {% else %}
+        <div class="chat-empty" id="chat-empty-hint">
+          <h2 class="chat-empty-title">{{ active_notebook.title }}</h2>
+          <p class="meta">Answers are grounded in your checked sources with inline [1], [2] citations.</p>
+        </div>
       {% endif %}
     </div>
+
+    <form id="chat-form" class="chat-composer chat-composer-wrap" action="{{ mount_path }}/chat/send" method="post">
+      <input type="hidden" id="chat_conv_id" name="conversation_id" value="{{ active_conversation.id if active_conversation else '' }}">
+      <input type="hidden" name="notebook_id" value="{{ active_notebook.id }}">
+      {% include "_chat_queue_tray.html" %}
+      <div class="chat-composer-pill chat-composer-card">
+        <textarea id="chat_input"
+                  name="message"
+                  rows="1"
+                  required
+                  aria-label="Ask notebook sources"
+                  placeholder="Ask about your sources…"></textarea>
+        <div class="chat-composer-toolbar">
+          <div class="chat-composer-tools">
+            <select id="chat_model" name="model" aria-label="Select model" class="model-select composer-model-select">
+              {% if not model_options %}
+                <option value="">Default (auto-select)</option>
+              {% endif %}
+              {% for opt in model_options %}
+                <option value="{{ opt.id }}" {% if active_conversation and active_conversation.model == opt.id %}selected{% endif %}>{{ opt.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="chat-composer-submit">
+            <button type="button" id="chat-stop-btn" class="composer-action-btn composer-stop-btn" style="display: none;" title="Stop streaming" aria-label="Stop streaming">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"></rect></svg>
+            </button>
+            <button type="submit" id="chat-send-btn" class="composer-action-btn composer-send-btn" title="Send message" aria-label="Send message">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="19" x2="12" y2="5"></line>
+                <polyline points="5 12 12 5 19 12"></polyline>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="chat-composer-hint">Enter to send &middot; Shift+Enter for new line</div>
+    </form>
+  </div>
+
+  <div id="notebook-right-backdrop"
+       class="notebook-right-backdrop{% if right_open %} open{% endif %}"
+       aria-hidden="true"></div>
+
+  <aside id="notebook-right-sidebar"
+         class="notebook-right-sidebar{% if right_open %} open{% endif %}"
+         aria-label="Notebook Sources and Notes"
+         aria-hidden="{{ 'false' if right_open else 'true' }}"
+         {% if not right_open %}inert{% endif %}>
+    <div class="notebook-right-header">
+      <div class="segmented-nav notebook-right-tabs" role="tablist" aria-label="Notebook panel sections">
+        <button type="button"
+                id="notebook-right-tab-sources"
+                role="tab"
+                class="segmented-btn{% if right_tab == 'sources' %} active{% endif %}"
+                aria-selected="{{ 'true' if right_tab == 'sources' else 'false' }}"
+                aria-controls="notebook-right-pane-sources"
+                data-right-tab-btn="sources">Sources ({{ notebook_sources | length }})</button>
+        <button type="button"
+                id="notebook-right-tab-notes"
+                role="tab"
+                class="segmented-btn{% if right_tab == 'notes' %} active{% endif %}"
+                aria-selected="{{ 'true' if right_tab == 'notes' else 'false' }}"
+                aria-controls="notebook-right-pane-notes"
+                data-right-tab-btn="notes">Notes ({{ notebook_notes | length }})</button>
+      </div>
+      <button type="button"
+              id="notebook-right-close"
+              class="icon-action-btn"
+              title="Close panel"
+              aria-label="Close Sources and Notes panel">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <div class="notebook-right-body">
+      {% if right_open and (notebook_error or notebook_message) %}
+        <div class="notebook-right-alerts">
+          {% if notebook_error %}{{ alert_box(notebook_error, "error", true) }}{% endif %}
+          {% if notebook_message %}{{ alert_box(notebook_message, "success", true) }}{% endif %}
+        </div>
+      {% endif %}
+
+      <section id="notebook-right-pane-sources"
+               role="tabpanel"
+               aria-labelledby="notebook-right-tab-sources"
+               class="stack notebook-pane notebook-right-pane"
+               {% if right_tab != 'sources' %}hidden{% endif %}>
+        <h2>Sources ({{ notebook_sources | length }})</h2>
+        <form class="stack"
+              hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources"
+              hx-encoding="multipart/form-data"
+              hx-target="#notebooks-panel"
+              hx-swap="outerHTML">
+          <label class="field">
+            <span>Source Title</span>
+            <input type="text" name="title" placeholder="Spec, roadmap, or paper">
+          </label>
+          <label class="field">
+            <span>Upload .md / .txt / .pdf</span>
+            <input type="file" name="file" accept=".md,.markdown,.txt,.rst,.pdf">
+          </label>
+          <label class="field">
+            <span>Or Paste Text</span>
+            <textarea name="document_text" rows="3" placeholder="Paste text or Markdown…"></textarea>
+          </label>
+          <button type="submit" class="btn btn-secondary btn-sm">Add Source</button>
+        </form>
+
+        {% if notebook_sources %}
+          <ul class="stack notebook-list">
+            {% for src in notebook_sources %}
+            <li class="notebook-source-item">
+              <label class="checkbox-field">
+                <input type="checkbox"
+                       {% if src.enabled %}checked{% endif %}
+                       hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/toggle"
+                       hx-target="#notebooks-panel"
+                       hx-swap="outerHTML">
+                <span>
+                  <strong>{{ src.title }}</strong>
+                  <span class="badge">{{ src.source_type }}</span>
+                  {% if src.indexing_status == "ready_smart" %}
+                    <span class="badge badge-healthy">Smart Index</span>
+                  {% elif src.indexing_status == "refining" %}
+                    <span class="badge badge-waking">Refining&hellip;</span>
+                  {% elif src.indexing_status == "failed" %}
+                    <span class="badge badge-sleeping">Fast Fallback</span>
+                  {% else %}
+                    <span class="badge">Fast Index</span>
+                  {% endif %}
+                  <span class="muted">({{ src.chunk_count }} chunks)</span>
+                </span>
+              </label>
+              <div class="inline-form">
+                <button type="button"
+                        class="btn btn-secondary btn-sm"
+                        aria-label="View source {{ src.title }}"
+                        hx-get="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}"
+                        hx-target="#notebook-source-viewer"
+                        hx-swap="outerHTML">View</button>
+                <button type="button"
+                        class="btn btn-secondary btn-sm"
+                        aria-label="Smart index source {{ src.title }}"
+                        hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/reindex"
+                        hx-target="#notebooks-panel"
+                        hx-swap="outerHTML">Smart Index</button>
+                <button type="button"
+                        class="btn btn-danger btn-sm"
+                        aria-label="Remove source {{ src.title }}"
+                        hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/delete"
+                        hx-target="#notebooks-panel"
+                        hx-swap="outerHTML"
+                        hx-confirm="Delete source {{ src.title }} and its indexed chunks?">&times;</button>
+              </div>
+            </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="muted">Add a source to start grounded chat.</p>
+        {% endif %}
+        <div id="notebook-source-viewer"></div>
+      </section>
+
+      <section id="notebook-right-pane-notes"
+               role="tabpanel"
+               aria-labelledby="notebook-right-tab-notes"
+               class="stack notebook-pane notebook-right-pane"
+               {% if right_tab != 'notes' %}hidden{% endif %}>
+        <h2>Notes &amp; Studio ({{ notebook_notes | length }})</h2>
+        <div class="card-actions">
+          {% for ntype, label in [("summary", "Summarize"), ("faq", "FAQ"), ("briefing", "Briefing")] %}
+          <form hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes/generate"
+                hx-target="#notebooks-panel"
+                hx-swap="outerHTML">
+            <input type="hidden" name="note_type" value="{{ ntype }}">
+            <button type="submit" class="btn btn-secondary btn-sm">{{ label }}</button>
+          </form>
+          {% endfor %}
+        </div>
+
+        <form class="stack"
+              hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes"
+              hx-target="#notebooks-panel"
+              hx-swap="outerHTML">
+          <label class="field">
+            <span>Pin Note</span>
+            <input type="text" name="title" placeholder="Note title">
+          </label>
+          <label class="field">
+            <span>Note Content</span>
+            <textarea name="content" rows="2" required placeholder="Save a key takeaway…"></textarea>
+          </label>
+          <button type="submit" class="btn btn-secondary btn-sm">Save Note</button>
+        </form>
+
+        {% if notebook_notes %}
+          <div class="stack">
+            {% for note in notebook_notes %}
+            <article class="card stack">
+              <div class="section-header">
+                <div>
+                  <strong>{{ note.title }}</strong>
+                  <span class="badge">{{ note.note_type }}</span>
+                </div>
+                <button type="button"
+                        class="btn btn-danger btn-sm"
+                        aria-label="Delete note {{ note.title }}"
+                        hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes/{{ note.id }}/delete"
+                        hx-target="#notebooks-panel"
+                        hx-swap="outerHTML"
+                        hx-confirm="Delete note {{ note.title }}?">&times;</button>
+              </div>
+              <pre class="notebook-note-body">{{ note.content }}</pre>
+            </article>
+            {% endfor %}
+          </div>
+        {% else %}
+          <p class="muted">Generate a Summary/FAQ/Briefing or pin a note here.</p>
+        {% endif %}
+      </section>
+    </div>
+  </aside>
+</section>
+{% else %}
+<section id="notebooks-panel" class="page-panel stack">
+  <div class="section-header">
+    <h1>Notebooks</h1>
   </div>
 
   {% if notebook_error %}{{ alert_box(notebook_error, "error", true) }}{% endif %}
   {% if notebook_message %}{{ alert_box(notebook_message, "success", true) }}{% endif %}
 
-  {% if active_notebook %}
-  <div class="notebook-workspace">
-    <!-- Left Pane: Sources -->
-    <section class="card stack notebook-pane" aria-label="Notebook Sources">
-      <h2>Sources ({{ notebook_sources | length }})</h2>
-      <form class="stack"
-            hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources"
-            hx-encoding="multipart/form-data"
-            hx-target="#notebooks-panel"
-            hx-swap="outerHTML">
-        <label class="field">
-          <span>Source Title</span>
-          <input type="text" name="title" placeholder="Spec, roadmap, or paper">
-        </label>
-        <label class="field">
-          <span>Upload .md / .txt / .pdf</span>
-          <input type="file" name="file" accept=".md,.markdown,.txt,.rst,.pdf">
-        </label>
-        <label class="field">
-          <span>Or Paste Text</span>
-          <textarea name="document_text" rows="3" placeholder="Paste text or Markdown…"></textarea>
-        </label>
-        <button type="submit" class="btn btn-secondary btn-sm">Add Source</button>
-      </form>
-
-      {% if notebook_sources %}
-        <ul class="stack notebook-list">
-          {% for src in notebook_sources %}
-          <li class="notebook-source-item">
-            <label class="checkbox-field">
-              <input type="checkbox"
-                     {% if src.enabled %}checked{% endif %}
-                     hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/toggle"
-                     hx-target="#notebooks-panel"
-                     hx-swap="outerHTML">
-              <span><strong>{{ src.title }}</strong> <span class="badge">{{ src.source_type }}</span> <span class="muted">({{ src.chunk_count }} chunks)</span></span>
-            </label>
-            <button type="button"
-                    class="btn btn-danger btn-sm"
-                    aria-label="Remove source {{ src.title }}"
-                    hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/delete"
-                    hx-target="#notebooks-panel"
-                    hx-swap="outerHTML">&times;</button>
-          </li>
-          {% endfor %}
-        </ul>
-      {% else %}
-        <p class="muted">Add a source to start grounded chat.</p>
-      {% endif %}
-    </section>
-
-    <!-- Center Pane: Grounded Notebook Chat -->
-    <section class="card stack notebook-pane notebook-chat-pane" id="chat-panel" aria-label="Notebook Chat">
-      <div class="chat-topbar">
-        <div class="chat-model-picker">
-          <select id="chat_model" name="model" aria-label="Select model" class="model-select">
-            {% if not model_options %}
-              <option value="">Default (auto-select)</option>
-            {% endif %}
-            {% for opt in model_options %}
-              <option value="{{ opt.id }}" {% if active_conversation and active_conversation.model == opt.id %}selected{% endif %}>{{ opt.label }}</option>
-            {% endfor %}
-          </select>
-          <span id="chat-status" class="badge badge-checking" role="status" aria-live="polite">Ready</span>
-        </div>
-      </div>
-
-      <div id="chat-error" class="alert alert-error" role="alert" style="display: none;"></div>
-
-      <div id="chat-messages" class="chat-messages" aria-live="polite">
-        {% if messages %}
-          {% for m in messages %}
-            <div class="chat-turn {{ m.role }}">
-              <div class="chat-bubble {{ m.role }}">
-                <div class="chat-prose" data-raw-text="{{ m.content }}">{{ m.content }}</div>
-              </div>
-            </div>
-          {% endfor %}
-        {% else %}
-          <div class="chat-empty">
-            <h3>Ask your sources</h3>
-            <p class="muted">Answers are grounded in your checked sources with inline [1], [2] citations.</p>
-          </div>
-        {% endif %}
-      </div>
-
-      <form id="chat-form" class="chat-composer" action="{{ mount_path }}/chat/send" method="post">
-        <input type="hidden" id="chat_conv_id" name="conversation_id" value="{{ active_conversation.id if active_conversation else '' }}">
-        <input type="hidden" name="notebook_id" value="{{ active_notebook.id }}">
-        <div class="chat-composer-pill">
-          <textarea id="chat_input"
-                    name="message"
-                    rows="1"
-                    required
-                    aria-label="Ask notebook sources"
-                    placeholder="Ask about your sources…"></textarea>
-          <button type="button" id="chat-stop-btn" class="composer-action-btn composer-stop-btn" style="display: none;" title="Stop streaming" aria-label="Stop streaming">&#9632;</button>
-          <button type="submit" id="chat-send-btn" class="composer-action-btn composer-send-btn" title="Send message" aria-label="Send message">&#8593;</button>
-        </div>
-      </form>
-    </section>
-
-    <!-- Right Pane: Notes & Studio -->
-    <section class="card stack notebook-pane" aria-label="Notebook Notes and Studio">
-      <h2>Notes &amp; Studio ({{ notebook_notes | length }})</h2>
-      <div class="card-actions">
-        {% for ntype, label in [("summary", "Summarize"), ("faq", "FAQ"), ("briefing", "Briefing")] %}
-        <form hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes/generate"
-              hx-target="#notebooks-panel"
-              hx-swap="outerHTML">
-          <input type="hidden" name="note_type" value="{{ ntype }}">
-          <button type="submit" class="btn btn-secondary btn-sm">{{ label }}</button>
-        </form>
-        {% endfor %}
-      </div>
-
-      <form class="stack"
-            hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes"
-            hx-target="#notebooks-panel"
-            hx-swap="outerHTML">
-        <label class="field">
-          <span>Pin Note</span>
-          <input type="text" name="title" placeholder="Note title">
-        </label>
-        <label class="field">
-          <span>Note Content</span>
-          <textarea name="content" rows="2" required placeholder="Save a key takeaway…"></textarea>
-        </label>
-        <button type="submit" class="btn btn-secondary btn-sm">Save Note</button>
-      </form>
-
-      {% if notebook_notes %}
-        <div class="stack">
-          {% for note in notebook_notes %}
-          <article class="card stack">
-            <div class="section-header">
-              <div>
-                <strong>{{ note.title }}</strong>
-                <span class="badge">{{ note.note_type }}</span>
-              </div>
-              <button type="button"
-                      class="btn btn-danger btn-sm"
-                      aria-label="Delete note {{ note.title }}"
-                      hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes/{{ note.id }}/delete"
-                      hx-target="#notebooks-panel"
-                      hx-swap="outerHTML">&times;</button>
-            </div>
-            <pre class="notebook-note-body">{{ note.content }}</pre>
-          </article>
-          {% endfor %}
-        </div>
-      {% else %}
-        <p class="muted">Generate a Summary/FAQ/Briefing or pin a note here.</p>
-      {% endif %}
-    </section>
+  <div class="card stack">
+    <p class="muted">Create your first Notebook to upload sources, ask grounded questions, and save notes.</p>
+    <form class="inline-form"
+          hx-post="{{ mount_path }}/partials/notebooks"
+          hx-target="#notebooks-panel"
+          hx-swap="outerHTML">
+      <input type="text"
+             name="title"
+             required
+             aria-label="New notebook title"
+             placeholder="New notebook title…">
+      <button type="submit" class="btn btn-primary btn-sm">New Notebook</button>
+    </form>
   </div>
-  {% else %}
-    <div class="card">
-      <p class="muted">Create your first Notebook above to upload sources, ask grounded questions, and save notes.</p>
-    </div>
-  {% endif %}
 </section>
+{% endif %}

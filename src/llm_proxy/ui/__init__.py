@@ -89,20 +89,60 @@ def mount_ui(
     async def ui_root_redirect() -> RedirectResponse:
         return RedirectResponse(url=f"{mount_path}/", status_code=307)
 
+    _SETTINGS_SECTIONS = {"general", "nodes", "requests", "batch", "mcp"}
+
+    async def _load_settings_context(section: str) -> dict[str, Any]:
+        resolved = section if section in _SETTINGS_SECTIONS else "general"
+        ctx: dict[str, Any] = {
+            "mount_path": mount_path,
+            "active_tab": "settings",
+            "settings_section": resolved,
+            "default_broadcast_ip": settings.default_broadcast_ip,
+        }
+        if resolved == "nodes":
+            ctx.update(
+                await build_nodes_context(
+                    db,
+                    power_manager,
+                    controller,
+                    settings,
+                    mount_path=mount_path,
+                )
+            )
+        elif resolved == "requests":
+            ctx.update(
+                await build_requests_context(
+                    db,
+                    mount_path=mount_path,
+                    node_name=None,
+                    status=None,
+                )
+            )
+        elif resolved == "batch":
+            ctx.update(await build_batch_context(db, mount_path=mount_path))
+        elif resolved == "mcp":
+            ctx.update(await build_mcp_context(db, settings, mount_path=mount_path))
+        return ctx
+
     @router.get("", response_class=HTMLResponse)
     @router.get("/", response_class=HTMLResponse)
     async def dashboard_page(
         request: Request,
         tab: str = "chat",
+        section: str = "general",
         conversation_id: int | None = None,
         notebook_id: int | None = None,
+        view: str = "chat",
     ) -> HTMLResponse:
         active_tab = (
-            tab if tab in {"chat", "nodes", "requests", "batch", "mcp", "notebooks"} else "chat"
+            tab
+            if tab in {"chat", "settings", "nodes", "requests", "batch", "mcp", "notebooks"}
+            else "chat"
         )
         context: dict[str, Any] = {
             "mount_path": mount_path,
             "active_tab": active_tab,
+            "settings_section": "general",
             "default_broadcast_ip": settings.default_broadcast_ip,
             "nodes": [],
             "node_items": [],
@@ -116,10 +156,13 @@ def mount_ui(
             "model_options": [],
             "node_status_map": {},
             "mcp_servers": [],
+            "builtin_tool_options": [],
             "notebooks": [],
             "active_notebook": None,
             "notebook_sources": [],
             "notebook_notes": [],
+            "notebook_conversations": [],
+            "notebook_view": "chat",
             "batch_jobs": [],
             "batch_model_options": [],
             "default_batch_model": "",
@@ -130,16 +173,10 @@ def mount_ui(
             "error": None,
             "message": None,
         }
-        if active_tab == "nodes":
-            context.update(
-                await build_nodes_context(
-                    db,
-                    power_manager,
-                    controller,
-                    settings,
-                    mount_path=mount_path,
-                )
-            )
+        if active_tab == "settings" or active_tab in {"nodes", "requests", "batch", "mcp"}:
+            target_section = section if active_tab == "settings" else active_tab
+            context.update(await _load_settings_context(target_section))
+            context["active_tab"] = active_tab
             context.update(await build_sidebar_context(db))
         elif active_tab == "chat":
             context.update(
@@ -148,33 +185,26 @@ def mount_ui(
                     conversation_id,
                     mount_path=mount_path,
                     status_cache=status_cache,
+                    settings=settings,
                 )
             )
-        elif active_tab == "requests":
-            context.update(
-                await build_requests_context(
-                    db,
-                    mount_path=mount_path,
-                    node_name=None,
-                    status=None,
-                )
-            )
-            context.update(await build_sidebar_context(db))
-        elif active_tab == "batch":
-            context.update(await build_batch_context(db, mount_path=mount_path))
-            context.update(await build_sidebar_context(db))
-        elif active_tab == "mcp":
-            context.update(await build_mcp_context(db, settings, mount_path=mount_path))
-            context.update(await build_sidebar_context(db))
         elif active_tab == "notebooks":
             context.update(
                 await build_notebooks_context(
                     db,
                     mount_path=mount_path,
                     notebook_id=notebook_id,
+                    conversation_id=conversation_id,
+                    view=view,
                 )
             )
         return templates.TemplateResponse(request=request, name="base.html", context=context)
+
+    @router.get("/partials/settings", response_class=HTMLResponse)
+    async def partial_settings(request: Request, section: str = "general") -> HTMLResponse:
+        """Render the unified Settings workspace with the requested sidebar section."""
+        ctx = await _load_settings_context(section)
+        return templates.TemplateResponse(request=request, name="_settings_panel.html", context=ctx)
 
     register_nodes_routes(
         router,

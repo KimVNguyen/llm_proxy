@@ -1,0 +1,65 @@
+{% set cur_section = settings_section or 'general' %}
+<section id="settings-panel" class="page-panel settings-layout">
+  <div class="section-header">
+    <h1>Settings</h1>
+  </div>
+
+  <div class="settings-shell">
+    <nav class="settings-sidebar" aria-label="Settings sections">
+      {% for sec_id, sec_label in [
+        ("general", "General"),
+        ("nodes", "Nodes & Power"),
+        ("requests", "Request Log"),
+        ("batch", "Batch Queue"),
+        ("mcp", "MCP Tools")
+      ] %}
+        <a href="{{ mount_path }}/?tab=settings&amp;section={{ sec_id }}"
+           class="settings-tab-link {% if cur_section == sec_id %}active{% endif %}"
+           {% if cur_section == sec_id %}aria-current="page"{% endif %}
+           hx-get="{{ mount_path }}/partials/settings?section={{ sec_id }}"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=settings&amp;section={{ sec_id }}">{{ sec_label }}</a>
+      {% endfor %}
+    </nav>
+
+    <div class="settings-content">
+      {% if cur_section == "nodes" %}
+        {% include "_nodes_panel.html" %}
+      {% elif cur_section == "requests" %}
+        {% include "_requests_panel.html" %}
+      {% elif cur_section == "batch" %}
+        {% include "_batch_panel.html" %}
+      {% elif cur_section == "mcp" %}
+        {% include "_mcp_panel.html" %}
+      {% else %}
+        <section id="settings-general-panel" class="card stack" aria-label="General Settings">
+          <h2>General</h2>
+          <label class="checkbox-field">
+            <input id="setting-enter-to-send" type="checkbox" checked>
+            <span>
+              <strong>Enter sends message</strong>
+              <br>
+              <span class="muted">Press Enter to send in Chat and Notebooks (Shift+Enter inserts a new line). Uncheck to insert new lines with Enter.</span>
+            </span>
+          </label>
+          <label class="checkbox-field">
+            <input id="setting-ctrl-enter-to-send" type="checkbox" checked>
+            <span>
+              <strong>Ctrl+Enter sends message</strong>
+              <br>
+              <span class="muted">Press Ctrl+Enter (or Cmd+Enter on macOS) to send in Chat and Notebooks even when Enter sends message is disabled.</span>
+            </span>
+          </label>
+          <label class="checkbox-field">
+            <input id="setting-fast-write-finish" type="checkbox" checked>
+            <span>
+              <strong>Fast finish after saves &amp; patches</strong>
+              <br>
+              <span class="muted">Complete turns immediately once Notebook/workspace write or patch tools succeed instead of waiting for an extra LLM confirmation round.</span>
+            </span>
+          </label>
+        </section>
+      {% endif %}
+    </div>
+  </div>
+</section>

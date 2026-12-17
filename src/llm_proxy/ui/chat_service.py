@@ -3,11 +3,12 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
 import httpx
 
-from llm_proxy.models import ChatMessage
+from llm_proxy.models import ChatMessage, format_conversation_markdown
 from llm_proxy.protocols import DatabaseProtocol
 
 
@@ -16,18 +17,28 @@ def estimate_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4 + 4)
 
 
+__all__ = [
+    "ChatStreamJob",
+    "ChatStreamManager",
+    "estimate_tokens",
+    "format_conversation_markdown",
+    "select_context_window",
+]
+
+
 def select_context_window(
     history: list[ChatMessage],
     *,
     system_prompt: str,
     summary: str,
     context_length: int,
+    reserved_tokens: int = 0,
 ) -> tuple[list[ChatMessage], list[ChatMessage]]:
     """Split history into (dropped_older, kept_recent) within ~78% of context_length."""
     if not history:
         return [], []
     budget = max(512, int(context_length * 0.78))
-    used = 0
+    used = max(0, int(reserved_tokens))
     if system_prompt.strip():
         used += estimate_tokens(system_prompt.strip())
     if summary.strip():
@@ -117,7 +128,43 @@ class ChatStreamJob:
     subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]] | None]] = field(
         default_factory=set
     )
+    sources: list[dict[str, Any]] | None = None
+    pending_approval: dict[str, Any] | None = None
+    metrics_text: str = ""
+    segments: list[dict[str, str]] = field(default_factory=list)
+    break_thinking: bool = False
+    break_content: bool = False
     done: bool = False
+
+
+def _append_segment(
+    job: ChatStreamJob,
+    seg_type: Literal["thinking", "content"],
+    text: str,
+) -> None:
+    """Append streamed reasoning or output into chronological segments, breaking on transitions."""
+    should_break = job.break_thinking if seg_type == "thinking" else job.break_content
+    if job.segments and job.segments[-1]["type"] == seg_type and not should_break:
+        job.segments[-1]["text"] += text
+    else:
+        job.segments.append({"type": seg_type, "text": text})
+    if seg_type == "thinking":
+        job.break_thinking = False
+    else:
+        job.break_content = False
+
+
+@dataclass
+class PendingToolApproval:
+    """Pending user approval request for a mutating or terminal tool call."""
+
+    approval_id: str
+    message_id: int
+    tool_name: str
+    arguments: dict[str, Any]
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+    approved: bool = False
+    feedback: str = ""
 
 
 class ChatStreamManager:
@@ -125,6 +172,54 @@ class ChatStreamManager:
 
     def __init__(self) -> None:
         self._jobs: dict[int, ChatStreamJob] = {}
+        self._approvals: dict[str, PendingToolApproval] = {}
+
+    def create_approval(
+        self,
+        message_id: int,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> PendingToolApproval:
+        """Register a pending approval request for an in-flight tool call."""
+        aid = uuid4().hex[:16]
+        entry = PendingToolApproval(
+            approval_id=aid,
+            message_id=message_id,
+            tool_name=tool_name,
+            arguments=arguments,
+        )
+        self._approvals[aid] = entry
+        return entry
+
+    def resolve_approval(
+        self,
+        approval_id: str,
+        *,
+        approved: bool,
+        feedback: str = "",
+    ) -> bool:
+        """Resolve a pending tool approval with optional user feedback and wake the turn runner."""
+        entry = self._approvals.get(approval_id)
+        if entry is None:
+            return False
+        job = self._jobs.get(entry.message_id)
+        if job is not None:
+            job.pending_approval = None
+        entry.approved = approved
+        entry.feedback = feedback
+        entry.event.set()
+        return True
+
+    def pop_approval(self, approval_id: str) -> None:
+        """Remove a completed or timed-out approval entry."""
+        self._approvals.pop(approval_id, None)
+
+    def cancel_approvals_for_message(self, message_id: int) -> None:
+        """Deny and wake any pending tool approvals tied to a stopped message."""
+        for entry in list(self._approvals.values()):
+            if entry.message_id == message_id and not entry.event.is_set():
+                entry.approved = False
+                entry.event.set()
 
     def get_job(self, message_id: int) -> ChatStreamJob | None:
         """Return the active or completed stream job for a message ID."""
@@ -134,13 +229,30 @@ class ChatStreamManager:
         """Update job state and broadcast an SSE event to all subscribers."""
         if event == "status" and "text" in data:
             job.status_text = str(data["text"])
+        elif event == "sources" and isinstance(data.get("sources"), list):
+            job.sources = data["sources"]
+        elif event == "tool_call":
+            job.break_thinking = True
+            job.break_content = True
+        elif event == "tool_approval":
+            job.pending_approval = dict(data)
+            job.break_thinking = True
+            job.break_content = True
+        elif event == "tool_result":
+            job.pending_approval = None
+            job.break_thinking = True
+            job.break_content = True
         elif event == "delta":
-            text_piece = data.get("content")
-            if isinstance(text_piece, str) and text_piece:
-                job.content += text_piece
             reason_piece = data.get("reasoning")
             if isinstance(reason_piece, str) and reason_piece:
                 job.reasoning += reason_piece
+                _append_segment(job, "thinking", reason_piece)
+            text_piece = data.get("content")
+            if isinstance(text_piece, str) and text_piece:
+                job.content += text_piece
+                _append_segment(job, "content", text_piece)
+        elif event == "done" and isinstance(data.get("metrics_text"), str):
+            job.metrics_text = data["metrics_text"]
         for queue in list(job.subscribers):
             queue.put_nowait((event, data))
 
@@ -164,6 +276,7 @@ class ChatStreamManager:
 
     async def stop(self, message_id: int, db: DatabaseProtocol) -> bool:
         """Cancel a running stream job or mark a stale streaming message stopped."""
+        self.cancel_approvals_for_message(message_id)
         job = self._jobs.get(message_id)
         if job is not None and job.task is not None and not job.task.done():
             job.task.cancel()
@@ -173,6 +286,17 @@ class ChatStreamManager:
             await db.update_chat_message(message_id, status="stopped")
             return True
         return False
+
+    async def stop_conversation(self, conversation_id: int, db: DatabaseProtocol) -> bool:
+        """Stop any running stream jobs or orphaned streaming messages in a conversation."""
+        stopped_any = False
+        msgs = await db.list_chat_messages(conversation_id)
+        for msg in msgs:
+            if (msg.status == "streaming" or msg.id in self._jobs) and await self.stop(
+                msg.id, db
+            ):
+                stopped_any = True
+        return stopped_any
 
     def start_job(
         self,

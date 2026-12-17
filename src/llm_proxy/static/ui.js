@@ -2,8 +2,7 @@
   "use strict";
 
   var mountPath = (document.body && document.body.dataset.mountPath) || "/ui";
-  var defaultBroadcastIp =
-    (document.body && document.body.dataset.defaultBroadcastIp) || "192.168.1.255";
+  var UI = (window.LLMProxyUI = window.LLMProxyUI || {});
 
   /* ---- Sidebar, Topbar, Progress Bar & History Sync ---- */
   (function initLayout() {
@@ -15,8 +14,6 @@
     var closeBtn = document.getElementById("sidebar-close");
     var collapseBtn = document.getElementById("sidebar-collapse-btn");
     var expandBtn = document.getElementById("sidebar-expand-btn");
-    var mobileNewChatBtn = document.getElementById("mobile-new-chat-btn");
-    var mobileBrandLink = document.querySelector(".brand-title-link");
     var inflight = 0;
 
     function syncSidebarInert() {
@@ -30,6 +27,9 @@
     }
 
     function openSidebar() {
+      if (window.innerWidth < 900 && UI.setNotebookRightOpen) {
+        UI.setNotebookRightOpen(false, false);
+      }
       if (sidebar) sidebar.classList.add("open");
       if (backdrop) backdrop.classList.add("open");
       document.body.classList.add("sidebar-open");
@@ -92,7 +92,11 @@
 
     function syncFromUrl() {
       var params = new URLSearchParams(window.location.search);
-      setActiveTab(params.get("tab") || "chat");
+      var t = params.get("tab") || "chat";
+      if (t === "nodes" || t === "requests" || t === "batch" || t === "mcp") {
+        t = "settings";
+      }
+      setActiveTab(t);
     }
 
     if (toggleBtn) toggleBtn.addEventListener("click", toggleSidebar);
@@ -100,18 +104,14 @@
     if (backdrop) backdrop.addEventListener("click", function () { closeSidebar(true); });
     if (collapseBtn) collapseBtn.addEventListener("click", function () { setDesktopCollapsed(true); });
     if (expandBtn) expandBtn.addEventListener("click", function () { setDesktopCollapsed(false); });
-    if (mobileNewChatBtn) {
-      mobileNewChatBtn.addEventListener("click", function () {
+    document.addEventListener("click", function (e) {
+      var target = e.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest("#mobile-new-chat-btn")) {
         setActiveTab("chat");
         closeSidebar();
-      });
-    }
-    if (mobileBrandLink) {
-      mobileBrandLink.addEventListener("click", function () {
-        setActiveTab("chat");
-        closeSidebar();
-      });
-    }
+      }
+    });
 
     if (sidebar) {
       sidebar.addEventListener("click", function (e) {
@@ -125,6 +125,8 @@
         }
         if (
           target.closest(".sidebar-notebook-link") ||
+          target.closest(".sidebar-notebook-child") ||
+          target.closest(".sidebar-notebook-chat-link") ||
           target.closest(".new-notebook-btn")
         ) {
           var newNbMenu = document.getElementById("sidebar-new-menu");
@@ -153,6 +155,18 @@
           newMenu.open = false;
           var summary = newMenu.querySelector("summary");
           if (summary instanceof HTMLElement) summary.focus();
+          return;
+        }
+        var openActionMenu = document.querySelector("details.chat-export-menu[open]");
+        if (openActionMenu) {
+          openActionMenu.open = false;
+          var menuSummary = openActionMenu.querySelector("summary");
+          if (menuSummary instanceof HTMLElement) menuSummary.focus();
+          return;
+        }
+        var nbRightDrawer = document.getElementById("notebook-right-sidebar");
+        if (nbRightDrawer && nbRightDrawer.classList.contains("open") && UI.setNotebookRightOpen) {
+          UI.setNotebookRightOpen(false, true);
           return;
         }
         closeSidebar(true);
@@ -188,6 +202,12 @@
         sidebarNewMenu.open = false;
       }
     }
+
+    document.querySelectorAll("details.chat-export-menu[open]").forEach(function (menu) {
+      if (target.closest(".chat-export-item") || !menu.contains(target)) {
+        menu.open = false;
+      }
+    });
 
     var dismissBtn = target.closest("[data-dismiss-alert]");
     if (dismissBtn) {
@@ -226,10 +246,14 @@
         if (!next || next === current) return;
         var url = opts.urlPrefix + encodeURIComponent(targetId) + "/rename";
         if (window.htmx) {
-          window.htmx.ajax("POST", url, {
-            target: "#sidebar-chats",
-            swap: "outerHTML",
-            values: { title: next },
+          Promise.resolve(
+            window.htmx.ajax("POST", url, {
+              target: "#sidebar-chats",
+              swap: "outerHTML",
+              values: { title: next },
+            })
+          ).then(function () {
+            if (opts.onRenamed) opts.onRenamed(targetId, next);
           });
         }
       }
@@ -254,6 +278,12 @@
         titleAttr: "data-notebook-title",
         ariaLabel: "New notebook title",
         urlPrefix: mountPath + "/partials/notebooks/",
+        onRenamed: function (id, title) {
+          var heading = document.getElementById("notebook-title-heading");
+          if (heading && heading.getAttribute("data-notebook-id") === String(id)) {
+            heading.textContent = title.slice(0, 120);
+          }
+        },
       });
       return;
     }
@@ -298,128 +328,6 @@
     }
   });
 
-  /* ---- Nodes & Instances Modals ---- */
-  function initNodesPanel() {
-    var dialog = document.getElementById("node-modal");
-    var form = document.getElementById("node-form");
-    var title = document.getElementById("node-modal-title");
-    var instDialog = document.getElementById("instance-modal");
-    var instForm = document.getElementById("instance-form");
-    var instTitle = document.getElementById("instance-modal-title");
-    var section = dialog ? dialog.closest("section") : null;
-    if (!dialog || !form || !title || !section || section.dataset.nodesBound === "1") return;
-    section.dataset.nodesBound = "1";
-
-    function setField(targetForm, name, value) {
-      var el = targetForm.elements.namedItem(name);
-      if (el) el.value = value;
-    }
-
-    section.addEventListener("click", function (e) {
-      var target = e.target;
-      if (!(target instanceof Element)) return;
-
-      var openBtn = target.closest("[data-open-node-modal]");
-      if (openBtn) {
-        title.textContent = "Add Node";
-        setField(form, "node_name", "");
-        var addNodeInput = form.elements.namedItem("node_name");
-        if (addNodeInput) addNodeInput.readOnly = false;
-        setField(form, "host", "");
-        setField(form, "mac_address", "");
-        setField(form, "broadcast_ip", defaultBroadcastIp);
-        setField(form, "idle_seconds", "900");
-        if (!dialog.open) dialog.showModal();
-        return;
-      }
-
-      var editBtn = target.closest("[data-edit-node]");
-      if (editBtn) {
-        title.textContent = "Edit Node";
-        setField(form, "node_name", editBtn.dataset.nodeName || "");
-        var editNodeInput = form.elements.namedItem("node_name");
-        if (editNodeInput) editNodeInput.readOnly = true;
-        setField(form, "host", editBtn.dataset.host || "");
-        setField(form, "mac_address", editBtn.dataset.macAddress || "");
-        setField(form, "broadcast_ip", editBtn.dataset.broadcastIp || defaultBroadcastIp);
-        setField(form, "idle_seconds", editBtn.dataset.idleSeconds || "900");
-        if (!dialog.open) dialog.showModal();
-        return;
-      }
-
-      if (target.closest("[data-close-node-modal]") || target === dialog) {
-        if (dialog.open) dialog.close();
-        return;
-      }
-
-      if (!instDialog || !instForm || !instTitle) return;
-
-      var addInstBtn = target.closest("[data-add-instance]");
-      if (addInstBtn) {
-        instTitle.textContent = "Add Instance";
-        setField(instForm, "node_name", addInstBtn.dataset.nodeName || "");
-        setField(instForm, "instance_name", "");
-        var addInstInput = instForm.elements.namedItem("instance_name");
-        if (addInstInput) addInstInput.readOnly = false;
-        setField(instForm, "model_name", "");
-        setField(instForm, "llm_base_url", "");
-        setField(instForm, "health_path", "/health");
-        setField(instForm, "max_active", "1");
-        setField(instForm, "max_queued", "8");
-        setField(instForm, "api_key", "");
-        var addApiKeyEl = instForm.elements.namedItem("api_key");
-        if (addApiKeyEl) addApiKeyEl.placeholder = "Optional Bearer token";
-        var addClearRow = document.getElementById("inst_clear_key_row");
-        if (addClearRow) addClearRow.style.display = "none";
-        var addClearBox = instForm.elements.namedItem("clear_api_key");
-        if (addClearBox) addClearBox.checked = false;
-        var enabledEl = instForm.elements.namedItem("enabled");
-        if (enabledEl) enabledEl.checked = true;
-        if (!instDialog.open) instDialog.showModal();
-        return;
-      }
-
-      var editInstBtn = target.closest("[data-edit-instance]");
-      if (editInstBtn) {
-        instTitle.textContent = "Edit Instance";
-        setField(instForm, "node_name", editInstBtn.dataset.nodeName || "");
-        setField(instForm, "instance_name", editInstBtn.dataset.instanceName || "");
-        var editInstInput = instForm.elements.namedItem("instance_name");
-        if (editInstInput) editInstInput.readOnly = true;
-        setField(instForm, "model_name", editInstBtn.dataset.modelName || "");
-        setField(instForm, "llm_base_url", editInstBtn.dataset.llmBaseUrl || "");
-        setField(instForm, "health_path", editInstBtn.dataset.healthPath || "/health");
-        setField(instForm, "max_active", editInstBtn.dataset.maxActive || "1");
-        setField(instForm, "max_queued", editInstBtn.dataset.maxQueued || "8");
-        setField(instForm, "api_key", "");
-        var hasKey = editInstBtn.dataset.hasApiKey === "true";
-        var editApiKeyEl = instForm.elements.namedItem("api_key");
-        if (editApiKeyEl) {
-          editApiKeyEl.placeholder = hasKey ? "Saved (leave blank to keep)" : "Optional Bearer token";
-        }
-        var editClearRow = document.getElementById("inst_clear_key_row");
-        if (editClearRow) editClearRow.style.display = hasKey ? "flex" : "none";
-        var editClearBox = instForm.elements.namedItem("clear_api_key");
-        if (editClearBox) editClearBox.checked = false;
-        var enabledBox = instForm.elements.namedItem("enabled");
-        if (enabledBox) enabledBox.checked = editInstBtn.dataset.enabled !== "false";
-        if (!instDialog.open) instDialog.showModal();
-        return;
-      }
-
-      if (target.closest("[data-close-instance-modal]") || target === instDialog) {
-        if (instDialog.open) instDialog.close();
-      }
-    });
-
-    if (dialog.dataset.reopenModal === "true" && !dialog.open) {
-      dialog.showModal();
-    }
-    if (instDialog && instDialog.dataset.reopenModal === "true" && !instDialog.open) {
-      instDialog.showModal();
-    }
-  }
-
   /* ---- Chat Panel & Persistent SSE Stream ---- */
   function initChatPanel() {
     var form = document.getElementById("chat-form");
@@ -454,8 +362,42 @@
 
     var abortCtrl = null;
     var activeAssistantId = null;
+    var activePendingApprovalId = null;
+    var activePendingApprovalHandler = null;
     var navigatedAway = false;
     var userPinnedBottom = true;
+    var isAutoScrolling = false;
+    var lockedScrollTop = 0;
+    var lastObservedScrollTop = 0;
+    var MAX_QUEUED_MESSAGES = 20;
+    var isStreaming = false;
+    var stopRequested = false;
+    var messageQueue = [];
+    var queueSeq = 0;
+    var queueTray = document.getElementById("chat-queue-tray");
+    var queueList = document.getElementById("chat-queue-list");
+    var queueCount = document.getElementById("chat-queue-count");
+    var queueClearBtn = document.getElementById("chat-queue-clear");
+    var queueSendNextBtn = document.getElementById("chat-queue-send-next");
+
+    var cardCtx = {
+      mountPath: mountPath,
+      onAfterDomUpdate: function () {
+        if (!userPinnedBottom) {
+          messagesEl.scrollTop = lockedScrollTop;
+        }
+      },
+      onPendingApproval: function (aid, handler) {
+        activePendingApprovalId = aid;
+        activePendingApprovalHandler = handler;
+      },
+      onDecisionSent: function (aid) {
+        if (activePendingApprovalId === aid) {
+          activePendingApprovalId = null;
+          activePendingApprovalHandler = null;
+        }
+      },
+    };
 
     document.body.addEventListener("htmx:beforeSwap", function onBeforeSwap(e) {
       if (!document.body.contains(form)) {
@@ -470,96 +412,10 @@
       }
     });
 
-    function escapeHtml(s) {
-      return s
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-
-    function formatInlineMd(escapedLine) {
-      var segs = escapedLine.split(/(`[^`\n]+`)/g);
-      var res = "";
-      for (var k = 0; k < segs.length; k++) {
-        if (k % 2 === 1) {
-          res += "<code>" + segs[k].slice(1, -1) + "</code>";
-        } else {
-          res += segs[k]
-            .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-            .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
-        }
-      }
-      return res;
-    }
-
-    function renderMarkdownLite(raw) {
-      var parts = String(raw || "").split(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g);
-      var out = "";
-      for (var i = 0; i < parts.length; i += 3) {
-        var escaped = escapeHtml(parts[i] || "");
-        if (escaped) {
-          var lines = escaped.split("\n");
-          var htmlParts = [];
-          var inUl = false;
-          var inOl = false;
-          function closeLists() {
-            if (inUl) { htmlParts.push("</ul>"); inUl = false; }
-            if (inOl) { htmlParts.push("</ol>"); inOl = false; }
-          }
-          for (var li = 0; li < lines.length; li++) {
-            var line = lines[li];
-            var hMatch = line.match(/^(#{1,3})\s+(.*)$/);
-            var bqMatch = line.match(/^&gt;\s?(.*)$/);
-            var ulMatch = line.match(/^[-*]\s+(.*)$/);
-            var olMatch = line.match(/^\d+\.\s+(.*)$/);
-            if (hMatch) {
-              closeLists();
-              var lvl = hMatch[1].length + 2;
-              htmlParts.push("<h" + lvl + ">" + formatInlineMd(hMatch[2]) + "</h" + lvl + ">");
-            } else if (bqMatch) {
-              closeLists();
-              htmlParts.push("<blockquote>" + formatInlineMd(bqMatch[1]) + "</blockquote>");
-            } else if (ulMatch) {
-              if (inOl) { htmlParts.push("</ol>"); inOl = false; }
-              if (!inUl) { htmlParts.push("<ul>"); inUl = true; }
-              htmlParts.push("<li>" + formatInlineMd(ulMatch[1]) + "</li>");
-            } else if (olMatch) {
-              if (inUl) { htmlParts.push("</ul>"); inUl = false; }
-              if (!inOl) { htmlParts.push("<ol>"); inOl = true; }
-              htmlParts.push("<li>" + formatInlineMd(olMatch[1]) + "</li>");
-            } else {
-              closeLists();
-              if (line.trim() === "") {
-                if (li < lines.length - 1) htmlParts.push("<br>");
-              } else {
-                htmlParts.push(formatInlineMd(line) + (li < lines.length - 1 ? "<br>" : ""));
-              }
-            }
-          }
-          closeLists();
-          out += htmlParts.join("");
-        }
-        if (i + 2 < parts.length) {
-          var lang = escapeHtml((parts[i + 1] || "").trim());
-          var code = escapeHtml(parts[i + 2] || "");
-          out +=
-            '<div class="chat-code-wrap">' +
-            '<div class="chat-code-header">' +
-            "<span>" + (lang || "code") + "</span>" +
-            '<button type="button" class="chat-code-copy" data-copy-code>Copy</button>' +
-            "</div>" +
-            '<pre class="chat-code"><code>' + code + "</code></pre>" +
-            "</div>";
-        }
-      }
-      return out;
-    }
-
     messagesEl.querySelectorAll("[data-raw-markdown]").forEach(function (el) {
       var raw = el.textContent || "";
       el.dataset.rawText = raw;
-      el.innerHTML = renderMarkdownLite(raw);
+      el.innerHTML = UI.renderMarkdownLite(raw);
     });
 
     function autoResize() {
@@ -567,14 +423,42 @@
       input.style.height = Math.min(input.scrollHeight, 160) + "px";
     }
 
+    messagesEl.addEventListener("wheel", function (e) {
+      if (e.deltaY < 0) {
+        userPinnedBottom = false;
+        lockedScrollTop = messagesEl.scrollTop;
+      }
+    }, { passive: true });
+
     messagesEl.addEventListener("scroll", function () {
-      var gap = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
-      userPinnedBottom = gap < 60;
+      var curTop = messagesEl.scrollTop;
+      if (isAutoScrolling) {
+        lastObservedScrollTop = curTop;
+        return;
+      }
+      var gap = messagesEl.scrollHeight - curTop - messagesEl.clientHeight;
+      if (curTop < lastObservedScrollTop || gap > 16) {
+        userPinnedBottom = false;
+        lockedScrollTop = curTop;
+      } else if (gap <= 12) {
+        userPinnedBottom = true;
+      }
+      lastObservedScrollTop = curTop;
     });
 
     function scrollBottom(force) {
+      if (force) {
+        userPinnedBottom = true;
+      }
       if (force || userPinnedBottom) {
+        isAutoScrolling = true;
         messagesEl.scrollTop = messagesEl.scrollHeight;
+        lastObservedScrollTop = messagesEl.scrollTop;
+        setTimeout(function () {
+          isAutoScrolling = false;
+        }, 30);
+      } else {
+        messagesEl.scrollTop = lockedScrollTop;
       }
     }
     scrollBottom(true);
@@ -593,38 +477,6 @@
       });
     }
 
-    function fallbackCopy(txt, onDone) {
-      var ta = document.createElement("textarea");
-      ta.value = txt;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        if (document.execCommand("copy")) onDone();
-      } catch (err) {
-        // Ignore clipboard errors.
-      } finally {
-        document.body.removeChild(ta);
-      }
-    }
-
-    function copyText(txt, btn) {
-      if (!txt) return;
-      function markCopied() {
-        if (!btn) return;
-        btn.textContent = "Copied";
-        setTimeout(function () { btn.textContent = "Copy"; }, 1200);
-      }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(txt).then(markCopied).catch(function () {
-          fallbackCopy(txt, markCopied);
-        });
-      } else {
-        fallbackCopy(txt, markCopied);
-      }
-    }
-
     function buildChatSettingsFormData() {
       var fd = new FormData();
       var modelEl = document.getElementById("chat_model");
@@ -636,19 +488,41 @@
       fd.append("system_prompt", sysEl ? sysEl.value : "");
       fd.append("temperature", tempEl ? tempEl.value : "0.7");
       if (awakeEl && awakeEl.checked) fd.append("keep_awake", "on");
+      if (UI.getFastWriteFinishEnabled && UI.getFastWriteFinishEnabled()) fd.append("fast_write_finish", "on");
       if (nbInput && nbInput.value) fd.append("notebook_id", nbInput.value);
       form.querySelectorAll('input[name="mcp_servers"]:checked').forEach(function (cb) {
         fd.append("mcp_servers", cb.value);
+      });
+      form.querySelectorAll('input[name="builtin_tools"]:checked').forEach(function (cb) {
+        fd.append("builtin_tools", cb.value);
       });
       return fd;
     }
 
     function updateExportLinks(convId) {
       var exportMenu = document.getElementById("chat-export-menu");
+      var notebookMenu = document.getElementById("chat-notebook-menu");
       var mdLink = document.getElementById("chat-export-md");
       var jsonLink = document.getElementById("chat-export-json");
       if (!convId) return;
       if (exportMenu) exportMenu.style.display = "";
+      if (notebookMenu) {
+        notebookMenu.style.display = "";
+        notebookMenu.querySelectorAll("[data-nb-action]").forEach(function (btn) {
+          var nbId = btn.getAttribute("data-notebook-id");
+          var action = btn.getAttribute("data-nb-action");
+          if (!nbId) return;
+          var suffix =
+            action === "attach"
+              ? "/chats/" + encodeURIComponent(convId) + "/attach"
+              : "/sources/from-chat/" + encodeURIComponent(convId);
+          btn.setAttribute(
+            "hx-post",
+            mountPath + "/partials/notebooks/" + encodeURIComponent(nbId) + suffix
+          );
+        });
+        if (window.htmx) window.htmx.process(notebookMenu);
+      }
       if (mdLink) {
         mdLink.href = mountPath + "/partials/chat/" + encodeURIComponent(convId) + "/export?fmt=md";
       }
@@ -657,32 +531,118 @@
       }
     }
 
-    var exportMenuEl = document.getElementById("chat-export-menu");
-    if (exportMenuEl) {
-      document.addEventListener("click", function (ev) {
-        var t = ev.target;
-        if (!(t instanceof Element)) return;
-        if (t.closest(".chat-export-item") || !exportMenuEl.contains(t)) {
-          exportMenuEl.open = false;
-        }
+    function renderQueueTray() {
+      if (!queueTray || !queueList) return;
+      queueList.innerHTML = "";
+      if (messageQueue.length === 0) {
+        queueTray.hidden = true;
+        if (queueCount) queueCount.textContent = "Queued (0)";
+        if (queueSendNextBtn) queueSendNextBtn.hidden = true;
+        return;
+      }
+      queueTray.hidden = false;
+      if (queueCount) queueCount.textContent = "Queued (" + messageQueue.length + ")";
+      if (queueSendNextBtn) queueSendNextBtn.hidden = isStreaming;
+
+      messageQueue.forEach(function (item, idx) {
+        var li = document.createElement("li");
+        li.className = "chat-queue-item";
+        li.dataset.queueId = String(item.id);
+
+        var num = document.createElement("span");
+        num.className = "chat-queue-index";
+        num.textContent = String(idx + 1);
+
+        var txt = document.createElement("span");
+        txt.className = "chat-queue-text";
+        txt.textContent = item.text;
+        txt.title = item.text;
+
+        var actions = document.createElement("div");
+        actions.className = "chat-queue-item-actions";
+
+        var editQBtn = document.createElement("button");
+        editQBtn.type = "button";
+        editQBtn.className = "chat-queue-action-btn chat-queue-edit-btn";
+        editQBtn.setAttribute("data-queue-edit", String(item.id));
+        editQBtn.setAttribute("aria-label", "Edit queued message " + (idx + 1));
+        editQBtn.title = "Edit queued message";
+        editQBtn.appendChild(
+          UI.createSvgIcon(
+            '<path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"></path>'
+          )
+        );
+
+        var remQBtn = document.createElement("button");
+        remQBtn.type = "button";
+        remQBtn.className = "chat-queue-action-btn chat-queue-remove-btn";
+        remQBtn.setAttribute("data-queue-remove", String(item.id));
+        remQBtn.setAttribute("aria-label", "Remove queued message " + (idx + 1));
+        remQBtn.title = "Remove from queue";
+        remQBtn.appendChild(
+          UI.createSvgIcon('<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>')
+        );
+
+        actions.appendChild(editQBtn);
+        actions.appendChild(remQBtn);
+        li.appendChild(num);
+        li.appendChild(txt);
+        li.appendChild(actions);
+        queueList.appendChild(li);
       });
-      document.addEventListener("keydown", function (ev) {
-        if (ev.key === "Escape" && exportMenuEl.open) {
-          exportMenuEl.open = false;
-          var sum = exportMenuEl.querySelector("summary");
-          if (sum) sum.focus();
+    }
+
+    function setStreamingUi(streaming) {
+      isStreaming = Boolean(streaming);
+      sendBtn.disabled = false;
+      sendBtn.style.display = "inline-flex";
+      sendBtn.classList.toggle("is-queuing", isStreaming);
+      var label = isStreaming ? "Queue message" : "Send message";
+      sendBtn.title = label;
+      sendBtn.setAttribute("aria-label", label);
+      stopBtn.style.display = isStreaming ? "inline-flex" : "none";
+      renderQueueTray();
+    }
+
+    function sendChatMessage(text) {
+      var fd = buildChatSettingsFormData();
+      fd.append("conversation_id", convIdInput ? convIdInput.value : "");
+      fd.append("message", text);
+
+      var modelEl = document.getElementById("chat_model");
+      appendUserTurn(text);
+      var assistantTurn = appendAssistantTurn(modelEl && modelEl.value);
+      return runStreamingPost(mountPath + "/chat/send", fd, assistantTurn);
+    }
+
+    function maybeDrainQueue(shouldDrain) {
+      if (
+        !shouldDrain ||
+        navigatedAway ||
+        !document.body.contains(form) ||
+        isStreaming ||
+        messageQueue.length === 0
+      ) {
+        return;
+      }
+      var nextItem = messageQueue.shift();
+      renderQueueTray();
+      if (!nextItem) return;
+      setTimeout(function () {
+        if (!navigatedAway && document.body.contains(form) && !isStreaming) {
+          sendChatMessage(nextItem.text);
         }
-      });
+      }, 0);
     }
 
     async function runStreamingPost(url, fd, assistantTurn) {
       errorEl.style.display = "none";
       errorEl.textContent = "";
-      sendBtn.style.display = "none";
-      sendBtn.disabled = true;
-      stopBtn.style.display = "inline-flex";
+      stopRequested = false;
+      setStreamingUi(true);
       setStatus("Sending…", "badge-online");
       abortCtrl = new AbortController();
+      var streamOutcome = { hadError: false, wasStopped: false };
       try {
         var resp = await fetch(url, {
           method: "POST",
@@ -690,23 +650,28 @@
           body: fd,
           signal: abortCtrl.signal,
         });
-        await consumeSseStream(resp, assistantTurn);
+        streamOutcome = await consumeSseStream(resp, assistantTurn);
       } catch (err) {
         if (err && err.name === "AbortError") {
+          streamOutcome.wasStopped = true;
           if (!navigatedAway) setStatus("Stopped", "badge-sleeping");
         } else if (!navigatedAway) {
+          streamOutcome.hadError = true;
           errorEl.textContent = (err && err.message) || "Streaming failed";
           errorEl.style.display = "block";
           setStatus("Error", "badge-sleeping");
         }
       } finally {
-        if (!navigatedAway && document.body.contains(form)) {
-          sendBtn.disabled = false;
-          sendBtn.style.display = "inline-flex";
-          stopBtn.style.display = "none";
-        }
         abortCtrl = null;
         activeAssistantId = null;
+        if (!navigatedAway && document.body.contains(form)) {
+          setStreamingUi(false);
+          maybeDrainQueue(
+            !stopRequested && !streamOutcome.wasStopped && !streamOutcome.hadError
+          );
+        } else {
+          isStreaming = false;
+        }
       }
     }
 
@@ -717,20 +682,24 @@
       if (codeCopyBtn) {
         var codeWrap = codeCopyBtn.closest(".chat-code-wrap");
         var codeEl = codeWrap ? codeWrap.querySelector("code") : null;
-        copyText(codeEl ? (codeEl.textContent || "") : "", codeCopyBtn);
+        UI.copyText(codeEl ? (codeEl.textContent || "") : "", codeCopyBtn);
         return;
       }
       var copyBtn = target.closest("[data-copy-text]");
       if (copyBtn) {
         var wrap = copyBtn.closest(".chat-assistant-wrap");
-        var prose = wrap ? wrap.querySelector(".chat-prose") : null;
-        var txt = prose ? (prose.dataset.rawText || prose.textContent || "") : "";
-        copyText(txt, copyBtn);
+        var proseNodes = wrap ? wrap.querySelectorAll(".chat-prose") : [];
+        var parts = [];
+        proseNodes.forEach(function (node) {
+          var t = node.dataset.rawText || node.textContent || "";
+          if (t) parts.push(t);
+        });
+        UI.copyText(parts.join("\n\n"), copyBtn);
         return;
       }
 
       var regenBtn = target.closest("[data-regenerate-turn]");
-      if (regenBtn && !sendBtn.disabled) {
+      if (regenBtn && !isStreaming) {
         var convId = regenBtn.getAttribute("data-regenerate-turn") || (convIdInput && convIdInput.value);
         if (!convId) return;
         var turnArticle = regenBtn.closest("article.chat-turn");
@@ -751,7 +720,7 @@
       }
 
       var editBtn = target.closest("[data-edit-message]");
-      if (editBtn && !sendBtn.disabled) {
+      if (editBtn && !isStreaming) {
         var msgId = editBtn.getAttribute("data-edit-message");
         var userArticle = editBtn.closest("article.chat-turn-user");
         var userWrap = userArticle ? userArticle.querySelector(".chat-user-wrap") : null;
@@ -821,10 +790,13 @@
       if (emptyHint) emptyHint.remove();
       var article = document.createElement("article");
       article.className = "chat-turn chat-turn-user";
+      var userWrap = document.createElement("div");
+      userWrap.className = "chat-user-wrap";
       var bubble = document.createElement("div");
       bubble.className = "chat-user-bubble";
       bubble.textContent = text;
-      article.appendChild(bubble);
+      userWrap.appendChild(bubble);
+      article.appendChild(userWrap);
       messagesEl.appendChild(article);
       scrollBottom(true);
     }
@@ -876,26 +848,75 @@
       article.appendChild(wrap);
       messagesEl.appendChild(article);
       scrollBottom(true);
-      return { prose: prose, thinkingDetails: thinkingDetails, thinkingPre: thinkingPre, nodeBadge: nodeBadge };
+      return {
+        wrap: wrap,
+        prose: prose,
+        thinkingDetails: thinkingDetails,
+        thinkingPre: thinkingPre,
+        nodeBadge: nodeBadge,
+        thinkingCount: 0,
+        needNewThinking: false,
+        needNewProse: false,
+      };
     }
 
     input.addEventListener("input", autoResize);
     input.addEventListener("keydown", function (e) {
-      var isCoarsePointer = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
-      if (!isCoarsePointer && e.key === "Enter" && !e.shiftKey) {
+      if (e.isComposing || e.key !== "Enter") return;
+      var isCtrlOrMeta = Boolean(e.ctrlKey || e.metaKey);
+      if (isCtrlOrMeta && UI.getCtrlEnterToSendEnabled()) {
+        e.preventDefault();
+        form.requestSubmit();
+        return;
+      }
+      if (!isCtrlOrMeta && !e.shiftKey && UI.getEnterToSendEnabled()) {
         e.preventDefault();
         form.requestSubmit();
       }
     });
 
     stopBtn.addEventListener("click", function () {
+      stopRequested = true;
       if (activeAssistantId) {
         fetch(mountPath + "/chat/stop/" + encodeURIComponent(activeAssistantId), {
           method: "POST",
           headers: { "X-Requested-With": "fetch" },
         });
+      } else if (convIdInput && convIdInput.value) {
+        fetch(mountPath + "/chat/conversations/" + encodeURIComponent(convIdInput.value) + "/stop", {
+          method: "POST",
+          headers: { "X-Requested-With": "fetch" },
+        });
       }
       if (abortCtrl) abortCtrl.abort();
+    });
+
+    messagesEl.addEventListener("click", function (e) {
+      var stopTurnBtn = e.target && e.target.closest ? e.target.closest("[data-stop-message]") : null;
+      if (!stopTurnBtn) return;
+      var targetMsgId = stopTurnBtn.getAttribute("data-stop-message");
+      if (!targetMsgId) return;
+      stopRequested = true;
+      stopTurnBtn.disabled = true;
+      fetch(mountPath + "/chat/stop/" + encodeURIComponent(targetMsgId), {
+        method: "POST",
+        headers: { "X-Requested-With": "fetch" },
+      }).finally(function () {
+        var art = stopTurnBtn.closest(".chat-turn");
+        if (art) {
+          art.removeAttribute("data-streaming-message-id");
+          var badge = art.querySelector(".chat-node-badge");
+          if (badge) {
+            badge.textContent = "Stopped";
+            badge.className = "badge badge-sleeping chat-node-badge";
+          }
+        }
+        stopTurnBtn.remove();
+        if (activeAssistantId && String(activeAssistantId) === String(targetMsgId)) {
+          if (abortCtrl) abortCtrl.abort();
+          setStreamingUi(false);
+        }
+      });
     });
 
     function setTurnNodeBadge(assistantTurn, text, cls) {
@@ -904,11 +925,36 @@
       assistantTurn.nodeBadge.className = "badge " + cls + " chat-node-badge";
     }
 
+    function setTurnToolBadge(assistantTurn, text, cls) {
+      if (!assistantTurn) return;
+      var badge = assistantTurn.toolBadge;
+      if (!badge && assistantTurn.prose && assistantTurn.prose.parentElement) {
+        var hdr = assistantTurn.prose.parentElement.querySelector(".chat-turn-header");
+        if (hdr) {
+          badge = hdr.querySelector(".chat-tool-badge");
+          if (!badge) {
+            badge = document.createElement("span");
+            badge.setAttribute("role", "status");
+            badge.setAttribute("aria-live", "polite");
+            var actions = hdr.querySelector(".chat-turn-actions-inline");
+            if (actions) hdr.insertBefore(badge, actions);
+            else hdr.appendChild(badge);
+          }
+          assistantTurn.toolBadge = badge;
+        }
+      }
+      if (!badge) return;
+      badge.textContent = text;
+      badge.className = "badge " + cls + " chat-node-badge chat-tool-badge";
+    }
+
     async function consumeSseStream(resp, assistantTurn) {
       if (!resp.ok || !resp.body) throw new Error("HTTP " + resp.status);
       var reader = resp.body.getReader();
       var decoder = new TextDecoder();
       var buf = "";
+      var hadError = false;
+      var wasStopped = false;
 
       while (true) {
         if (navigatedAway) break;
@@ -929,7 +975,24 @@
           var payload = JSON.parse(dataLine);
           if (evtName === "conversation") {
             if (convIdInput && payload.id) convIdInput.value = String(payload.id);
-            if (payload.id) updateExportLinks(payload.id);
+            if (payload.id) {
+              updateExportLinks(payload.id);
+              try {
+                var nbHiddenConv = form.querySelector('input[name="notebook_id"]');
+                var nextUrl = nbHiddenConv && nbHiddenConv.value
+                  ? mountPath +
+                    "/?tab=notebooks&notebook_id=" +
+                    encodeURIComponent(nbHiddenConv.value) +
+                    "&view=chat&conversation_id=" +
+                    encodeURIComponent(payload.id)
+                  : mountPath + "/?tab=chat&conversation_id=" + encodeURIComponent(payload.id);
+                if (window.history && window.history.replaceState) {
+                  window.history.replaceState(null, "", nextUrl);
+                }
+              } catch (err) {
+                // Ignore history errors.
+              }
+            }
             if (payload.assistant_id) activeAssistantId = payload.assistant_id;
           } else if (evtName === "sync") {
             if (payload.status_text) {
@@ -939,30 +1002,139 @@
               setStatus(payload.status_text, syncCls);
               setTurnNodeBadge(assistantTurn, payload.status_text, syncCls);
             }
-            if (payload.reasoning) {
-              assistantTurn.thinkingDetails.style.display = "block";
-              assistantTurn.thinkingPre.textContent = payload.reasoning;
-            }
-            if (typeof payload.content === "string") {
-              assistantTurn.prose.dataset.rawText = payload.content;
-              assistantTurn.prose.innerHTML = renderMarkdownLite(payload.content);
+            if (Array.isArray(payload.segments) && payload.segments.length > 0) {
+              var syncWrap = assistantTurn.wrap || (assistantTurn.prose && assistantTurn.prose.parentElement);
+              if (syncWrap) {
+                syncWrap.querySelectorAll(".chat-thinking, .chat-prose").forEach(function (el) {
+                  el.remove();
+                });
+                assistantTurn.thinkingDetails = null;
+                assistantTurn.thinkingPre = null;
+                assistantTurn.prose = null;
+                assistantTurn.thinkingCount = 0;
+                assistantTurn.needNewThinking = false;
+                assistantTurn.needNewProse = false;
+                payload.segments.forEach(function (seg) {
+                  if (seg && seg.type === "thinking" && seg.text) {
+                    UI.appendReasoning(assistantTurn, seg.text, cardCtx);
+                  } else if (seg && seg.type === "content" && seg.text) {
+                    UI.appendContent(assistantTurn, seg.text, cardCtx);
+                  } else if (seg && seg.type === "approval") {
+                    UI.renderApprovalCard(assistantTurn, seg, cardCtx);
+                  } else if (seg && seg.type === "metrics" && seg.text) {
+                    UI.appendMetrics(assistantTurn, seg.text);
+                  }
+                });
+                if (!assistantTurn.prose) {
+                  assistantTurn.prose = UI.createProseBlock();
+                  syncWrap.appendChild(assistantTurn.prose);
+                }
+              }
+            } else {
+              if (payload.reasoning) {
+                if (assistantTurn.thinkingDetails) assistantTurn.thinkingDetails.style.display = "block";
+                if (assistantTurn.thinkingPre) assistantTurn.thinkingPre.textContent = payload.reasoning;
+                assistantTurn.thinkingCount = Math.max(1, assistantTurn.thinkingCount || 0);
+              }
+              if (typeof payload.content === "string" && payload.content) {
+                assistantTurn.prose.dataset.rawText = payload.content;
+                assistantTurn.prose.innerHTML = UI.renderMarkdownLite(payload.content);
+                assistantTurn.needNewThinking = true;
+              }
             }
             scrollBottom(false);
           } else if (evtName === "status") {
             var stState = payload.state || "";
-            var stCls = stState === "waking"
+            var stCls = stState === "waking" || stState === "tool"
               ? "badge-waking"
               : (stState === "online" || stState === "ready" || payload.text === "Ready"
                 ? "badge-healthy"
                 : "badge-online");
             setStatus(payload.text || "Working…", stCls);
-            if (stState === "waking") {
+            if (stState === "tool") {
+              setTurnToolBadge(assistantTurn, payload.text || "Running tool…", "badge-waking");
+            } else if (stState === "waking") {
               setTurnNodeBadge(assistantTurn, payload.text || "Waking…", "badge-waking");
             } else if (stState === "online" || stState === "streaming" || stState === "ready") {
               var badgeTxt = payload.node_name ? (payload.node_name + " \u00b7 Online") : (payload.text || "Online");
               setTurnNodeBadge(assistantTurn, badgeTxt, "badge-healthy");
             } else if (payload.text) {
               setTurnNodeBadge(assistantTurn, payload.text, stCls);
+            }
+          } else if (evtName === "tool_call") {
+            var tcList = Array.isArray(payload.calls) ? payload.calls : [];
+            if (tcList.length > 0 && assistantTurn && assistantTurn.prose && assistantTurn.prose.parentElement) {
+              UI.markSegmentBreak(assistantTurn);
+              var tcNames = tcList.map(function (c) { return c.name || "tool"; });
+              var tcBadgeTxt = tcNames.length === 1
+                ? ("Running tool: " + tcNames[0] + "…")
+                : ("Running tools (" + tcNames.length + ")…");
+              setTurnToolBadge(assistantTurn, tcBadgeTxt, "badge-waking");
+              var toolPill = assistantTurn.prose.parentElement.querySelector(".chat-tool-pill");
+              if (!toolPill) {
+                toolPill = document.createElement("details");
+                toolPill.className = "chat-tool-pill chat-summary-pill";
+                var toolSummary = document.createElement("summary");
+                var toolUl = document.createElement("ul");
+                toolPill.appendChild(toolSummary);
+                toolPill.appendChild(toolUl);
+                assistantTurn.prose.parentElement.appendChild(toolPill);
+              }
+              toolPill.querySelector("summary").textContent =
+                tcNames.length === 1
+                  ? ("Running tool: " + tcNames[0] + "…")
+                  : ("Running tools (" + tcNames.length + "): " + tcNames.join(", ") + "…");
+              var tcUl = toolPill.querySelector("ul");
+              tcList.forEach(function (c) {
+                var li = document.createElement("li");
+                li.dataset.toolCallId = String(c.id || "");
+                li.textContent = (c.name || "tool") + " — running…";
+                tcUl.appendChild(li);
+              });
+              scrollBottom(false);
+            }
+          } else if (evtName === "tool_result") {
+            activePendingApprovalId = null;
+            activePendingApprovalHandler = null;
+            var resList = Array.isArray(payload.results) ? payload.results : [];
+            if (resList.length > 0 && assistantTurn && assistantTurn.prose && assistantTurn.prose.parentElement) {
+              UI.markSegmentBreak(assistantTurn);
+              var resPill = assistantTurn.prose.parentElement.querySelector(".chat-tool-pill");
+              var hasIssue = resList.some(function (tr) {
+                return tr.status === "error" || tr.status === "denied";
+              });
+              if (resPill) {
+                var resUl = resPill.querySelector("ul");
+                resList.forEach(function (tr) {
+                  var matched = resUl.querySelector('[data-tool-call-id="' + String(tr.id || "").replace(/"/g, "") + '"]');
+                  var label = (tr.name || "tool") + " (" + (tr.status || "ok") + ")";
+                  if ((tr.status === "error" || tr.status === "denied") && tr.output) {
+                    var errSnippet = String(tr.output).replace(/\s+/g, " ").trim().slice(0, 200);
+                    if (errSnippet) label += ": " + errSnippet;
+                  }
+                  if (matched) {
+                    matched.textContent = label;
+                  } else {
+                    var li = document.createElement("li");
+                    li.textContent = label;
+                    resUl.appendChild(li);
+                  }
+                });
+                var totalTools = resUl.querySelectorAll("li").length;
+                resPill.querySelector("summary").textContent = "Tools used (" + totalTools + ")";
+                setTurnToolBadge(
+                  assistantTurn,
+                  "Tools (" + totalTools + ")",
+                  hasIssue ? "badge-sleeping" : "badge-healthy"
+                );
+              } else {
+                setTurnToolBadge(
+                  assistantTurn,
+                  "Tools (" + resList.length + ")",
+                  hasIssue ? "badge-sleeping" : "badge-healthy"
+                );
+              }
+              scrollBottom(false);
             }
           } else if (evtName === "sources") {
             var sourcesList = Array.isArray(payload.sources) ? payload.sources : [];
@@ -983,22 +1155,30 @@
               details.appendChild(ul);
               assistantTurn.prose.parentElement.appendChild(details);
             }
+          } else if (evtName === "tool_approval") {
+            if (assistantTurn && assistantTurn.prose && assistantTurn.prose.parentElement) {
+              UI.markSegmentBreak(assistantTurn);
+              UI.renderApprovalCard(assistantTurn, payload, cardCtx);
+              scrollBottom(false);
+            }
           } else if (evtName === "delta") {
             if (payload.reasoning) {
-              assistantTurn.thinkingDetails.style.display = "block";
-              assistantTurn.thinkingPre.textContent += payload.reasoning;
+              UI.appendReasoning(assistantTurn, payload.reasoning, cardCtx);
             }
             if (payload.content) {
-              assistantTurn.prose.dataset.rawText += payload.content;
-              assistantTurn.prose.innerHTML = renderMarkdownLite(assistantTurn.prose.dataset.rawText);
+              UI.appendContent(assistantTurn, payload.content, cardCtx);
             }
             scrollBottom(false);
           } else if (evtName === "error") {
+            hadError = true;
             errorEl.textContent = payload.message || "Chat request failed";
             errorEl.style.display = "block";
             setStatus("Error", "badge-sleeping");
             setTurnNodeBadge(assistantTurn, "Error", "badge-sleeping");
           } else if (evtName === "done") {
+            activePendingApprovalId = null;
+            activePendingApprovalHandler = null;
+            wasStopped = Boolean(payload.stopped);
             setStatus(
               payload.stopped ? "Stopped" : "Ready",
               payload.stopped ? "badge-sleeping" : "badge-healthy"
@@ -1007,6 +1187,13 @@
               setTurnNodeBadge(assistantTurn, "Stopped", "badge-sleeping");
             } else if (payload.node_name) {
               setTurnNodeBadge(assistantTurn, payload.node_name + " \u00b7 Online", "badge-healthy");
+            }
+            if (payload.metrics_text) {
+              UI.appendMetrics(assistantTurn, payload.metrics_text);
+            }
+            if (assistantTurn && assistantTurn.wrap) {
+              var inlineStop = assistantTurn.wrap.querySelector("[data-stop-message]");
+              if (inlineStop) inlineStop.remove();
             }
             if (window.htmx && convIdInput && convIdInput.value) {
               var nbHidden = form.querySelector('input[name="notebook_id"]');
@@ -1023,32 +1210,109 @@
           }
         }
       }
+      return { hadError: hadError, wasStopped: wasStopped };
+    }
+
+    if (queueClearBtn) {
+      queueClearBtn.addEventListener("click", function () {
+        messageQueue = [];
+        renderQueueTray();
+        input.focus();
+      });
+    }
+
+    if (queueSendNextBtn) {
+      queueSendNextBtn.addEventListener("click", function () {
+        if (!isStreaming && messageQueue.length > 0) {
+          maybeDrainQueue(true);
+        }
+      });
+    }
+
+    if (queueList) {
+      queueList.addEventListener("click", function (e) {
+        var target = e.target;
+        if (!(target instanceof Element)) return;
+        var remBtn = target.closest("[data-queue-remove]");
+        if (remBtn) {
+          var remId = remBtn.getAttribute("data-queue-remove");
+          messageQueue = messageQueue.filter(function (item) {
+            return String(item.id) !== remId;
+          });
+          renderQueueTray();
+          input.focus();
+          return;
+        }
+        var editQBtn = target.closest("[data-queue-edit]");
+        if (editQBtn) {
+          var editId = editQBtn.getAttribute("data-queue-edit");
+          var picked = null;
+          messageQueue = messageQueue.filter(function (item) {
+            if (String(item.id) === editId) {
+              picked = item;
+              return false;
+            }
+            return true;
+          });
+          if (picked) {
+            input.value = picked.text;
+            autoResize();
+            renderQueueTray();
+            input.focus();
+          }
+        }
+      });
     }
 
     form.addEventListener("submit", async function (e) {
       e.preventDefault();
       var text = input.value.trim();
-      if (!text || sendBtn.disabled) return;
+      if (!text) return;
 
-      var fd = buildChatSettingsFormData();
-      fd.append("conversation_id", convIdInput ? convIdInput.value : "");
-      fd.append("message", text);
+      if (isStreaming) {
+        if (activePendingApprovalId && activePendingApprovalHandler) {
+          errorEl.style.display = "none";
+          errorEl.textContent = "";
+          activePendingApprovalHandler(text);
+          input.value = "";
+          autoResize();
+          input.focus();
+          return;
+        }
+        if (messageQueue.length >= MAX_QUEUED_MESSAGES) {
+          errorEl.textContent =
+            "Message queue limit (" + MAX_QUEUED_MESSAGES + ") reached. Wait for a turn to finish or clear queued items.";
+          errorEl.style.display = "block";
+          return;
+        }
+        errorEl.style.display = "none";
+        errorEl.textContent = "";
+        messageQueue.push({ id: ++queueSeq, text: text });
+        input.value = "";
+        autoResize();
+        renderQueueTray();
+        input.focus();
+        return;
+      }
 
-      var modelEl = document.getElementById("chat_model");
-      appendUserTurn(text);
-      var assistantTurn = appendAssistantTurn(modelEl && modelEl.value);
       input.value = "";
       autoResize();
-
-      await runStreamingPost(mountPath + "/chat/send", fd, assistantTurn);
+      await sendChatMessage(text);
     });
 
     var pendingArticle = messagesEl.querySelector("[data-streaming-message-id]");
     if (pendingArticle) {
       var resumeId = pendingArticle.getAttribute("data-streaming-message-id");
-      var resumeProse = pendingArticle.querySelector(".chat-prose");
-      var resumeThinkDetails = pendingArticle.querySelector(".chat-thinking");
-      var resumeThinkPre = pendingArticle.querySelector(".chat-thinking-body");
+      var resumeWrap = pendingArticle.querySelector(".chat-assistant-wrap");
+      var resumeProseNodes = pendingArticle.querySelectorAll(".chat-prose");
+      var resumeProse = resumeProseNodes.length ? resumeProseNodes[resumeProseNodes.length - 1] : null;
+      var resumeThinkNodes = pendingArticle.querySelectorAll(".chat-thinking");
+      var resumeThinkDetails = resumeThinkNodes.length ? resumeThinkNodes[resumeThinkNodes.length - 1] : null;
+      var resumeThinkPre = resumeThinkDetails ? resumeThinkDetails.querySelector(".chat-thinking-body") : null;
+      var resumeVisibleThinks = 0;
+      resumeThinkNodes.forEach(function (el) {
+        if (el.style.display !== "none") resumeVisibleThinks += 1;
+      });
       var resumeNodeBadge = pendingArticle.querySelector(".chat-node-badge");
       if (!resumeNodeBadge) {
         var resumeHdr = pendingArticle.querySelector(".chat-turn-header");
@@ -1061,45 +1325,65 @@
           else resumeHdr.appendChild(resumeNodeBadge);
         }
       }
-      if (resumeId && resumeProse) {
+      if (resumeId) {
+        if (!resumeProse && resumeWrap) {
+          resumeProse = UI.createProseBlock();
+          resumeWrap.appendChild(resumeProse);
+        }
         activeAssistantId = resumeId;
-        sendBtn.style.display = "none";
-        sendBtn.disabled = true;
-        stopBtn.style.display = "inline-flex";
+        stopRequested = false;
+        setStreamingUi(true);
         setStatus("Resuming…", "badge-online");
         abortCtrl = new AbortController();
+        var resumeOutcome = { hadError: false, wasStopped: false };
         fetch(mountPath + "/chat/stream/" + encodeURIComponent(resumeId), {
           signal: abortCtrl.signal,
         })
           .then(function (r) {
             return consumeSseStream(r, {
+              wrap: resumeWrap,
               prose: resumeProse,
               thinkingDetails: resumeThinkDetails,
               thinkingPre: resumeThinkPre,
               nodeBadge: resumeNodeBadge,
+              thinkingCount: resumeVisibleThinks,
+              needNewThinking: Boolean(resumeProse && (resumeProse.dataset.rawText || "").length > 0),
+              needNewProse: false,
             });
           })
+          .then(function (outcome) {
+            if (outcome) resumeOutcome = outcome;
+          })
           .catch(function (err) {
-            if ((!err || err.name !== "AbortError") && !navigatedAway) {
+            if (err && err.name === "AbortError") {
+              resumeOutcome.wasStopped = true;
+            } else if (!navigatedAway) {
+              resumeOutcome.hadError = true;
               setStatus("Error", "badge-sleeping");
             }
           })
           .finally(function () {
-            if (!navigatedAway && document.body.contains(form)) {
-              sendBtn.disabled = false;
-              sendBtn.style.display = "inline-flex";
-              stopBtn.style.display = "none";
-            }
             abortCtrl = null;
             activeAssistantId = null;
+            if (!navigatedAway && document.body.contains(form)) {
+              setStreamingUi(false);
+              maybeDrainQueue(
+                !stopRequested && !resumeOutcome.wasStopped && !resumeOutcome.hadError
+              );
+            } else {
+              isStreaming = false;
+            }
           });
       }
     }
   }
 
   function initDynamicPanels() {
-    initNodesPanel();
+    if (UI.initNodesPanel) UI.initNodesPanel();
     initChatPanel();
+    if (UI.initCodeEditors) UI.initCodeEditors();
+    if (UI.syncNotebookRightSidebar) UI.syncNotebookRightSidebar();
+    if (UI.syncGeneralSettingsUI) UI.syncGeneralSettingsUI();
   }
 
   document.body.addEventListener("htmx:beforeRequest", function (evt) {
