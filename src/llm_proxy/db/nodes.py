@@ -376,6 +376,31 @@ class NodesRepositoryMixin:
             return ""
         return self.secret_box.decrypt(str(row[0]))
 
+    async def get_instance_dispatch_meta(
+        self,
+        instance_name: str,
+        model_name: str = "",
+    ) -> tuple[str, str]:
+        """Fetch decrypted API key and upstream model ID mapping in a single DB query."""
+        normalized = normalize_node_name(instance_name)
+        clean = sanitize_model_name(model_name)
+        sql = (
+            "SELECT api_key_encrypted, model_upstream_ids "
+            "FROM llm_instances WHERE instance_name = %s"
+        )
+        async with self._require_pool().connection() as conn, conn.cursor() as cur:
+            await cur.execute(sql, (normalized,))
+            row = await cur.fetchone()
+        if row is None:
+            return "", clean or model_name
+        api_key = self.secret_box.decrypt(str(row[0])) if row[0] else ""
+        upstream_model = clean or model_name
+        if clean and isinstance(row[1], dict):
+            mapped = row[1].get(clean)
+            if isinstance(mapped, str) and mapped.strip():
+                upstream_model = mapped.strip()
+        return api_key, upstream_model
+
     async def rotate_instance_api_keys(self) -> int:
         """Re-encrypt stored instance API keys under the primary HKDF key."""
         rotated = 0
@@ -415,12 +440,21 @@ class NodesRepositoryMixin:
         ttl_seconds: int,
         request_id: int | None = None,
     ) -> NodeLease:
-        """Create a timed activity lease for a node."""
+        """Create a timed activity lease and bump node last_activity_at in a single CTE."""
         normalized = normalize_node_name(node_name)
         sql = """
-        INSERT INTO llm_node_leases (node_name, owner, request_id, expires_at)
-        VALUES (%s, %s, %s, NOW() + make_interval(secs => %s))
-        RETURNING lease_id, node_name, owner, request_id, expires_at
+        WITH inserted AS (
+            INSERT INTO llm_node_leases (node_name, owner, request_id, expires_at)
+            VALUES (%s, %s, %s, NOW() + make_interval(secs => %s))
+            RETURNING lease_id, node_name, owner, request_id, expires_at
+        ),
+        touched AS (
+            UPDATE llm_nodes
+            SET last_activity_at = NOW()
+            WHERE node_name = (SELECT node_name FROM inserted)
+        )
+        SELECT lease_id, node_name, owner, request_id, expires_at
+        FROM inserted
         """
         async with self._require_pool().connection() as conn:
             async with conn.cursor() as cur:

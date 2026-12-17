@@ -1,6 +1,7 @@
 """Phase 2 unit tests for WoL packets, ARP discovery, DB leases, and idle poweroff."""
 
 import asyncio
+import json
 import socket
 from datetime import timedelta
 from typing import Self
@@ -820,3 +821,141 @@ async def test_idle_poweroff_rechecks_leases_after_ssh_probe_and_heartbeat_recov
             active = await db2.list_active_leases("gpu-1")
             assert len(active) == 1
             assert active[0].lease_id != initial_lease.lease_id
+
+
+async def test_status_cache_skips_ping_when_ssh_open_and_tracks_freshness() -> None:
+    """StatusSnapshotCache skips ICMP ping on open SSH and only trusts probed timestamps."""
+    from llm_proxy.health import check_node_or_instances_health
+    from llm_proxy.ui.status_cache import StatusSnapshotCache
+    from tests.conftest import make_instance
+
+    node = make_node("gpu-1", host="192.168.1.150")
+    cache = StatusSnapshotCache()
+
+    ping_calls: list[str] = []
+    ssh_open_val = True
+
+    class _FakePM:
+        async def ping_host(self, host: str, timeout_seconds: int = 2) -> bool:
+            ping_calls.append(host)
+            return True
+
+        async def check_ssh_port(self, host: str, port: int = 22, timeout_seconds: float = 1.0) -> bool:
+            return ssh_open_val
+
+        async def check_llm_health(self, _node) -> bool:
+            return True
+
+        async def check_instance_health(self, _inst) -> bool:
+            return True
+
+    pm = _FakePM()
+    online, healthy = await cache.refresh_node(
+        node, pm, ping_only_if_ssh_closed=True  # type: ignore[arg-type]
+    )
+    assert (online, healthy) == (True, True)
+    assert ping_calls == []
+    assert cache.is_fresh_healthy("gpu-1", max_age_seconds=10.0) is True
+    assert cache.is_fresh_healthy("gpu-1", max_age_seconds=0.0) is False
+
+    # Manual cache.set() must not satisfy freshness for dispatch skipping
+    cache.set("gpu-manual", True, True)
+    assert cache.is_fresh_healthy("gpu-manual", max_age_seconds=10.0) is False
+
+    ssh_open_val = False
+    online2, healthy2 = await cache.refresh_node(
+        node, pm, ping_only_if_ssh_closed=True  # type: ignore[arg-type]
+    )
+    assert (online2, healthy2) == (True, False)
+    assert ping_calls == ["192.168.1.150"]
+    assert cache.is_fresh_healthy("gpu-1", max_age_seconds=10.0) is False
+
+    cache.invalidate("gpu-1")
+    assert cache.get("gpu-1") is None
+
+    # Concurrent child instance health probing
+    inst1 = make_instance("i1", node_name="gpu-1", enabled=True)
+    inst2 = make_instance("i2", node_name="gpu-1", enabled=True)
+    db = FakeDatabase(
+        initial_nodes=[make_node("gpu-1", llm_base_url="")],
+        initial_instances=[inst1, inst2],
+    )
+    started: list[str] = []
+    gate = asyncio.Event()
+
+    class _ConcurrentPM:
+        async def check_llm_health(self, _node) -> bool:
+            return False
+
+        async def check_instance_health(self, inst) -> bool:
+            started.append(inst.instance_name)
+            if len(started) == 2:
+                gate.set()
+            await asyncio.wait_for(gate.wait(), timeout=1.0)
+            return inst.instance_name == "i2"
+
+    assert (
+        await check_node_or_instances_health(
+            db, _ConcurrentPM(), make_node("gpu-1", llm_base_url="")  # type: ignore[arg-type]
+        )
+        is True
+    )
+    assert sorted(started) == ["i1", "i2"]
+
+
+@respx.mock
+async def test_fetch_instance_model_metadata_aborts_show_on_404_and_parallelizes_200() -> None:
+    """/api/show stops after first 404 on non-Ollama upstreams and parallelizes remaining on 200."""
+    from llm_proxy.model_sync import fetch_instance_model_metadata
+    from tests.conftest import make_instance
+
+    db = FakeDatabase()
+    inst_llama = make_instance(
+        "llama-box",
+        node_name="gpu-1",
+        model_name="m1",
+        llm_base_url="http://192.168.1.151:8080",
+    )
+    respx.get("http://192.168.1.151:8080/v1/models").mock(
+        return_value=httpx.Response(
+            200,
+            json={"data": [{"id": "m1"}, {"id": "m2"}, {"id": "m3"}]},
+        )
+    )
+    respx.get("http://192.168.1.151:8080/props").mock(return_value=httpx.Response(404))
+    show_llama = respx.post("http://192.168.1.151:8080/api/show").mock(
+        return_value=httpx.Response(404)
+    )
+
+    inst_ollama = make_instance(
+        "ollama-box",
+        node_name="gpu-1",
+        model_name="o1",
+        llm_base_url="http://192.168.1.152:11434",
+    )
+    respx.get("http://192.168.1.152:11434/v1/models").mock(
+        return_value=httpx.Response(
+            200,
+            json={"data": [{"id": "o1"}, {"id": "o2"}, {"id": "o3"}]},
+        )
+    )
+    respx.get("http://192.168.1.152:11434/props").mock(return_value=httpx.Response(404))
+
+    def ollama_show(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sizes = {"o1": 8192, "o2": 16384, "o3": 32768}
+        return httpx.Response(
+            200,
+            json={"model_info": {"llama.context_length": sizes[body["name"]]}},
+        )
+
+    show_ollama = respx.post("http://192.168.1.152:11434/api/show").mock(side_effect=ollama_show)
+
+    async with httpx.AsyncClient() as client:
+        res1 = await fetch_instance_model_metadata(db, client, inst_llama)
+        res2 = await fetch_instance_model_metadata(db, client, inst_ollama)
+
+    assert res1 is not None and res1[1] == {}
+    assert show_llama.call_count == 1
+    assert res2 is not None and res2[1] == {"o1": 8192, "o2": 16384, "o3": 32768}
+    assert show_ollama.call_count == 3

@@ -341,11 +341,6 @@
     var harnessToggle = document.getElementById("chat-harness-toggle");
     var harnessDrawer = document.getElementById("chat-harness-drawer");
     var memoryPill = document.getElementById("chat-memory-pill");
-    if (memoryPill && harnessToggle) {
-      memoryPill.addEventListener("click", function () {
-        harnessToggle.click();
-      });
-    }
     if (
       !form ||
       !input ||
@@ -359,6 +354,11 @@
       return;
     }
     form.dataset.chatBound = "1";
+    if (memoryPill && harnessToggle) {
+      memoryPill.addEventListener("click", function () {
+        harnessToggle.click();
+      });
+    }
 
     var abortCtrl = null;
     var activeAssistantId = null;
@@ -955,6 +955,8 @@
       var buf = "";
       var hadError = false;
       var wasStopped = false;
+      var lastConvId = convIdInput ? convIdInput.value : "";
+      var lastConvTitle = "";
 
       while (true) {
         if (navigatedAway) break;
@@ -974,6 +976,8 @@
           if (!dataLine) continue;
           var payload = JSON.parse(dataLine);
           if (evtName === "conversation") {
+            if (payload.id) lastConvId = String(payload.id);
+            if (typeof payload.title === "string") lastConvTitle = payload.title;
             if (convIdInput && payload.id) convIdInput.value = String(payload.id);
             if (payload.id) {
               updateExportLinks(payload.id);
@@ -1197,15 +1201,27 @@
             }
             if (window.htmx && convIdInput && convIdInput.value) {
               var nbHidden = form.querySelector('input[name="notebook_id"]');
-              var sbUrl = mountPath + "/partials/chat/sidebar?active_id=" + encodeURIComponent(convIdInput.value);
-              if (nbHidden && nbHidden.value) {
-                sbUrl += "&active_notebook_id=" + encodeURIComponent(nbHidden.value);
-              }
-              window.htmx.ajax(
-                "GET",
-                sbUrl,
-                { target: "#sidebar-chats", swap: "outerHTML" }
+              var curConvId = String(lastConvId || convIdInput.value);
+              var listSel = nbHidden && nbHidden.value
+                ? ".sidebar-notebook-chat-list .sidebar-chat-rename"
+                : ".sidebar-chat-list .sidebar-chat-rename";
+              var firstRenameBtn = document.querySelector("#sidebar-chats " + listSel);
+              var sidebarMatches = Boolean(
+                firstRenameBtn &&
+                firstRenameBtn.getAttribute("data-conv-id") === curConvId &&
+                (!lastConvTitle || firstRenameBtn.getAttribute("data-conv-title") === lastConvTitle)
               );
+              if (!sidebarMatches) {
+                var sbUrl = mountPath + "/partials/chat/sidebar?active_id=" + encodeURIComponent(convIdInput.value);
+                if (nbHidden && nbHidden.value) {
+                  sbUrl += "&active_notebook_id=" + encodeURIComponent(nbHidden.value);
+                }
+                window.htmx.ajax(
+                  "GET",
+                  sbUrl,
+                  { target: "#sidebar-chats", swap: "outerHTML" }
+                );
+              }
             }
           }
         }

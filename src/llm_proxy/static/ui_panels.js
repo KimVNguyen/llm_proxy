@@ -67,7 +67,15 @@
       document.body.classList.remove("right-sidebar-open");
       return;
     }
-    var isOpen = panel.dataset.rightOpen === "true" || drawer.classList.contains("open");
+    var isOpen =
+      drawer.dataset.rightOpen === "true" ||
+      drawer.classList.contains("open") ||
+      (drawer.dataset.rightOpen !== "false" && panel.dataset.rightOpen === "true");
+    panel.dataset.rightOpen = isOpen ? "true" : "false";
+    drawer.dataset.rightOpen = isOpen ? "true" : "false";
+    if (drawer.dataset.rightTab) {
+      panel.dataset.rightTab = drawer.dataset.rightTab;
+    }
     drawer.classList.toggle("open", isOpen);
     drawer.inert = !isOpen;
     drawer.setAttribute("aria-hidden", isOpen ? "false" : "true");
@@ -94,6 +102,7 @@
       if (leftToggle) leftToggle.setAttribute("aria-expanded", "false");
     }
     panel.dataset.rightOpen = open ? "true" : "false";
+    drawer.dataset.rightOpen = open ? "true" : "false";
     drawer.classList.toggle("open", Boolean(open));
     syncNotebookRightSidebar();
     if (!open && restoreFocus && toggleBtn) {
@@ -103,8 +112,10 @@
 
   function setNotebookRightTab(tab) {
     var panel = document.getElementById("notebooks-panel");
+    var drawer = document.getElementById("notebook-right-sidebar");
     var resolved = tab === "notes" ? "notes" : "sources";
     if (panel) panel.dataset.rightTab = resolved;
+    if (drawer) drawer.dataset.rightTab = resolved;
     var srcTab = document.getElementById("notebook-right-tab-sources");
     var notesTab = document.getElementById("notebook-right-tab-notes");
     var srcPane = document.getElementById("notebook-right-pane-sources");

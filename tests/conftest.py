@@ -651,6 +651,13 @@ class FakeDatabase:
         record = self.requests[request_id]
         self.requests[request_id] = record.model_copy(update={"status": "running"})
 
+    async def claim_queued_request(self, request_id: int) -> bool:
+        record = self.requests.get(request_id)
+        if record is None or record.status not in {"queued", "waking"}:
+            return False
+        self.requests[request_id] = record.model_copy(update={"status": "running"})
+        return True
+
     async def complete_request(
         self,
         request_id: int,
@@ -1176,11 +1183,17 @@ class FakeDatabase:
         return list(chunks)
 
     async def set_notebook_chunk_embedding(self, chunk_id: int, embedding: list[float]) -> None:
+        await self.set_notebook_chunk_embeddings_batch([(chunk_id, embedding)])
+
+    async def set_notebook_chunk_embeddings_batch(
+        self,
+        items: list[tuple[int, list[float]]],
+    ) -> None:
+        wanted = {cid: list(vec) for cid, vec in items}
         for chunks in self.notebook_chunks.values():
             for idx, ch in enumerate(chunks):
-                if ch.id == chunk_id:
-                    chunks[idx] = ch.model_copy(update={"embedding": list(embedding)})
-                    return
+                if ch.id in wanted:
+                    chunks[idx] = ch.model_copy(update={"embedding": wanted[ch.id]})
 
     async def search_notebook_chunks_lexical(
         self,

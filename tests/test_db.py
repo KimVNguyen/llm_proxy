@@ -280,6 +280,8 @@ async def test_database_request_logging_and_filtering() -> None:
         script=[
             [req_row],  # create_request
             None,  # mark_request_running
+            [(10,)],  # claim_queued_request (True)
+            [],  # claim_queued_request (False)
             None,  # set_request_job_id
             None,  # complete_request
             [completed_row],  # get_request
@@ -301,6 +303,8 @@ async def test_database_request_logging_and_filtering() -> None:
     assert created.status == "queued"
 
     await db.mark_request_running(10)
+    assert await db.claim_queued_request(10) is True
+    assert await db.claim_queued_request(10) is False
     await db.set_request_job_id(10, 555)
     await db.complete_request(
         10,
@@ -673,6 +677,15 @@ async def test_database_instance_and_mcp_crud_sql_paths() -> None:
     assert any("FROM llm_mcp_servers ORDER BY server_name" in s for s in sqls)
     assert any("DELETE FROM llm_mcp_servers" in s for s in sqls)
 
+    # Single-query dispatch meta fetches decrypted key and mapped upstream model ID together
+    meta_cursor = FakeAsyncCursor(script=[[("enc-tok", {"qwen-32b": "/models/Qwen32B.gguf"})]])
+    meta_db = Database("postgresql://user:pass@localhost/db", pool=FakeAsyncPool(meta_cursor))
+    meta_db.secret_box.decrypt = lambda ct: f"dec:{ct}"  # type: ignore[method-assign]
+    tok, up_model = await meta_db.get_instance_dispatch_meta("vllm-main", "qwen-32b")
+    assert tok == "dec:enc-tok"
+    assert up_model == "/models/Qwen32B.gguf"
+    assert len(meta_cursor.executed) == 1
+
 
 async def test_database_notebooks_sources_notes_crud_sql_paths() -> None:
     """Database notebook, source, and note repository methods cover full CRUD SQL paths."""
@@ -821,6 +834,12 @@ async def test_database_notebooks_sources_notes_crud_sql_paths() -> None:
     assert any("DELETE FROM llm_notebook_sources" in s for s in sqls)
     assert any("INSERT INTO llm_notebook_notes" in s for s in sqls)
     assert any("DELETE FROM llm_notebook_notes" in s for s in sqls)
+
+    emb_cursor = FakeAsyncCursor(script=[None])
+    emb_db = Database("postgresql://user:pass@localhost/db", pool=FakeAsyncPool(emb_cursor))
+    await emb_db.set_notebook_chunk_embeddings_batch([(11, [0.1, 0.2]), (12, [0.3, 0.4])])
+    assert len(emb_cursor.executed) == 1
+    assert "FROM (VALUES" in emb_cursor.executed[0][0]
 
 
 async def test_database_chat_conversations_and_messages_crud_sql_paths() -> None:

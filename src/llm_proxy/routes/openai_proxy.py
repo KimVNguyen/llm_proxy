@@ -151,26 +151,37 @@ def _sanitize_openai_response_json(
     return payload, changed
 
 
-def _sanitize_sse_line(line: str) -> str:
-    """Sanitize the top-level JSON model field inside an SSE data line if needed."""
+def _process_and_sanitize_sse_line(
+    line: str,
+) -> tuple[bytes, dict[str, Any] | None]:
+    """Parse an SSE line once, scrub local paths in `model`, and return (encoded_bytes, event)."""
     stripped = line.rstrip("\r\n")
     ending = line[len(stripped) :]
-    if not stripped.startswith("data:") or '"model"' not in stripped:
-        return line
+    line_bytes = line.encode("utf-8")
+    if not stripped.startswith("data:"):
+        return line_bytes, None
     payload_str = stripped[5:].strip()
     if not payload_str or payload_str == "[DONE]":
-        return line
+        return line_bytes, None
     try:
         obj = json.loads(payload_str)
     except json.JSONDecodeError:
-        return line
-    if not isinstance(obj, dict) or not isinstance(obj.get("model"), str):
-        return line
-    clean_model = sanitize_model_name(obj["model"])
-    if clean_model == obj["model"]:
-        return line
-    obj["model"] = clean_model
-    return f"data: {json.dumps(obj)}{ending}"
+        return line_bytes, None
+    if not isinstance(obj, dict):
+        return line_bytes, None
+    model_val = obj.get("model")
+    if isinstance(model_val, str):
+        clean_model = sanitize_model_name(model_val)
+        if clean_model != model_val:
+            obj["model"] = clean_model
+            line_bytes = f"data: {json.dumps(obj)}{ending}".encode()
+    return line_bytes, obj
+
+
+def _sanitize_sse_line(line: str) -> str:
+    """Sanitize the top-level JSON model field inside an SSE data line if needed."""
+    out_bytes, _evt = _process_and_sanitize_sse_line(line)
+    return out_bytes.decode("utf-8")
 
 
 class SSEStreamAccumulator:
@@ -207,9 +218,11 @@ class SSEStreamAccumulator:
 
     def _process_line(self, raw_line: str) -> None:
         event = parse_sse_data_line(raw_line)
-        if event is None:
-            return
+        if event is not None:
+            self.feed_event(event)
 
+    def feed_event(self, event: dict[str, Any]) -> None:
+        """Accumulate an already-parsed OpenAI SSE JSON event dictionary."""
         if isinstance(event.get("usage"), dict):
             self._usage = event["usage"]
         if isinstance(event.get("timings"), dict):
@@ -457,6 +470,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
             try:
                 upstream_resp = await stream_cm.__aenter__()
             except httpx.TimeoutException as exc:
+                sc = getattr(request.app.state, "status_cache", None)
+                if sc is not None and hasattr(sc, "invalidate"):
+                    sc.invalidate(node.node_name)
                 logger.warning("Upstream timeout for stream request %s: %s", req_record.id, exc)
                 await db.complete_request(req_record.id, status="timeout", error=str(exc))
                 raise HTTPException(
@@ -464,6 +480,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
                     detail=f"Upstream request timed out (request #{req_record.id})",
                 ) from exc
             except httpx.HTTPError as exc:
+                sc = getattr(request.app.state, "status_cache", None)
+                if sc is not None and hasattr(sc, "invalidate"):
+                    sc.invalidate(node.node_name)
                 logger.warning("Upstream error for stream request %s: %s", req_record.id, exc)
                 await db.complete_request(req_record.id, status="failed", error=str(exc))
                 raise HTTPException(
@@ -483,15 +502,17 @@ async def proxy_openai(path: str, request: Request) -> Response:
                         line_buf += stream_decoder.decode(chunk, final=False)
                         while "\n" in line_buf:
                             raw_line, line_buf = line_buf.split("\n", 1)
-                            out_bytes = _sanitize_sse_line(f"{raw_line}\n").encode("utf-8")
-                            accumulator.feed(out_bytes)
+                            out_bytes, evt = _process_and_sanitize_sse_line(f"{raw_line}\n")
+                            if evt is not None:
+                                accumulator.feed_event(evt)
                             yield out_bytes
                     tail = stream_decoder.decode(b"", final=True)
                     if tail:
                         line_buf += tail
                     if line_buf:
-                        out_bytes = _sanitize_sse_line(line_buf).encode("utf-8")
-                        accumulator.feed(out_bytes)
+                        out_bytes, evt = _process_and_sanitize_sse_line(line_buf)
+                        if evt is not None:
+                            accumulator.feed_event(evt)
                         yield out_bytes
                 except BaseException as exc:
                     final_status = "failed"
@@ -529,6 +550,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
                 content=outbound_body_bytes,
             )
         except httpx.TimeoutException as exc:
+            sc = getattr(request.app.state, "status_cache", None)
+            if sc is not None and hasattr(sc, "invalidate"):
+                sc.invalidate(node.node_name)
             logger.warning("Upstream timeout for request %s: %s", req_record.id, exc)
             await db.complete_request(req_record.id, status="timeout", error=str(exc))
             raise HTTPException(
@@ -536,6 +560,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
                 detail=f"Upstream request timed out (request #{req_record.id})",
             ) from exc
         except httpx.HTTPError as exc:
+            sc = getattr(request.app.state, "status_cache", None)
+            if sc is not None and hasattr(sc, "invalidate"):
+                sc.invalidate(node.node_name)
             logger.warning("Upstream error for request %s: %s", req_record.id, exc)
             await db.complete_request(req_record.id, status="failed", error=str(exc))
             raise HTTPException(

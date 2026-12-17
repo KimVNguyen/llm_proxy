@@ -158,6 +158,7 @@ def create_app(
                                 nodes_list,
                                 resolved_pm,
                                 instances=instances_list,
+                                ping_only_if_ssh_closed=True,
                             )
                         except Exception:
                             logger.exception("Error during background node status poll")
@@ -190,6 +191,10 @@ def create_app(
                         task.cancel()
                         with contextlib.suppress(asyncio.CancelledError):
                             await task
+                for task in list(getattr(_app.state, "mcp_sync_tasks", ())):
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
                 if owns_http:
                     await resolved_http.aclose()
                 if owns_db:

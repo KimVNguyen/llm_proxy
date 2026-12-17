@@ -39,19 +39,31 @@ async def build_openai_tools_for_servers(
     """Build OpenAI function-calling tool schemas for selected enabled MCP servers."""
     tools: list[dict[str, Any]] = []
     registry: dict[str, tuple[McpServerRecord, str, str]] = {}
+    unique_names: list[str] = []
     seen_servers: set[str] = set()
 
     for raw_name in server_names:
         name = raw_name.strip().lower()
-        if not name or name in seen_servers:
-            continue
-        seen_servers.add(name)
+        if name and name not in seen_servers:
+            seen_servers.add(name)
+            unique_names.append(name)
 
-        server = await db.get_mcp_server(name)
-        if server is None or not server.enabled:
-            continue
-        api_key = await db.get_mcp_server_api_key(server.server_name)
+    if not unique_names:
+        return tools, registry
 
+    server_records = await asyncio.gather(*(db.get_mcp_server(name) for name in unique_names))
+    enabled_servers = [s for s in server_records if s is not None and s.enabled]
+    if not enabled_servers:
+        return tools, registry
+
+    async def _get_key_if_configured(srv: McpServerRecord) -> str:
+        if not srv.has_api_key:
+            return ""
+        return await db.get_mcp_server_api_key(srv.server_name)
+
+    api_keys = await asyncio.gather(*(_get_key_if_configured(srv) for srv in enabled_servers))
+
+    for server, api_key in zip(enabled_servers, api_keys, strict=True):
         for tool in server.cached_tools:
             tool_name = str(tool.get("name", "")).strip()
             if not tool_name or not is_tool_allowed(server, tool_name):

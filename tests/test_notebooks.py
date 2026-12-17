@@ -1,6 +1,7 @@
 """Phase 6 (Notebooks) unit & API tests for Notebooks, Sources (MD/TXT/PDF), Chunks, Notes, and RAG."""
 
 import io
+import json
 
 import httpx
 import pytest
@@ -1103,3 +1104,128 @@ async def test_notebooks_api_complete_crud_non_sequential_ids_and_404s(
         assert (
             await client.delete(f"/api/notebooks/{nb_id}", headers=auth_headers)
         ).status_code == 404
+
+
+async def test_select_notebook_prompt_context_reads_sources_once_on_rag_fallback(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+) -> None:
+    """RAG fallback inside select_notebook_prompt_context reuses enabled_sources without a second query."""
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Single Fetch NB"))
+    await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="Spec A",
+            content="Detailed specification about wake timers and power leases.",
+            source_type="markdown",
+        ),
+    )
+
+    calls = 0
+    orig_list_sources = fake_db.list_notebook_sources
+
+    async def _counting_list_sources(notebook_id: int):
+        nonlocal calls
+        calls += 1
+        return await orig_list_sources(notebook_id)
+
+    fake_db.list_notebook_sources = _counting_list_sources  # type: ignore[method-assign]
+    prompt, meta = await select_notebook_prompt_context(
+        db=fake_db,
+        notebook_id=nb.id,
+        query="wake timers",
+        context_length=20,
+        settings=test_settings,
+    )
+    assert prompt != ""
+    assert len(meta) >= 1
+    assert calls == 1
+
+
+@respx.mock
+async def test_index_notebook_source_job_releases_lease_before_embeddings_and_batches_writes(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+) -> None:
+    """Stage 2 indexing releases its LLM lease before calling embeddings and batches DB writes."""
+    await fake_db.upsert_instance(
+        "indexer-inst",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Batch Embed NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="Guide",
+            content="First topic body.\n\nSecond topic body.",
+            source_type="markdown",
+        ),
+    )
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                [
+                                    {"start": 1, "end": 1, "title": "First", "summary": "S1"},
+                                    {"start": 2, "end": 2, "title": "Second", "summary": "S2"},
+                                ]
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+    )
+    leases_during_embed: list[int] = []
+
+    async def _embed_handler(_request: httpx.Request) -> httpx.Response:
+        leases_during_embed.append(await fake_db.count_active_leases("gpu-1"))
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"index": 0, "embedding": [0.1, 0.9]},
+                    {"index": 1, "embedding": [0.8, 0.2]},
+                ]
+            },
+        )
+
+    respx.post("http://192.168.1.150:8000/v1/embeddings").mock(side_effect=_embed_handler)
+
+    batch_calls: list[list[tuple[int, list[float]]]] = []
+    orig_batch = fake_db.set_notebook_chunk_embeddings_batch
+
+    async def _spy_batch(items: list[tuple[int, list[float]]]) -> None:
+        batch_calls.append(list(items))
+        await orig_batch(items)
+
+    fake_db.set_notebook_chunk_embeddings_batch = _spy_batch  # type: ignore[method-assign]
+
+    settings = test_settings.model_copy(
+        update={"memory_embedding_model": "qwen-32b", "notebook_chunking_model": "qwen-32b"}
+    )
+    async with httpx.AsyncClient() as client:
+        status_out = await index_notebook_source_job(
+            nb.id,
+            src.id,
+            db=fake_db,
+            power_manager=fake_power_manager,
+            http_client=client,
+            settings=settings,
+        )
+
+    assert status_out == "ready_smart"
+    assert leases_during_embed == [0]
+    assert len(batch_calls) == 1
+    assert len(batch_calls[0]) == 2
+    chunks = await fake_db.list_notebook_chunks(nb.id, source_id=src.id)
+    assert [c.embedding for c in chunks] == [[0.1, 0.9], [0.8, 0.2]]

@@ -60,6 +60,7 @@ async def build_batch_context(
     mount_path: str,
     page: int = 1,
     page_size: int = 20,
+    list_only: bool = False,
     self_form: dict[str, Any] | None = None,
     batch_error: str | None = None,
     batch_message: str | None = None,
@@ -67,16 +68,22 @@ async def build_batch_context(
     """Assemble Batch Queue panel template context."""
     current_page = max(1, page)
     offset = (current_page - 1) * page_size
-    nodes, instances, reqs = await asyncio.gather(
-        db.list_nodes(),
-        db.list_instances(),
-        db.list_requests(batch_only=True, limit=page_size + 1, offset=offset),
-    )
+    if list_only:
+        nodes = []
+        batch_model_options = []
+        default_batch_model = ""
+        reqs = await db.list_requests(batch_only=True, limit=page_size + 1, offset=offset)
+    else:
+        nodes, instances, reqs = await asyncio.gather(
+            db.list_nodes(),
+            db.list_instances(),
+            db.list_requests(batch_only=True, limit=page_size + 1, offset=offset),
+        )
+        entries = build_model_catalog(instances, disambiguate_duplicates=False)
+        batch_model_options = [{"id": e.option_id, "label": e.label} for e in entries]
+        default_batch_model = batch_model_options[0]["id"] if batch_model_options else ""
     has_next = len(reqs) > page_size
     visible_reqs = reqs[:page_size]
-    entries = build_model_catalog(instances, disambiguate_duplicates=False)
-    batch_model_options = [{"id": e.option_id, "label": e.label} for e in entries]
-    default_batch_model = batch_model_options[0]["id"] if batch_model_options else ""
     batch_jobs: list[dict[str, Any]] = []
     for req in visible_reqs:
         if req.job_id is not None:
@@ -148,7 +155,12 @@ def register_logs_routes(
         list_only: int = 0,
         page: int = 1,
     ) -> HTMLResponse:
-        ctx = await build_batch_context(db, mount_path=mount_path, page=page)
+        ctx = await build_batch_context(
+            db,
+            mount_path=mount_path,
+            page=page,
+            list_only=bool(list_only),
+        )
         return templates.TemplateResponse(
             request=request,
             name="_batch_jobs_list.html" if list_only else "_batch_panel.html",

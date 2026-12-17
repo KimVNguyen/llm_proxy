@@ -145,7 +145,28 @@ async def execute_batch_request(
         )
 
     path = validate_proxy_subpath(path, require_v1_prefix=True)
-    await db.mark_request_running(request_id)
+    req_record = await db.get_request(request_id)
+    if req_record is not None and req_record.status not in {"queued", "waking"}:
+        logger.info(
+            "Skipping batch request %s with non-queued status=%s",
+            request_id,
+            req_record.status,
+        )
+        return {"skipped": True, "status": req_record.status}
+
+    claim_fn = getattr(db, "claim_queued_request", None)
+    if req_record is not None and claim_fn is not None:
+        if not await claim_fn(request_id):
+            latest = await db.get_request(request_id)
+            latest_status = latest.status if latest is not None else "cancelled"
+            logger.info(
+                "Skipping cancelled batch request %s (status=%s)",
+                request_id,
+                latest_status,
+            )
+            return {"skipped": True, "status": latest_status}
+    else:
+        await db.mark_request_running(request_id)
 
     node = await db.get_node(node_name)
     if node is None:
@@ -154,7 +175,6 @@ async def execute_batch_request(
         raise NodeNotFoundError(err_msg)
 
     model = sanitize_model_name(str(payload.get("model", "")))
-    req_record = await db.get_request(request_id)
     persisted_inst_name = req_record.instance_name if req_record is not None else ""
     instance = None
     if persisted_inst_name:

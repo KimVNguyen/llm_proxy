@@ -425,3 +425,38 @@ async def test_worker_heartbeat_loop_touches_and_cleans_up_file(tmp_path) -> Non
         with contextlib.suppress(asyncio.CancelledError):
             await task
     assert not hb_path.exists()
+
+
+async def test_execute_batch_request_skips_cancelled_job_without_waking_node(
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+) -> None:
+    """Worker skips a cancelled batch job cleanly without waking the GPU node or overwriting error."""
+    req = await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=False,
+        status="queued",
+        request_json={"model": "qwen-32b", "messages": [{"role": "user", "content": "hi"}]},
+        job_id=601,
+    )
+    await fake_db.complete_request(req.id, status="failed", error="Cancelled by user")
+
+    async with httpx.AsyncClient() as http_client:
+        result = await execute_batch_request(
+            req.id,
+            "gpu-1",
+            "/v1/chat/completions",
+            {"model": "qwen-32b", "messages": [{"role": "user", "content": "hi"}]},
+            db=fake_db,
+            power_manager=fake_power_manager,
+            http_client=http_client,
+        )
+
+    assert result == {"skipped": True, "status": "failed"}
+    assert fake_power_manager.wake_calls == []
+    stored = await fake_db.get_request(req.id)
+    assert stored is not None
+    assert stored.status == "failed"
+    assert stored.error == "Cancelled by user"

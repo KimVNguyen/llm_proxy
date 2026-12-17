@@ -1,5 +1,6 @@
 """HTTP health probe helpers for managed GPU nodes and child LLM instances."""
 
+import asyncio
 import logging
 from typing import Any
 
@@ -60,11 +61,14 @@ async def check_node_or_instances_health(
     power_manager: PowerManagerProtocol,
     node: NodeRecord,
 ) -> bool:
-    """Probe a node directly or across its enabled child instances for 1:N nodes."""
+    """Probe a node directly or across its enabled child instances in parallel for 1:N nodes."""
     if node.llm_base_url.strip():
         return await power_manager.check_llm_health(node)
     child_instances = await db.list_instances(node.node_name)
-    for inst in child_instances:
-        if inst.enabled and await power_manager.check_instance_health(inst):
-            return True
-    return False
+    enabled = [inst for inst in child_instances if inst.enabled]
+    if not enabled:
+        return False
+    results = await asyncio.gather(
+        *(power_manager.check_instance_health(inst) for inst in enabled)
+    )
+    return any(results)

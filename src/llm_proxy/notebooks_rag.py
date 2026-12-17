@@ -1,5 +1,6 @@
 """Notebooks ingestion, Stage 2 LLM indexing, and Hybrid RRF retrieval."""
 
+import asyncio
 import json
 import logging
 import math
@@ -305,13 +306,15 @@ async def llm_logical_chunk_blocks(
     return result_chunks[:_MAX_CHUNKS_PER_UPLOAD] if result_chunks else None
 
 
-async def _embed_texts_batch(
+async def _fetch_embeddings_from_instance(
     texts: list[str],
     *,
     db: DatabaseProtocol,
     settings: Settings,
     http_client: httpx.AsyncClient,
+    timeout: float = 30.0,
 ) -> list[list[float]] | None:
+    """Resolve the configured embeddings instance once and embed one or more texts."""
     model_name = settings.memory_embedding_model.strip()
     if not model_name or not texts:
         return None
@@ -326,17 +329,37 @@ async def _embed_texts_batch(
     )
     if target_inst is None:
         return None
-    api_key = await db.get_instance_api_key(target_inst.instance_name)
+
+    api_key = ""
+    upstream_model = model_name
+    get_meta = getattr(db, "get_instance_dispatch_meta", None)
+    if get_meta is not None:
+        raw_key, mapped_model = await get_meta(target_inst.instance_name, model_name)
+        if target_inst.has_api_key:
+            api_key = raw_key
+        if mapped_model:
+            upstream_model = mapped_model
+    else:
+        if target_inst.has_api_key:
+            api_key = await db.get_instance_api_key(target_inst.instance_name)
+        if hasattr(db, "get_instance_upstream_model_id"):
+            upstream_model = await db.get_instance_upstream_model_id(
+                target_inst.instance_name, model_name
+            )
+
     url = f"{target_inst.llm_base_url.rstrip('/')}/v1/embeddings"
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    input_payload: str | list[str] = (
+        texts[0][:4000] if len(texts) == 1 else [t[:4000] for t in texts]
+    )
     try:
         resp = await http_client.post(
             url,
             headers=headers,
-            json={"model": model_name, "input": [t[:4000] for t in texts]},
-            timeout=30.0,
+            json={"model": upstream_model, "input": input_payload},
+            timeout=timeout,
         )
         if resp.status_code >= 400:
             return None
@@ -358,8 +381,20 @@ async def _embed_texts_batch(
             vectors.append(floats)
         return vectors if len(vectors) == len(texts) else None
     except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
-        logger.debug("Batch embedding failed: %s", type(exc).__name__)
+        logger.debug("Embedding request failed: %s", type(exc).__name__)
         return None
+
+
+async def _embed_texts_batch(
+    texts: list[str],
+    *,
+    db: DatabaseProtocol,
+    settings: Settings,
+    http_client: httpx.AsyncClient,
+) -> list[list[float]] | None:
+    return await _fetch_embeddings_from_instance(
+        texts, db=db, settings=settings, http_client=http_client, timeout=30.0
+    )
 
 
 async def maybe_enqueue_notebook_index(
@@ -409,37 +444,39 @@ async def index_notebook_source_job(
     final_status: NotebookIndexingStatus = "ready_fast"
 
     try:
-        try:
-            node, instance = await selector.select_target(model=requested_model)
-        except LLMProxyError:
-            await db.set_notebook_source_indexing_status(notebook_id, source_id, "ready_fast")
-            return "ready_fast"
+        async with AsyncExitStack() as stack:
+            try:
+                node, instance = await selector.select_target(model=requested_model)
+            except LLMProxyError:
+                await db.set_notebook_source_indexing_status(notebook_id, source_id, "ready_fast")
+                return "ready_fast"
 
-        prepared = await acquire_and_prepare_upstream(
-            stack,
-            db=db,
-            power_manager=power_manager,
-            node=node,
-            instance=instance,
-            path="/v1/chat/completions",
-            model=requested_model or "",
-            lease_owner="notebook-indexer",
-            use_memory_queue=True,
-        )
-        target = prepared.target
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if target.auth_header:
-            headers["Authorization"] = target.auth_header
+            prepared = await acquire_and_prepare_upstream(
+                stack,
+                db=db,
+                power_manager=power_manager,
+                node=node,
+                instance=instance,
+                path="/v1/chat/completions",
+                model=requested_model or "",
+                lease_owner="notebook-indexer",
+                use_memory_queue=True,
+            )
+            target = prepared.target
+            headers: dict[str, str] = {"Content-Type": "application/json"}
+            if target.auth_header:
+                headers["Authorization"] = target.auth_header
 
-        smart_chunks = await llm_logical_chunk_blocks(
-            source.title,
-            source.content,
-            client=http_client,
-            target_url=target.target_url,
-            headers=headers,
-            upstream_model=target.upstream_model,
-            window_tokens=settings.notebook_smart_chunk_window_tokens,
-        )
+            smart_chunks = await llm_logical_chunk_blocks(
+                source.title,
+                source.content,
+                client=http_client,
+                target_url=target.target_url,
+                headers=headers,
+                upstream_model=target.upstream_model,
+                window_tokens=settings.notebook_smart_chunk_window_tokens,
+            )
+
         if smart_chunks:
             persisted = await db.replace_notebook_chunks(
                 notebook_id,
@@ -462,8 +499,14 @@ async def index_notebook_source_job(
                 texts, db=db, settings=settings, http_client=http_client
             )
             if vectors:
-                for ch, vec in zip(persisted, vectors, strict=True):
-                    await db.set_notebook_chunk_embedding(ch.id, vec)
+                batch_setter = getattr(db, "set_notebook_chunk_embeddings_batch", None)
+                if batch_setter is not None:
+                    await batch_setter(
+                        [(ch.id, vec) for ch, vec in zip(persisted, vectors, strict=True)]
+                    )
+                else:
+                    for ch, vec in zip(persisted, vectors, strict=True):
+                        await db.set_notebook_chunk_embedding(ch.id, vec)
         return final_status
     except (httpx.HTTPError, LLMProxyError, ValueError, RuntimeError, OSError) as exc:
         logger.warning(
@@ -474,8 +517,6 @@ async def index_notebook_source_job(
         )
         await db.set_notebook_source_indexing_status(notebook_id, source_id, "failed")
         return "failed"
-    finally:
-        await stack.aclose()
 
 
 async def fetch_query_embedding(
@@ -486,46 +527,12 @@ async def fetch_query_embedding(
     http_client: httpx.AsyncClient | None,
 ) -> list[float] | None:
     """Fetch a query embedding from a configured /v1/embeddings instance, or None on fallback."""
-    model_name = settings.memory_embedding_model.strip()
-    if not model_name or http_client is None or not query.strip():
+    if http_client is None or not query.strip():
         return None
-    instances = await db.list_instances()
-    target_inst = next(
-        (
-            inst
-            for inst in instances
-            if inst.enabled and (inst.model_name == model_name or model_name in inst.models)
-        ),
-        None,
+    vectors = await _fetch_embeddings_from_instance(
+        [query], db=db, settings=settings, http_client=http_client, timeout=5.0
     )
-    if target_inst is None:
-        return None
-
-    api_key = await db.get_instance_api_key(target_inst.instance_name)
-    url = f"{target_inst.llm_base_url.rstrip('/')}/v1/embeddings"
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    try:
-        resp = await http_client.post(
-            url,
-            headers=headers,
-            json={"model": model_name, "input": query[:4000]},
-            timeout=5.0,
-        )
-        if resp.status_code >= 400:
-            return None
-        parsed = resp.json()
-        data = parsed.get("data", []) if isinstance(parsed, dict) else []
-        if isinstance(data, list) and data and isinstance(data[0], dict):
-            vec = data[0].get("embedding")
-            if isinstance(vec, list) and vec:
-                floats = [float(x) for x in vec]
-                if all(math.isfinite(f) for f in floats):
-                    return floats
-    except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
-        logger.debug("Embedding lookup failed; falling back to lexical RAG: %s", type(exc).__name__)
-    return None
+    return vectors[0] if vectors else None
 
 
 async def select_notebook_context(
@@ -535,17 +542,27 @@ async def select_notebook_context(
     query: str,
     settings: Settings,
     http_client: httpx.AsyncClient | None = None,
+    enabled_sources: dict[int, NotebookSourceRecord] | None = None,
 ) -> list[NotebookChunkRecord]:
     """Select relevant chunks from enabled sources in a Notebook using SQL Hybrid RRF."""
-    sources = await db.list_notebook_sources(notebook_id)
-    enabled_sources = {s.id: s for s in sources if s.enabled}
+    if enabled_sources is None:
+        sources = await db.list_notebook_sources(notebook_id)
+        enabled_sources = {s.id: s for s in sources if s.enabled}
     if not enabled_sources:
         return []
 
-    lexical_hits = await db.search_notebook_chunks_lexical(
-        notebook_id,
-        query,
-        limit=max(20, settings.memory_top_k * 4),
+    lexical_hits, query_vec = await asyncio.gather(
+        db.search_notebook_chunks_lexical(
+            notebook_id,
+            query,
+            limit=max(20, settings.memory_top_k * 4),
+        ),
+        fetch_query_embedding(
+            query=query,
+            db=db,
+            settings=settings,
+            http_client=http_client,
+        ),
     )
     lexical_ranks: dict[int, int] = {}
     candidates: dict[int, NotebookChunkRecord] = {}
@@ -554,12 +571,6 @@ async def select_notebook_context(
             candidates[chunk.id] = chunk
             lexical_ranks[chunk.id] = idx + 1
 
-    query_vec = await fetch_query_embedding(
-        query=query,
-        db=db,
-        settings=settings,
-        http_client=http_client,
-    )
     semantic_ranks: dict[int, int] = {}
     if query_vec is not None:
         vec_hits = await db.search_notebook_chunks_vector(
@@ -671,6 +682,7 @@ async def select_notebook_prompt_context(
         query=query,
         settings=settings,
         http_client=http_client,
+        enabled_sources={s.id: s for s in enabled_sources},
     )
     return format_notebook_prompt_block(chunks)
 
@@ -681,21 +693,26 @@ async def select_notebook_studio_context(
     notebook_id: int,
     context_length: int,
     settings: Settings,
+    enabled_sources: list[NotebookSourceRecord] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Select full sources or balanced per-source chunks for Studio briefings."""
-    enabled_sources = [s for s in await db.list_notebook_sources(notebook_id) if s.enabled]
-    if not enabled_sources:
+    resolved_sources = (
+        [s for s in await db.list_notebook_sources(notebook_id) if s.enabled]
+        if enabled_sources is None
+        else [s for s in enabled_sources if s.enabled]
+    )
+    if not resolved_sources:
         return "", []
-    total_tokens = sum(s.token_count or _estimate_chunk_tokens(s.content) for s in enabled_sources)
+    total_tokens = sum(s.token_count or _estimate_chunk_tokens(s.content) for s in resolved_sources)
     studio_budget = max(1024, int(context_length * 0.55))
     if total_tokens <= studio_budget:
-        return _format_full_sources_block(enabled_sources)
+        return _format_full_sources_block(resolved_sources)
 
     all_chunks = await db.list_notebook_chunks(notebook_id)
     by_source: dict[int, list[NotebookChunkRecord]] = {}
     for ch in all_chunks:
         by_source.setdefault(ch.source_id, []).append(ch)
-    ordered_buckets = [by_source[s.id] for s in enabled_sources if s.id in by_source]
+    ordered_buckets = [by_source[s.id] for s in resolved_sources if s.id in by_source]
     balanced: list[NotebookChunkRecord] = []
     used_chars = 0
     max_chars = max(settings.memory_max_chars, studio_budget * 3)

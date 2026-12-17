@@ -13,7 +13,7 @@ import httpx
 
 from llm_proxy.config import Settings
 from llm_proxy.db import NodeSelector
-from llm_proxy.dispatch import acquire_and_prepare_upstream
+from llm_proxy.dispatch import acquire_and_prepare_upstream, acquire_execution_slot
 from llm_proxy.models import (
     ChatMessage,
     InstanceRecord,
@@ -35,8 +35,8 @@ from llm_proxy.ui.builtin_tools import (
     build_openai_builtin_tools,
     parse_optional_bool,
     parse_optional_int,
-    prevalidate_file_patch,
-    prevalidate_notebook_source_patch,
+    prepare_file_patch,
+    prepare_notebook_source_patch,
     preview_file_patch,
     preview_file_write,
     preview_notebook_source_patch,
@@ -169,6 +169,7 @@ class ChatTurnRunner:
                     lease_owner="proxy",
                     app_state=self.app_state,
                     use_memory_queue=True,
+                    acquire_slot=False,
                     on_waking=lambda n: self.chat_manager.publish(
                         job,
                         "status",
@@ -179,17 +180,7 @@ class ChatTurnRunner:
                         },
                     ),
                 )
-            except QueueFullError as exc:
-                client_err = public_error_message(exc)
-                await self.db.update_chat_message(
-                    assistant_msg.id,
-                    content=f"Error: {client_err}",
-                    status="failed",
-                    node_name=node.node_name,
-                )
-                self.chat_manager.publish(job, "error", {"message": client_err})
-                return
-            except NodeBootTimeoutError as exc:
+            except (QueueFullError, NodeBootTimeoutError) as exc:
                 client_err = public_error_message(exc)
                 await self.db.update_chat_message(
                     assistant_msg.id,
@@ -241,167 +232,201 @@ class ChatTurnRunner:
                 if notebook_id is not None or builtin_tools:
                     est_tool_tokens += 1500
 
-                api_messages, full_sources_loaded = await self._build_api_messages(
-                    client=client,
-                    target=target,
-                    headers=headers,
-                    conv_id=conv_id,
-                    assistant_id=assistant_msg.id,
-                    conv_summary=conv_summary,
-                    conv_summary_through=conv_summary_through,
-                    chosen_model=chosen_model,
-                    system_prompt=system_prompt,
-                    instance=instance,
-                    job=job,
-                    notebook_id=notebook_id,
-                    reserved_tokens=est_tool_tokens,
-                )
-
-                log_payload: dict[str, Any] = {
-                    "messages": api_messages,
-                    "stream": True,
-                    "temperature": temperature,
-                }
-                if chosen_model:
-                    log_payload["model"] = chosen_model
-
-                upstream_payload = dict(log_payload)
-                if target.upstream_model:
-                    upstream_payload["model"] = target.upstream_model
-
-                builtin_schemas, builtin_handlers = build_openai_builtin_tools(
-                    builtin_tools,
-                    settings=self.settings,
-                    db=self.db,
-                    http_client=client,
-                    actor=actor,
-                    notebook_id=notebook_id,
-                    conversation_id=conv_id,
-                    exclude_message_id=assistant_msg.id,
-                    full_notebook_sources_loaded=full_sources_loaded,
-                )
-                openai_tools = [*mcp_tool_schemas, *builtin_schemas]
-                if openai_tools:
-                    upstream_payload["tools"] = openai_tools
-
-                req_record = await self.db.create_request(
-                    node_name=node.node_name,
-                    instance_name=instance.instance_name if instance else "",
-                    path="/v1/chat/completions",
-                    model=chosen_model,
-                    stream=True,
-                    status="running",
-                    request_json=(
-                        log_payload
-                        if self.settings.request_log_store_content
-                        else {"redacted": True}
-                    ),
-                )
-
+                upstream_payload: dict[str, Any] = {}
+                builtin_handlers: dict[str, Any] = {}
+                openai_tools: list[dict[str, Any]] = list(mcp_tool_schemas)
                 retried_tool_json = False
                 retried_context = False
                 round_perfs: list[dict[str, Any]] = []
                 for round_idx in range(self.settings.mcp_max_tool_rounds + 1):
-                    while True:
-                        tool_acc = ToolCallAccumulator() if openai_tools else None
-                        exceeded_n_ctx: list[int] = []
-                        outcome = await self._stream_upstream(
-                            client=client,
-                            target=target,
-                            headers=headers,
-                            upstream_payload=upstream_payload,
-                            req_record=req_record,
-                            assistant_msg=assistant_msg,
+                    # Hold NodeQueue and DB execution slot only across active LLM inference,
+                    # releasing them during tool execution and human approval waits.
+                    try:
+                        async with acquire_execution_slot(
+                            db=self.db,
                             node=node,
-                            job=job,
-                            content_parts=content_parts,
-                            reasoning_parts=reasoning_parts,
-                            acc=acc,
-                            flush_partial=_flush_partial,
-                            tool_acc=tool_acc,
-                            allow_tool_json_retry=bool(openai_tools) and not retried_tool_json,
-                            allow_context_retry=(round_idx == 0) and not retried_context,
-                            context_limit_out=exceeded_n_ctx,
-                            perf_out=round_perfs,
-                        )
-                        if outcome == "error":
-                            return
-                        if outcome == "retry_context" and exceeded_n_ctx:
-                            retried_context = True
-                            parsed_n_ctx = exceeded_n_ctx[0]
-                            context_cap = max(512, int(parsed_n_ctx * 0.85))
-                            self.chat_manager.publish(
-                                job,
-                                "status",
-                                {
-                                    "text": f"Compacting context to fit {parsed_n_ctx} tokens…",
-                                    "node_name": node.node_name,
-                                    "state": "tool",
-                                },
-                            )
-                            actual_tool_tokens = (
-                                estimate_tokens(json.dumps(openai_tools)) if openai_tools else 0
-                            )
-                            api_messages, full_sources_loaded = await self._build_api_messages(
-                                client=client,
-                                target=target,
-                                headers=headers,
-                                conv_id=conv_id,
-                                assistant_id=assistant_msg.id,
-                                conv_summary=conv_summary,
-                                conv_summary_through=conv_summary_through,
-                                chosen_model=chosen_model,
-                                system_prompt=system_prompt,
-                                instance=instance,
-                                job=job,
-                                notebook_id=notebook_id,
-                                max_context_length=context_cap,
-                                reserved_tokens=actual_tool_tokens,
-                            )
-                            builtin_schemas, builtin_handlers = build_openai_builtin_tools(
-                                builtin_tools,
-                                settings=self.settings,
-                                db=self.db,
-                                http_client=client,
-                                actor=actor,
-                                notebook_id=notebook_id,
-                                conversation_id=conv_id,
-                                exclude_message_id=assistant_msg.id,
-                                full_notebook_sources_loaded=full_sources_loaded,
-                            )
-                            openai_tools = [*mcp_tool_schemas, *builtin_schemas]
-                            upstream_payload["messages"] = api_messages
-                            if openai_tools:
-                                upstream_payload["tools"] = openai_tools
-                            else:
-                                upstream_payload.pop("tools", None)
-                            continue
-                        if outcome == "retry_tool_json":
-                            retried_tool_json = True
-                            self.chat_manager.publish(
-                                job,
-                                "status",
-                                {
-                                    "text": "Retrying malformed tool call…",
-                                    "node_name": node.node_name,
-                                    "state": "tool",
-                                },
-                            )
-                            upstream_payload["messages"] = [
-                                *upstream_payload["messages"],
-                                {
-                                    "role": "system",
-                                    "content": (
-                                        "Your previous tool call failed JSON parsing on the server "
-                                        "(likely unescaped quotes or truncated long text). Retry with "
-                                        "compact valid JSON arguments. When saving your previous reply "
-                                        "with save_notebook_note or save_notebook_source, set "
-                                        "use_last_assistant_message=true and omit the content field."
+                            instance=instance,
+                            app_state=self.app_state,
+                            use_memory_queue=True,
+                        ):
+                            if round_idx == 0:
+                                api_messages, full_sources_loaded = await self._build_api_messages(
+                                    client=client,
+                                    target=target,
+                                    headers=headers,
+                                    conv_id=conv_id,
+                                    assistant_id=assistant_msg.id,
+                                    conv_summary=conv_summary,
+                                    conv_summary_through=conv_summary_through,
+                                    chosen_model=chosen_model,
+                                    system_prompt=system_prompt,
+                                    instance=instance,
+                                    job=job,
+                                    notebook_id=notebook_id,
+                                    reserved_tokens=est_tool_tokens,
+                                )
+
+                                log_payload: dict[str, Any] = {
+                                    "messages": api_messages,
+                                    "stream": True,
+                                    "temperature": temperature,
+                                }
+                                if chosen_model:
+                                    log_payload["model"] = chosen_model
+
+                                upstream_payload = dict(log_payload)
+                                if target.upstream_model:
+                                    upstream_payload["model"] = target.upstream_model
+
+                                builtin_schemas, builtin_handlers = build_openai_builtin_tools(
+                                    builtin_tools,
+                                    settings=self.settings,
+                                    db=self.db,
+                                    http_client=client,
+                                    actor=actor,
+                                    notebook_id=notebook_id,
+                                    conversation_id=conv_id,
+                                    exclude_message_id=assistant_msg.id,
+                                    full_notebook_sources_loaded=full_sources_loaded,
+                                )
+                                openai_tools = [*mcp_tool_schemas, *builtin_schemas]
+                                if openai_tools:
+                                    upstream_payload["tools"] = openai_tools
+
+                                req_record = await self.db.create_request(
+                                    node_name=node.node_name,
+                                    instance_name=instance.instance_name if instance else "",
+                                    path="/v1/chat/completions",
+                                    model=chosen_model,
+                                    stream=True,
+                                    status="running",
+                                    request_json=(
+                                        log_payload
+                                        if self.settings.request_log_store_content
+                                        else {"redacted": True}
                                     ),
-                                },
-                            ]
-                            continue
-                        break
+                                )
+
+                            while True:
+                                tool_acc = ToolCallAccumulator() if openai_tools else None
+                                exceeded_n_ctx: list[int] = []
+                                outcome = await self._stream_upstream(
+                                    client=client,
+                                    target=target,
+                                    headers=headers,
+                                    upstream_payload=upstream_payload,
+                                    req_record=req_record,
+                                    assistant_msg=assistant_msg,
+                                    node=node,
+                                    job=job,
+                                    content_parts=content_parts,
+                                    reasoning_parts=reasoning_parts,
+                                    acc=acc,
+                                    flush_partial=_flush_partial,
+                                    tool_acc=tool_acc,
+                                    allow_tool_json_retry=bool(openai_tools) and not retried_tool_json,
+                                    allow_context_retry=(round_idx == 0) and not retried_context,
+                                    context_limit_out=exceeded_n_ctx,
+                                    perf_out=round_perfs,
+                                )
+                                if outcome == "error":
+                                    return
+                                if outcome == "retry_context" and exceeded_n_ctx:
+                                    retried_context = True
+                                    parsed_n_ctx = exceeded_n_ctx[0]
+                                    context_cap = max(512, int(parsed_n_ctx * 0.85))
+                                    self.chat_manager.publish(
+                                        job,
+                                        "status",
+                                        {
+                                            "text": f"Compacting context to fit {parsed_n_ctx} tokens…",
+                                            "node_name": node.node_name,
+                                            "state": "tool",
+                                        },
+                                    )
+                                    actual_tool_tokens = (
+                                        estimate_tokens(json.dumps(openai_tools))
+                                        if openai_tools
+                                        else 0
+                                    )
+                                    api_messages, full_sources_loaded = (
+                                        await self._build_api_messages(
+                                            client=client,
+                                            target=target,
+                                            headers=headers,
+                                            conv_id=conv_id,
+                                            assistant_id=assistant_msg.id,
+                                            conv_summary=conv_summary,
+                                            conv_summary_through=conv_summary_through,
+                                            chosen_model=chosen_model,
+                                            system_prompt=system_prompt,
+                                            instance=instance,
+                                            job=job,
+                                            notebook_id=notebook_id,
+                                            max_context_length=context_cap,
+                                            reserved_tokens=actual_tool_tokens,
+                                        )
+                                    )
+                                    builtin_schemas, builtin_handlers = build_openai_builtin_tools(
+                                        builtin_tools,
+                                        settings=self.settings,
+                                        db=self.db,
+                                        http_client=client,
+                                        actor=actor,
+                                        notebook_id=notebook_id,
+                                        conversation_id=conv_id,
+                                        exclude_message_id=assistant_msg.id,
+                                        full_notebook_sources_loaded=full_sources_loaded,
+                                    )
+                                    openai_tools = [*mcp_tool_schemas, *builtin_schemas]
+                                    upstream_payload["messages"] = api_messages
+                                    if openai_tools:
+                                        upstream_payload["tools"] = openai_tools
+                                    else:
+                                        upstream_payload.pop("tools", None)
+                                    continue
+                                if outcome == "retry_tool_json":
+                                    retried_tool_json = True
+                                    self.chat_manager.publish(
+                                        job,
+                                        "status",
+                                        {
+                                            "text": "Retrying malformed tool call…",
+                                            "node_name": node.node_name,
+                                            "state": "tool",
+                                        },
+                                    )
+                                    upstream_payload["messages"] = [
+                                        *upstream_payload["messages"],
+                                        {
+                                            "role": "system",
+                                            "content": (
+                                                "Your previous tool call failed JSON parsing on the server "
+                                                "(likely unescaped quotes or truncated long text). Retry with "
+                                                "compact valid JSON arguments. When saving your previous reply "
+                                                "with save_notebook_note or save_notebook_source, set "
+                                                "use_last_assistant_message=true and omit the content field."
+                                            ),
+                                        },
+                                    ]
+                                    continue
+                                break
+                    except QueueFullError as exc:
+                        client_err = public_error_message(exc)
+                        if req_record is not None:
+                            await self.db.complete_request(
+                                req_record.id, status="failed", error=client_err
+                            )
+                        await self.db.update_chat_message(
+                            assistant_msg.id,
+                            content="".join(content_parts) or f"Error: {client_err}",
+                            reasoning="".join(reasoning_parts),
+                            status="failed",
+                            node_name=node.node_name,
+                            segments=list(job.segments),
+                        )
+                        self.chat_manager.publish(job, "error", {"message": client_err})
+                        return
                     round_calls = tool_acc.finalize() if tool_acc is not None else []
                     if not round_calls or round_idx >= self.settings.mcp_max_tool_rounds:
                         break
@@ -416,20 +441,31 @@ class ChatTurnRunner:
                             ]
                         },
                     )
+                    round_previews: dict[tuple[str, str], tuple[str, bool]] = {}
+
+                    def _cache_key(tool_name: str, args: dict[str, Any]) -> tuple[str, str]:
+                        return tool_name, json.dumps(args, sort_keys=True, default=str)
+
                     async def _prevalidate_fn(
                         tool_name: str,
                         args: dict[str, Any],
+                        _previews: dict[tuple[str, str], tuple[str, bool]] = round_previews,
                     ) -> str | None:
-                        return await self._prevalidate_tool_call(
+                        err, preview_pair = await self._prevalidate_tool_call(
                             tool_name,
                             args,
                             notebook_id=notebook_id,
                         )
+                        if err is None and preview_pair is not None:
+                            _previews[_cache_key(tool_name, args)] = preview_pair
+                        return err
 
                     async def _approval_fn(
                         tool_name: str,
                         args: dict[str, Any],
+                        _previews: dict[tuple[str, str], tuple[str, bool]] = round_previews,
                     ) -> tuple[bool, str]:
+                        cached_preview = _previews.pop(_cache_key(tool_name, args), None)
                         return await self._request_tool_approval(
                             job=job,
                             node=node,
@@ -438,6 +474,7 @@ class ChatTurnRunner:
                             args=args,
                             notebook_id=notebook_id,
                             flush_partial=_flush_partial,
+                            prepared_preview=cached_preview,
                         )
 
                     async def _on_tool_start(tool_name: str) -> None:
@@ -552,6 +589,10 @@ class ChatTurnRunner:
             self.chat_manager.publish(job, "status", {"text": "Stopped"})
             self.chat_manager.publish(job, "done", {"stopped": True})
         except (httpx.HTTPError, LLMProxyError, ValueError, RuntimeError, OSError) as exc:
+            if isinstance(exc, httpx.HTTPError) and node_name_used:
+                sc = getattr(self.app_state, "status_cache", None)
+                if sc is not None and hasattr(sc, "invalidate"):
+                    sc.invalidate(node_name_used)
             logger.warning(
                 "Chat turn failed (conv=%s, msg=%s): %s", conv_id, assistant_msg.id, exc
             )
@@ -704,13 +745,13 @@ class ChatTurnRunner:
         args: dict[str, Any],
         *,
         notebook_id: int | None,
-    ) -> str | None:
-        """Validate mutable patch targets before requesting interactive user approval."""
+    ) -> tuple[str | None, tuple[str, bool] | None]:
+        """Validate mutable patch targets and return (error, cached_preview_pair) in one pass."""
         edits_arg = args.get("edits") if isinstance(args.get("edits"), list) else None
         replace_all_arg = parse_optional_bool(args.get("replace_all"))
         if tool_name == "patch_notebook_source" and notebook_id is not None:
             parsed_source_id = parse_optional_int(args.get("source_id")) or 0
-            return await prevalidate_notebook_source_patch(
+            err, preview = await prepare_notebook_source_patch(
                 self.db,
                 notebook_id,
                 parsed_source_id,
@@ -724,8 +765,9 @@ class ChatTurnRunner:
                 edits=edits_arg,
                 replace_all=replace_all_arg,
             )
+            return err, (preview, True)
         if tool_name == "patch_file":
-            return prevalidate_file_patch(
+            err, preview = prepare_file_patch(
                 self.settings.agent_workspace_root,
                 str(args.get("path", "")),
                 old_text=str(args.get("old_text", "") or ""),
@@ -735,7 +777,8 @@ class ChatTurnRunner:
                 edits=edits_arg,
                 replace_all=replace_all_arg,
             )
-        return None
+            return err, (preview, True)
+        return None, None
 
     async def _build_approval_preview(
         self,
@@ -798,14 +841,18 @@ class ChatTurnRunner:
         args: dict[str, Any],
         notebook_id: int | None,
         flush_partial: Callable[..., Awaitable[None]],
+        prepared_preview: tuple[str, bool] | None = None,
     ) -> tuple[bool, str]:
         """Emit an approval card, persist its state in segments, and wait for user decision/feedback."""
         entry = self.chat_manager.create_approval(assistant_msg.id, tool_name, args)
-        preview, is_diff = await self._build_approval_preview(
-            tool_name,
-            args,
-            notebook_id=notebook_id,
-        )
+        if prepared_preview is not None:
+            preview, is_diff = prepared_preview
+        else:
+            preview, is_diff = await self._build_approval_preview(
+                tool_name,
+                args,
+                notebook_id=notebook_id,
+            )
         approval_seg: dict[str, str] = {
             "type": "approval",
             "approval_id": entry.approval_id,
@@ -891,12 +938,14 @@ class ChatTurnRunner:
         async def _process_sse_line(line: str) -> None:
             nonlocal first_token_at, round_timings, round_usage
             evt = parse_sse_data_line(line)
-            if evt is not None:
-                if isinstance(evt.get("timings"), dict):
-                    round_timings = evt["timings"]
-                if isinstance(evt.get("usage"), dict):
-                    round_usage = evt["usage"]
-            choices = evt.get("choices") if evt is not None else None
+            if evt is None:
+                return
+            acc.feed_event(evt)
+            if isinstance(evt.get("timings"), dict):
+                round_timings = evt["timings"]
+            if isinstance(evt.get("usage"), dict):
+                round_usage = evt["usage"]
+            choices = evt.get("choices")
             if not isinstance(choices, list) or not choices:
                 return
             delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
@@ -959,7 +1008,6 @@ class ChatTurnRunner:
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             line_buf = ""
             async for chunk in upstream_resp.aiter_bytes():
-                acc.feed(chunk)
                 line_buf += decoder.decode(chunk, final=False)
                 while "\n" in line_buf:
                     line, line_buf = line_buf.split("\n", 1)

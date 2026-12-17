@@ -200,6 +200,70 @@ async def read_notebook_note_tool(
     )
 
 
+async def prepare_notebook_source_patch(
+    db: DatabaseProtocol,
+    notebook_id: int,
+    source_id: int,
+    *,
+    old_text: str = "",
+    new_text: str = "",
+    new_title: str | None = None,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    edits: list[dict[str, Any]] | None = None,
+    replace_all: bool = False,
+) -> tuple[str | None, str]:
+    """Validate and preview a Notebook source patch in one DB read, returning (error, preview)."""
+    source = await db.get_notebook_source(notebook_id, source_id)
+    cleaned_title = new_title.strip()[:120] if new_title and new_title.strip() else None
+    if source is None:
+        avail = await _format_available_sources(db, notebook_id)
+        header = f"Source #{source_id} (not found) — {avail}"
+        if cleaned_title:
+            header += f" -> {cleaned_title}"
+        return None, _format_fallback_diff(
+            header, old_text=old_text, new_text=new_text, edits=edits
+        )
+    target_title = cleaned_title or source.title
+    if _is_title_only_rename(
+        cleaned_title,
+        old_text=old_text,
+        new_text=new_text,
+        start_line=start_line,
+        end_line=end_line,
+        edits=edits,
+        replace_all=replace_all,
+    ):
+        return None, f"Rename source #{source_id}: {source.title} -> {target_title}"
+    try:
+        updated_content, _ = _resolve_multi_text_patch(
+            source.content,
+            edits=edits,
+            old_text=old_text,
+            new_text=new_text,
+            start_line=start_line,
+            end_line=end_line,
+            replace_all=replace_all,
+        )
+    except (ValueError, TypeError) as exc:
+        header = f"Source #{source_id}: {source.title}"
+        if target_title != source.title:
+            header += f" -> {target_title}"
+        return str(exc), _format_fallback_diff(
+            header, old_text=old_text, new_text=new_text, edits=edits
+        )
+    diff_txt = _build_unified_diff(
+        source.content,
+        updated_content,
+        fromfile=f"a/{source.title}",
+        tofile=f"b/{target_title}",
+    )
+    preview = diff_txt or f"{source.title} -> {target_title}"
+    if not updated_content.strip():
+        return "Resulting source content cannot be empty.", preview
+    return None, preview
+
+
 async def preview_notebook_source_patch(
     db: DatabaseProtocol,
     notebook_id: int,
@@ -214,47 +278,19 @@ async def preview_notebook_source_patch(
     replace_all: bool = False,
 ) -> str:
     """Build a complete unified diff preview for a single, full-replace, rename, or batched Notebook patch."""
-    source = await db.get_notebook_source(notebook_id, source_id)
-    cleaned_title = new_title.strip()[:120] if new_title and new_title.strip() else None
-    if source is None:
-        avail = await _format_available_sources(db, notebook_id)
-        header = f"Source #{source_id} (not found) — {avail}"
-        if cleaned_title:
-            header += f" -> {cleaned_title}"
-        return _format_fallback_diff(header, old_text=old_text, new_text=new_text, edits=edits)
-    target_title = cleaned_title or source.title
-    if _is_title_only_rename(
-        cleaned_title,
+    _err, preview = await prepare_notebook_source_patch(
+        db,
+        notebook_id,
+        source_id,
         old_text=old_text,
         new_text=new_text,
+        new_title=new_title,
         start_line=start_line,
         end_line=end_line,
         edits=edits,
         replace_all=replace_all,
-    ):
-        return f"Rename source #{source_id}: {source.title} -> {target_title}"
-    try:
-        updated_content, _ = _resolve_multi_text_patch(
-            source.content,
-            edits=edits,
-            old_text=old_text,
-            new_text=new_text,
-            start_line=start_line,
-            end_line=end_line,
-            replace_all=replace_all,
-        )
-    except (ValueError, TypeError):
-        header = f"Source #{source_id}: {source.title}"
-        if target_title != source.title:
-            header += f" -> {target_title}"
-        return _format_fallback_diff(header, old_text=old_text, new_text=new_text, edits=edits)
-    diff_txt = _build_unified_diff(
-        source.content,
-        updated_content,
-        fromfile=f"a/{source.title}",
-        tofile=f"b/{target_title}",
     )
-    return diff_txt or f"{source.title} -> {target_title}"
+    return preview
 
 
 async def prevalidate_notebook_source_patch(
@@ -271,34 +307,19 @@ async def prevalidate_notebook_source_patch(
     replace_all: bool = False,
 ) -> str | None:
     """Validate an existing Notebook source patch before asking the user for approval."""
-    source = await db.get_notebook_source(notebook_id, source_id)
-    if source is None:
-        return None
-    if _is_title_only_rename(
-        new_title,
+    err, _preview = await prepare_notebook_source_patch(
+        db,
+        notebook_id,
+        source_id,
         old_text=old_text,
         new_text=new_text,
+        new_title=new_title,
         start_line=start_line,
         end_line=end_line,
         edits=edits,
         replace_all=replace_all,
-    ):
-        return None
-    try:
-        updated_content, _ = _resolve_multi_text_patch(
-            source.content,
-            edits=edits,
-            old_text=old_text,
-            new_text=new_text,
-            start_line=start_line,
-            end_line=end_line,
-            replace_all=replace_all,
-        )
-    except (ValueError, TypeError) as exc:
-        return str(exc)
-    if not updated_content.strip():
-        return "Resulting source content cannot be empty."
-    return None
+    )
+    return err
 
 
 async def patch_notebook_source_tool(

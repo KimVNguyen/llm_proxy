@@ -32,6 +32,72 @@ def _format_pgvector(vec: list[float]) -> str:
     return "[" + ",".join(f"{float(v):.8g}" for v in vec) + "]"
 
 
+async def _insert_notebook_chunks_bulk(
+    cur: Any,
+    notebook_id: int,
+    source_id: int,
+    chunks: list[NotebookChunkInput],
+    *,
+    include_context_summary: bool = False,
+) -> None:
+    """Insert all chunks for a source in a single multi-row parameterized query."""
+    if not chunks:
+        return
+    if include_context_summary:
+        row_ph = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        cols = (
+            "notebook_id, source_id, chunk_index, title, content, "
+            "context_summary, heading_path, token_count, start_char, end_char"
+        )
+    else:
+        row_ph = "(%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        cols = (
+            "notebook_id, source_id, chunk_index, title, content, "
+            "heading_path, token_count, start_char, end_char"
+        )
+    placeholders = ", ".join([row_ph] * len(chunks))
+    params: list[Any] = []
+    for idx, chunk in enumerate(chunks):
+        c_tokens = (
+            chunk.token_count
+            if chunk.token_count > 0
+            else max(1, (len(chunk.content) + 3) // 4)
+        )
+        if include_context_summary:
+            params.extend(
+                (
+                    notebook_id,
+                    source_id,
+                    idx,
+                    chunk.title,
+                    chunk.content,
+                    chunk.context_summary,
+                    chunk.heading_path,
+                    c_tokens,
+                    chunk.start_char,
+                    chunk.end_char,
+                )
+            )
+        else:
+            params.extend(
+                (
+                    notebook_id,
+                    source_id,
+                    idx,
+                    chunk.title,
+                    chunk.content,
+                    chunk.heading_path,
+                    c_tokens,
+                    chunk.start_char,
+                    chunk.end_char,
+                )
+            )
+    await cur.execute(
+        f"INSERT INTO llm_notebook_chunks ({cols}) VALUES {placeholders}",
+        tuple(params),
+    )
+
+
 class NotebooksRepositoryMixin:
     """Async repository methods for llm_notebooks, sources, chunks, and notes."""
 
@@ -104,10 +170,20 @@ class NotebooksRepositoryMixin:
             await cur.execute(
                 """
                 SELECT n.id, n.title, n.description,
-                       (SELECT COUNT(*) FROM llm_notebook_sources s WHERE s.notebook_id = n.id),
-                       (SELECT COUNT(*) FROM llm_notebook_notes nt WHERE nt.notebook_id = n.id),
+                       COALESCE(s.cnt, 0) AS source_count,
+                       COALESCE(nt.cnt, 0) AS note_count,
                        n.created_at, n.updated_at
                 FROM llm_notebooks n
+                LEFT JOIN (
+                    SELECT notebook_id, COUNT(*) AS cnt
+                    FROM llm_notebook_sources
+                    GROUP BY notebook_id
+                ) s ON s.notebook_id = n.id
+                LEFT JOIN (
+                    SELECT notebook_id, COUNT(*) AS cnt
+                    FROM llm_notebook_notes
+                    GROUP BY notebook_id
+                ) nt ON nt.notebook_id = n.id
                 ORDER BY n.updated_at DESC, n.id DESC
                 """
             )
@@ -227,32 +303,9 @@ class NotebooksRepositoryMixin:
                     assert src_row is not None
                     source_id = int(src_row[0])
 
-                for idx, chunk in enumerate(chunks):
-                    c_tokens = (
-                        chunk.token_count
-                        if chunk.token_count > 0
-                        else max(1, (len(chunk.content) + 3) // 4)
-                    )
-                    await cur.execute(
-                        """
-                        INSERT INTO llm_notebook_chunks (
-                            notebook_id, source_id, chunk_index, title, content,
-                            heading_path, token_count, start_char, end_char
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            notebook_id,
-                            source_id,
-                            idx,
-                            chunk.title,
-                            chunk.content,
-                            chunk.heading_path,
-                            c_tokens,
-                            chunk.start_char,
-                            chunk.end_char,
-                        ),
-                    )
+                await _insert_notebook_chunks_bulk(
+                    cur, notebook_id, source_id, chunks, include_context_summary=False
+                )
                 await cur.execute(
                     "UPDATE llm_notebooks SET updated_at = NOW() WHERE id = %s",
                     (notebook_id,),
@@ -397,32 +450,9 @@ class NotebooksRepositoryMixin:
                         "DELETE FROM llm_notebook_chunks WHERE notebook_id = %s AND source_id = %s",
                         (notebook_id, source_id),
                     )
-                    for idx, chunk in enumerate(chunks):
-                        c_tokens = (
-                            chunk.token_count
-                            if chunk.token_count > 0
-                            else max(1, (len(chunk.content) + 3) // 4)
-                        )
-                        await cur.execute(
-                            """
-                            INSERT INTO llm_notebook_chunks (
-                                notebook_id, source_id, chunk_index, title, content,
-                                heading_path, token_count, start_char, end_char
-                            )
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                            """,
-                            (
-                                notebook_id,
-                                source_id,
-                                idx,
-                                chunk.title,
-                                chunk.content,
-                                chunk.heading_path,
-                                c_tokens,
-                                chunk.start_char,
-                                chunk.end_char,
-                            ),
-                        )
+                    await _insert_notebook_chunks_bulk(
+                        cur, notebook_id, source_id, chunks, include_context_summary=False
+                    )
                 else:
                     await cur.execute(
                         """
@@ -464,33 +494,9 @@ class NotebooksRepositoryMixin:
                     "DELETE FROM llm_notebook_chunks WHERE notebook_id = %s AND source_id = %s",
                     (notebook_id, source_id),
                 )
-                for idx, chunk in enumerate(chunks):
-                    c_tokens = (
-                        chunk.token_count
-                        if chunk.token_count > 0
-                        else max(1, (len(chunk.content) + 3) // 4)
-                    )
-                    await cur.execute(
-                        """
-                        INSERT INTO llm_notebook_chunks (
-                            notebook_id, source_id, chunk_index, title, content,
-                            context_summary, heading_path, token_count, start_char, end_char
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            notebook_id,
-                            source_id,
-                            idx,
-                            chunk.title,
-                            chunk.content,
-                            chunk.context_summary,
-                            chunk.heading_path,
-                            c_tokens,
-                            chunk.start_char,
-                            chunk.end_char,
-                        ),
-                    )
+                await _insert_notebook_chunks_bulk(
+                    cur, notebook_id, source_id, chunks, include_context_summary=True
+                )
                 await cur.execute(
                     """
                     UPDATE llm_notebook_sources
@@ -549,14 +555,29 @@ class NotebooksRepositoryMixin:
 
     async def set_notebook_chunk_embedding(self, chunk_id: int, embedding: list[float]) -> None:
         """Persist an embedding vector for a Notebook chunk."""
+        await self.set_notebook_chunk_embeddings_batch([(chunk_id, embedding)])
+
+    async def set_notebook_chunk_embeddings_batch(
+        self,
+        items: list[tuple[int, list[float]]],
+    ) -> None:
+        """Persist embedding vectors for multiple Notebook chunks in one statement."""
+        if not items:
+            return
+        placeholders = ", ".join(["(%s::bigint, %s)"] * len(items))
+        params: list[Any] = []
+        for chunk_id, embedding in items:
+            params.extend((int(chunk_id), _format_pgvector(embedding)))
+        sql = f"""
+        UPDATE llm_notebook_chunks AS c
+        SET embedding = v.emb::vector
+        FROM (VALUES {placeholders}) AS v(id, emb)
+        WHERE c.id = v.id
+        """
         pool = self._require_pool()
-        vec_lit = _format_pgvector(embedding)
         async with pool.connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute(
-                    "UPDATE llm_notebook_chunks SET embedding = %s::vector WHERE id = %s",
-                    (vec_lit, chunk_id),
-                )
+                await cur.execute(sql, tuple(params))
             await conn.commit()
 
     async def search_notebook_chunks_lexical(

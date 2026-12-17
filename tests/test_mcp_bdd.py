@@ -361,3 +361,59 @@ async def test_bdd_admin_mcp_ui_create_update_delete_and_not_found(
         bad_slug = await client.post("/ui/partials/mcp/bad..slug/delete")
         assert bad_slug.status_code == 200
         assert 'class="alert alert-error"' in bad_slug.text
+
+
+@respx.mock
+async def test_saving_enabled_mcp_server_auto_syncs_tools_in_background(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Saving an enabled reachable MCP server auto-populates cached_tools without manual sync."""
+    import asyncio
+
+    respx.post("http://192.168.1.52:8080/mcp").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "tools": [
+                        {
+                            "name": "auto_tool",
+                            "description": "Synced automatically",
+                            "inputSchema": {"type": "object", "properties": {}},
+                        }
+                    ]
+                },
+            },
+        )
+    )
+
+    app, client = _ui_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+        resp = await client.post(
+            "/ui/partials/mcp",
+            data={
+                "server_name": "auto-mcp",
+                "transport": "streamable_http",
+                "base_url": "http://192.168.1.52:8080/mcp",
+                "enabled": "on",
+            },
+        )
+        assert resp.status_code == 200
+        tasks = list(getattr(app.state, "mcp_sync_tasks", ()))
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        srv = await fake_db.get_mcp_server("auto-mcp")
+        assert srv is not None
+        assert [t["name"] for t in srv.cached_tools] == ["auto_tool"]

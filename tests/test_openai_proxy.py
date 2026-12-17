@@ -360,6 +360,43 @@ def test_sse_stream_accumulator_content_tools_usage_split_utf8_and_cap() -> None
     assert len(capped_text.encode("utf-8")) <= 250
 
 
+def test_sse_stream_accumulator_feed_event_matches_feed() -> None:
+    """feed_event() produces the exact same summary and content as feed() without double parsing."""
+    events = [
+        {"id": "1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hello "}}]},
+        {
+            "id": "1",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "content": "world",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "ping", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+            "timings": {"prompt_n": 3, "predicted_n": 4},
+        },
+    ]
+    acc_bytes = SSEStreamAccumulator()
+    acc_events = SSEStreamAccumulator()
+    for ev in events:
+        acc_bytes.feed(f"data: {json.dumps(ev)}\n\n".encode())
+        acc_events.feed_event(ev)
+    acc_bytes.feed(b"data: [DONE]\n\n")
+
+    assert acc_events.finalize() == acc_bytes.finalize()
+
+
 async def test_proxy_streaming_tees_sse_and_handles_midstream_error_and_cap(
     test_settings: Settings,
     fake_db: FakeDatabase,

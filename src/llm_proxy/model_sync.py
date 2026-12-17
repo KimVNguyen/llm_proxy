@@ -90,7 +90,7 @@ async def fetch_instance_model_metadata(
             pass
 
     if missing:
-        for mid in missing[:12]:
+        async def _probe_ollama_show(mid: str) -> tuple[str, int | None, int | None]:
             try:
                 show_resp = await http_client.post(
                     f"{base}/api/show",
@@ -98,20 +98,34 @@ async def fetch_instance_model_metadata(
                     json={"name": upstream_map.get(mid, mid)},
                     timeout=1.5,
                 )
-                if show_resp.status_code == 200:
-                    show_data = show_resp.json()
-                    info = show_data.get("model_info") if isinstance(show_data, dict) else None
-                    if isinstance(info, dict):
-                        for k, v in info.items():
-                            if (
-                                str(k).endswith(".context_length")
-                                and isinstance(v, int)
-                                and v > 0
-                            ):
-                                ctx_map[mid] = v
-                                break
+                if show_resp.status_code != 200:
+                    return mid, show_resp.status_code, None
+                show_data = show_resp.json()
+                info = show_data.get("model_info") if isinstance(show_data, dict) else None
+                if isinstance(info, dict):
+                    for k, v in info.items():
+                        if (
+                            str(k).endswith(".context_length")
+                            and isinstance(v, int)
+                            and v > 0
+                        ):
+                            return mid, 200, v
+                return mid, 200, None
             except (httpx.HTTPError, ValueError, TypeError):
-                continue
+                return mid, None, None
+
+        probe_targets = missing[:12]
+        first_mid, first_status, first_ctx = await _probe_ollama_show(probe_targets[0])
+        if first_status == 200:
+            if first_ctx is not None:
+                ctx_map[first_mid] = first_ctx
+            if len(probe_targets) > 1:
+                rest = await asyncio.gather(
+                    *(_probe_ollama_show(mid) for mid in probe_targets[1:])
+                )
+                for mid, status_code, ctx_len in rest:
+                    if status_code == 200 and ctx_len is not None:
+                        ctx_map[mid] = ctx_len
 
     return models, ctx_map, upstream_map
 

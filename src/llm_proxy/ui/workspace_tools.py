@@ -216,6 +216,56 @@ def patch_file(
     return f"Patched {rel} ({len(original)} -> {len(updated)} chars)"
 
 
+def prepare_file_patch(
+    workspace_root: str,
+    path: str,
+    *,
+    old_text: str = "",
+    new_text: str = "",
+    start_line: int | None = None,
+    end_line: int | None = None,
+    edits: list[dict[str, Any]] | None = None,
+    replace_all: bool = False,
+) -> tuple[str | None, str]:
+    """Validate and preview a workspace file patch in one file read, returning (error, preview)."""
+    fallback_header = f"--- a/{path}\n+++ b/{path}"
+    try:
+        root = _require_workspace_root(workspace_root)
+        target = resolve_workspace_path(workspace_root, path)
+    except (ValueError, OSError):
+        return None, _format_fallback_diff(
+            fallback_header, old_text=old_text, new_text=new_text, edits=edits
+        )
+
+    rel = target.relative_to(root).as_posix()
+    rel_header = f"--- a/{rel}\n+++ b/{rel}"
+    if not target.is_file():
+        return f"File not found: {path}", _format_fallback_diff(
+            rel_header, old_text=old_text, new_text=new_text, edits=edits
+        )
+    try:
+        original = target.read_text(encoding="utf-8")
+        updated, _ = _resolve_multi_text_patch(
+            original,
+            edits=edits,
+            old_text=old_text,
+            new_text=new_text,
+            start_line=start_line,
+            end_line=end_line,
+            replace_all=replace_all,
+        )
+        diff_txt = _build_unified_diff(original, updated, fromfile=f"a/{rel}", tofile=f"b/{rel}")
+        return None, diff_txt or f"{rel} (no changes)"
+    except (ValueError, TypeError) as exc:
+        return str(exc), _format_fallback_diff(
+            rel_header, old_text=old_text, new_text=new_text, edits=edits
+        )
+    except OSError:
+        return None, _format_fallback_diff(
+            rel_header, old_text=old_text, new_text=new_text, edits=edits
+        )
+
+
 def preview_file_patch(
     workspace_root: str,
     path: str,
@@ -228,36 +278,17 @@ def preview_file_patch(
     replace_all: bool = False,
 ) -> str:
     """Build a complete unified diff preview for a single, full-replace, or batched workspace patch."""
-    fallback_header = f"--- a/{path}\n+++ b/{path}"
-    try:
-        root = _require_workspace_root(workspace_root)
-        target = resolve_workspace_path(workspace_root, path)
-    except (ValueError, OSError):
-        return _format_fallback_diff(
-            fallback_header, old_text=old_text, new_text=new_text, edits=edits
-        )
-
-    rel = target.relative_to(root).as_posix()
-    rel_header = f"--- a/{rel}\n+++ b/{rel}"
-    if target.is_file():
-        try:
-            original = target.read_text(encoding="utf-8")
-            updated, _ = _resolve_multi_text_patch(
-                original,
-                edits=edits,
-                old_text=old_text,
-                new_text=new_text,
-                start_line=start_line,
-                end_line=end_line,
-                replace_all=replace_all,
-            )
-            diff_txt = _build_unified_diff(original, updated, fromfile=f"a/{rel}", tofile=f"b/{rel}")
-            return diff_txt or f"{rel} (no changes)"
-        except (ValueError, TypeError, OSError):
-            return _format_fallback_diff(
-                rel_header, old_text=old_text, new_text=new_text, edits=edits
-            )
-    return _format_fallback_diff(rel_header, old_text=old_text, new_text=new_text, edits=edits)
+    _err, preview = prepare_file_patch(
+        workspace_root,
+        path,
+        old_text=old_text,
+        new_text=new_text,
+        start_line=start_line,
+        end_line=end_line,
+        edits=edits,
+        replace_all=replace_all,
+    )
+    return preview
 
 
 def prevalidate_file_patch(
@@ -272,28 +303,17 @@ def prevalidate_file_patch(
     replace_all: bool = False,
 ) -> str | None:
     """Validate a workspace file patch before asking the user for approval."""
-    try:
-        target = resolve_workspace_path(workspace_root, path)
-    except (ValueError, OSError):
-        return None
-    if not target.is_file():
-        return f"File not found: {path}"
-    try:
-        original = target.read_text(encoding="utf-8")
-        _resolve_multi_text_patch(
-            original,
-            edits=edits,
-            old_text=old_text,
-            new_text=new_text,
-            start_line=start_line,
-            end_line=end_line,
-            replace_all=replace_all,
-        )
-    except (ValueError, TypeError) as exc:
-        return str(exc)
-    except OSError:
-        return None
-    return None
+    err, _preview = prepare_file_patch(
+        workspace_root,
+        path,
+        old_text=old_text,
+        new_text=new_text,
+        start_line=start_line,
+        end_line=end_line,
+        edits=edits,
+        replace_all=replace_all,
+    )
+    return err
 
 
 def preview_file_write(

@@ -46,13 +46,14 @@ async def build_chat_context(
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Assemble Chat panel template context with model options and conversation history."""
-    instances, sidebar_ctx = await asyncio.gather(
+    instances, sidebar_ctx, all_mcp_servers = await asyncio.gather(
         db.list_instances(),
         build_sidebar_context(
             db,
             chat_limit=chat_limit,
             chat_query=chat_query,
         ),
+        db.list_mcp_servers(),
     )
     conversations = sidebar_ctx["conversations"]
     catalog = build_model_catalog(instances, disambiguate_duplicates=True)
@@ -81,7 +82,7 @@ async def build_chat_context(
         "messages": messages,
         "model_options": model_options,
         "node_status_map": node_status_map,
-        "mcp_servers": [s for s in await db.list_mcp_servers() if s.enabled and s.cached_tools],
+        "mcp_servers": [s for s in all_mcp_servers if s.enabled and s.cached_tools],
         "builtin_tool_options": (
             available_builtin_tool_options(settings) if settings is not None else []
         ),
@@ -232,6 +233,7 @@ def register_chat_routes(
             db,
             mount_path=mount_path,
             status_cache=getattr(request.app.state, "status_cache", None),
+            settings=settings,
         )
         ctx["oob"] = True
         return templates.TemplateResponse(
@@ -239,6 +241,79 @@ def register_chat_routes(
             name="_chat_panel.html",
             context=ctx,
         )
+
+    async def _iterate_turn_stream(
+        request: Request,
+        *,
+        conv: Any,
+        selected_instance: str | None,
+        chosen_model: str,
+        system_prompt: str,
+        temperature: float,
+        keep_awake: bool,
+        mcp_servers: list[str] | None = None,
+        builtin_tools: list[str] | None = None,
+        notebook_id: int | None = None,
+        fast_write_finish: bool = False,
+    ) -> AsyncIterator[bytes]:
+        """Create a fresh assistant message, launch background runner, and yield SSE events."""
+        assistant_msg = await db.add_chat_message(
+            conv.id,
+            role="assistant",
+            content="",
+            status="streaming",
+            model=chosen_model,
+        )
+        yield format_sse_event(
+            "conversation",
+            {"id": conv.id, "title": conv.title, "assistant_id": assistant_msg.id},
+        )
+
+        app_state = request.app.state
+        selector = getattr(app_state, "node_selector", None) or NodeSelector(db)
+        app_http: httpx.AsyncClient | None = getattr(app_state, "http_client", None)
+        runner = ChatTurnRunner(
+            db=db,
+            power_manager=power_manager,
+            chat_manager=chat_manager,
+            settings=settings,
+            selector=selector,
+            app_state=app_state,
+            http_client=app_http,
+        )
+        conv_id = conv.id
+        conv_summary = conv.summary
+        conv_summary_through = conv.summary_through_message_id
+
+        async def _run_background(job: ChatStreamJob) -> None:
+            await runner.run(
+                job,
+                conv_id=conv_id,
+                conv_summary=conv_summary,
+                conv_summary_through=conv_summary_through,
+                assistant_msg=assistant_msg,
+                selected_instance=selected_instance,
+                chosen_model=chosen_model,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                keep_awake=keep_awake,
+                mcp_servers=mcp_servers,
+                builtin_tools=builtin_tools,
+                actor=actor_from_request(request),
+                notebook_id=notebook_id,
+                fast_write_finish=fast_write_finish,
+            )
+
+        job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                evt_name, evt_data = item
+                yield format_sse_event(evt_name, evt_data)
+        finally:
+            job_ref.subscribers.discard(queue)
 
     @router.post("/chat/send")
     async def chat_send(
@@ -302,76 +377,27 @@ def register_chat_routes(
                     yield format_sse_event("error", {"message": "Conversation not found."})
                     return
 
-            yield format_sse_event(
-                "conversation",
-                {"id": conv.id, "title": conv.title, "assistant_id": 0},
-            )
             await db.add_chat_message(
                 conv.id,
                 role="user",
                 content=user_text,
                 model=chosen_model,
             )
-            assistant_msg = await db.add_chat_message(
-                conv.id,
-                role="assistant",
-                content="",
-                status="streaming",
-                model=chosen_model,
-            )
-            yield format_sse_event(
-                "conversation",
-                {"id": conv.id, "title": conv.title, "assistant_id": assistant_msg.id},
-            )
-
-            app_state = request.app.state
-            selector = getattr(app_state, "node_selector", None) or NodeSelector(db)
-            app_http: httpx.AsyncClient | None = getattr(app_state, "http_client", None)
-            runner = ChatTurnRunner(
-                db=db,
-                power_manager=power_manager,
-                chat_manager=chat_manager,
-                settings=settings,
-                selector=selector,
-                app_state=app_state,
-                http_client=app_http,
-            )
-            conv_id = conv.id
-            conv_summary = conv.summary
-            conv_summary_through = conv.summary_through_message_id
-
             conv_notebook_id = conv.notebook_id if conv.notebook_id is not None else parsed_notebook_id
-
-            async def _run_background(job: ChatStreamJob) -> None:
-                await runner.run(
-                    job,
-                    conv_id=conv_id,
-                    conv_summary=conv_summary,
-                    conv_summary_through=conv_summary_through,
-                    assistant_msg=assistant_msg,
-                    selected_instance=selected_instance,
-                    chosen_model=chosen_model,
-                    system_prompt=system_prompt,
-                    temperature=temp_val,
-                    keep_awake=keep_awake is not None,
-                    mcp_servers=mcp_servers,
-                    builtin_tools=builtin_tools,
-                    actor=actor_from_request(request),
-                    notebook_id=conv_notebook_id,
-                    fast_write_finish=_is_form_flag_enabled(fast_write_finish),
-                )
-
-            job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
-
-            try:
-                while True:
-                    item = await queue.get()
-                    if item is None:
-                        break
-                    evt_name, evt_data = item
-                    yield format_sse_event(evt_name, evt_data)
-            finally:
-                job_ref.subscribers.discard(queue)
+            async for frame in _iterate_turn_stream(
+                request,
+                conv=conv,
+                selected_instance=selected_instance,
+                chosen_model=chosen_model,
+                system_prompt=system_prompt,
+                temperature=temp_val,
+                keep_awake=keep_awake is not None,
+                mcp_servers=mcp_servers,
+                builtin_tools=builtin_tools,
+                notebook_id=conv_notebook_id,
+                fast_write_finish=_is_form_flag_enabled(fast_write_finish),
+            ):
+                yield frame
 
         return StreamingResponse(
             _event_stream(),
@@ -398,71 +424,20 @@ def register_chat_routes(
         except ValueError:
             temp_val = 0.7
 
-        async def _stream() -> AsyncIterator[bytes]:
-            yield format_sse_event(
-                "conversation",
-                {"id": conv.id, "title": conv.title, "assistant_id": 0},
-            )
-            assistant_msg = await db.add_chat_message(
-                conv.id,
-                role="assistant",
-                content="",
-                status="streaming",
-                model=chosen_model,
-            )
-            yield format_sse_event(
-                "conversation",
-                {"id": conv.id, "title": conv.title, "assistant_id": assistant_msg.id},
-            )
-
-            app_state = request.app.state
-            selector = getattr(app_state, "node_selector", None) or NodeSelector(db)
-            app_http: httpx.AsyncClient | None = getattr(app_state, "http_client", None)
-            runner = ChatTurnRunner(
-                db=db,
-                power_manager=power_manager,
-                chat_manager=chat_manager,
-                settings=settings,
-                selector=selector,
-                app_state=app_state,
-                http_client=app_http,
-            )
-            conv_id = conv.id
-            conv_summary = conv.summary
-            conv_summary_through = conv.summary_through_message_id
-
-            async def _run_background(job: ChatStreamJob) -> None:
-                await runner.run(
-                    job,
-                    conv_id=conv_id,
-                    conv_summary=conv_summary,
-                    conv_summary_through=conv_summary_through,
-                    assistant_msg=assistant_msg,
-                    selected_instance=selected_instance,
-                    chosen_model=chosen_model,
-                    system_prompt=system_prompt,
-                    temperature=temp_val,
-                    keep_awake=keep_awake is not None,
-                    mcp_servers=mcp_servers,
-                    builtin_tools=builtin_tools,
-                    actor=actor_from_request(request),
-                    notebook_id=conv.notebook_id,
-                    fast_write_finish=fast_write_finish,
-                )
-
-            job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
-            try:
-                while True:
-                    item = await queue.get()
-                    if item is None:
-                        break
-                    evt_name, evt_data = item
-                    yield format_sse_event(evt_name, evt_data)
-            finally:
-                job_ref.subscribers.discard(queue)
-
         return StreamingResponse(
-            _stream(),
+            _iterate_turn_stream(
+                request,
+                conv=conv,
+                selected_instance=selected_instance,
+                chosen_model=chosen_model,
+                system_prompt=system_prompt,
+                temperature=temp_val,
+                keep_awake=keep_awake is not None,
+                mcp_servers=mcp_servers,
+                builtin_tools=builtin_tools,
+                notebook_id=conv.notebook_id,
+                fast_write_finish=fast_write_finish,
+            ),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
         )
@@ -475,6 +450,8 @@ def register_chat_routes(
         system_prompt: str = Form(""),
         temperature: str = Form("0.7"),
         keep_awake: str | None = Form(None),
+        mcp_servers: Annotated[list[str] | None, Form()] = None,
+        builtin_tools: Annotated[list[str] | None, Form()] = None,
         fast_write_finish: str | None = Form(None),
     ) -> StreamingResponse:
         conv = await db.get_conversation(conversation_id)
@@ -509,6 +486,8 @@ def register_chat_routes(
             system_prompt=system_prompt or conv.system_prompt,
             temperature=temperature,
             keep_awake=keep_awake,
+            mcp_servers=mcp_servers,
+            builtin_tools=builtin_tools,
             fast_write_finish=_is_form_flag_enabled(fast_write_finish),
         )
 
@@ -522,6 +501,8 @@ def register_chat_routes(
         system_prompt: str = Form(""),
         temperature: str = Form("0.7"),
         keep_awake: str | None = Form(None),
+        mcp_servers: Annotated[list[str] | None, Form()] = None,
+        builtin_tools: Annotated[list[str] | None, Form()] = None,
         fast_write_finish: str | None = Form(None),
     ) -> StreamingResponse:
         user_text = message.strip()
@@ -561,6 +542,8 @@ def register_chat_routes(
             system_prompt=system_prompt or conv.system_prompt,
             temperature=temperature,
             keep_awake=keep_awake,
+            mcp_servers=mcp_servers,
+            builtin_tools=builtin_tools,
             fast_write_finish=_is_form_flag_enabled(fast_write_finish),
         )
 

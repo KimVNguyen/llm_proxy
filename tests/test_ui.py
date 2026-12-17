@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+import json as _json
 import re
 from datetime import timedelta
 from html.parser import HTMLParser
@@ -14,6 +15,7 @@ import respx
 from llm_proxy.config import Settings
 from llm_proxy.models import (
     ActiveLeaseError,
+    InstanceUpsertRequest,
     MacDiscoveryError,
     NodeBootTimeoutError,
     NodeUpsertRequest,
@@ -2429,3 +2431,158 @@ async def test_ui_stop_runaway_chat_conversation_and_orphan_stream_cleanup(
         assert stop_msg_r.json() == {"stopped": True}
         updated_chat_msg = await fake_db.get_chat_message(chat_msg.id)
         assert updated_chat_msg is not None and updated_chat_msg.status == "stopped"
+
+
+async def test_batch_list_only_skips_node_and_instance_queries(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """GET /ui/partials/batch?list_only=1 avoids querying nodes/instances for catalog building."""
+    await fake_db.create_request(
+        node_name="gpu-1",
+        path="/v1/chat/completions",
+        model="qwen-32b",
+        stream=False,
+        status="completed",
+        request_json={"model": "qwen-32b"},
+        job_id=77,
+    )
+    node_calls = 0
+    inst_calls = 0
+    orig_nodes = fake_db.list_nodes
+    orig_instances = fake_db.list_instances
+
+    async def _count_nodes():
+        nonlocal node_calls
+        node_calls += 1
+        return await orig_nodes()
+
+    async def _count_instances(node_name=None):
+        nonlocal inst_calls
+        inst_calls += 1
+        return await orig_instances(node_name=node_name)
+
+    fake_db.list_nodes = _count_nodes  # type: ignore[method-assign]
+    fake_db.list_instances = _count_instances  # type: ignore[method-assign]
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        resp = await client.get("/ui/partials/batch?list_only=1")
+        assert resp.status_code == 200
+        assert "Job #77" in resp.text
+
+    assert node_calls == 0
+    assert inst_calls == 0
+
+
+@respx.mock
+async def test_chat_routes_unified_tools_preserve_and_single_conversation_event(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+    tmp_path,
+) -> None:
+    """Regenerate/edit preserve builtin tools, delete/detach keep workspace settings, and chat_send emits one conversation event."""
+    ws_settings = test_settings.model_copy(update={"agent_workspace_root": str(tmp_path)})
+    await fake_db.upsert_instance(
+        "unified-vllm",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Detach Settings NB"))
+    nb_conv = await fake_db.create_conversation(
+        title="Attached Chat", model="qwen-32b", notebook_id=nb.id
+    )
+
+    seen_tool_names: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = _json.loads(request.content.decode("utf-8"))
+        tools = [t["function"]["name"] for t in body.get("tools", []) if isinstance(t, dict)]
+        seen_tool_names.append(tools)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"Okay"}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=handler)
+
+    app, client = _mounted_client(
+        settings=ws_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+        app.state.http_client = upstream
+
+        # Detach from notebook keeps built-in tool toggles rendered
+        detach_r = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/chats/{nb_conv.id}/detach",
+            headers={"HX-Request": "true"},
+        )
+        assert detach_r.status_code == 200
+        assert "Files &amp; Patch" in detach_r.text
+
+        # Send message emits event: conversation once with non-zero assistant_id
+        send_r = await client.post(
+            "/ui/chat/send",
+            data={
+                "conversation_id": str(nb_conv.id),
+                "model": "qwen-32b",
+                "message": "Read workspace",
+                "builtin_tools": "files",
+            },
+        )
+        assert send_r.status_code == 200
+        assert send_r.text.count("event: conversation") == 1
+        assert '"assistant_id": 0' not in send_r.text
+
+        msgs = await fake_db.list_chat_messages(nb_conv.id)
+        user_msg = next(m for m in msgs if m.role == "user")
+        asst_msg = next(m for m in msgs if m.role == "assistant")
+
+        # Regenerate forwards builtin_tools
+        regen_r = await client.post(
+            f"/ui/chat/{nb_conv.id}/regenerate",
+            data={"model": "qwen-32b", "builtin_tools": "files"},
+        )
+        assert regen_r.status_code == 200
+
+        # Edit user message forwards builtin_tools
+        edit_r = await client.post(
+            f"/ui/chat/{nb_conv.id}/messages/{user_msg.id}/edit",
+            data={"message": "Edited", "model": "qwen-32b", "builtin_tools": "files"},
+        )
+        assert edit_r.status_code == 200
+
+        # Deleting a message preserves built-in tool toggles
+        del_r = await client.delete(
+            f"/ui/partials/chat/{nb_conv.id}/messages/{asst_msg.id}",
+            headers={"HX-Request": "true"},
+        )
+        assert del_r.status_code == 200
+
+        # Deleting entire conversation preserves built-in tool toggles
+        del_conv_r = await client.delete(
+            f"/ui/partials/chat/{nb_conv.id}",
+            headers={"HX-Request": "true"},
+        )
+        assert del_conv_r.status_code == 200
+        assert "Files &amp; Patch" in del_conv_r.text
+
+    assert len(seen_tool_names) == 3
+    for names in seen_tool_names:
+        assert "read_file" in names

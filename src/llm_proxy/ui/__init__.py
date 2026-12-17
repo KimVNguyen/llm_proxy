@@ -1,5 +1,6 @@
 """Stateless FastAPI + Jinja2 + HTMX dashboard package entrypoint."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -175,9 +176,13 @@ def mount_ui(
         }
         if active_tab == "settings" or active_tab in {"nodes", "requests", "batch", "mcp"}:
             target_section = section if active_tab == "settings" else active_tab
-            context.update(await _load_settings_context(target_section))
+            settings_ctx, sb_ctx = await asyncio.gather(
+                _load_settings_context(target_section),
+                build_sidebar_context(db),
+            )
+            context.update(settings_ctx)
             context["active_tab"] = active_tab
-            context.update(await build_sidebar_context(db))
+            context.update(sb_ctx)
         elif active_tab == "chat":
             context.update(
                 await build_chat_context(

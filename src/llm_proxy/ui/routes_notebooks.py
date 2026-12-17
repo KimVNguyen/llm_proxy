@@ -1,5 +1,6 @@
 """HTMX UI routes for the Gemini/NotebookLM-style 3-pane Notebooks workspace."""
 
+import asyncio
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -71,39 +72,58 @@ async def build_notebooks_context(
 ) -> dict[str, Any]:
     """Assemble Jinja2 template context for the Notebooks workspace."""
     resolved_view = view if view in {"chat", "sources", "notes"} else "chat"
-    notebooks = await db.list_notebooks()
-    active_nb = None
     if notebook_id is not None:
-        active_nb = await db.get_notebook(notebook_id)
+        notebooks, active_nb, instances = await asyncio.gather(
+            db.list_notebooks(),
+            db.get_notebook(notebook_id),
+            db.list_instances(),
+        )
+    else:
+        notebooks, instances = await asyncio.gather(
+            db.list_notebooks(),
+            db.list_instances(),
+        )
+        active_nb = None
     if active_nb is None and notebooks:
         active_nb = notebooks[0]
 
-    sources = await db.list_notebook_sources(active_nb.id) if active_nb else []
-    notes = await db.list_notebook_notes(active_nb.id) if active_nb else []
-    nb_convs = (
-        await db.list_conversations(limit=50, notebook_id=active_nb.id) if active_nb else []
-    )
+    if active_nb is not None:
+        sources, notes, nb_convs, fetched_conv = await asyncio.gather(
+            db.list_notebook_sources(active_nb.id),
+            db.list_notebook_notes(active_nb.id),
+            db.list_conversations(limit=50, notebook_id=active_nb.id),
+            db.get_conversation(conversation_id)
+            if conversation_id is not None
+            else asyncio.sleep(0, result=None),
+        )
+    else:
+        sources, notes, nb_convs, fetched_conv = [], [], [], None
+
     active_conv = None
     if active_nb is not None and conversation_id is not None:
         active_conv = next((c for c in nb_convs if c.id == conversation_id), None)
-        if active_conv is None:
-            candidate = await db.get_conversation(conversation_id)
-            if candidate is not None and candidate.notebook_id == active_nb.id:
-                active_conv = candidate
-                nb_convs = [candidate, *nb_convs]
+        if (
+            active_conv is None
+            and fetched_conv is not None
+            and fetched_conv.notebook_id == active_nb.id
+        ):
+            active_conv = fetched_conv
+            nb_convs = [fetched_conv, *nb_convs]
     if active_conv is None and nb_convs:
         active_conv = nb_convs[0]
 
-    nb_messages = await db.list_chat_messages(active_conv.id) if active_conv else []
-    instances = await db.list_instances()
+    nb_messages, sidebar_ctx = await asyncio.gather(
+        db.list_chat_messages(active_conv.id) if active_conv else asyncio.sleep(0, result=[]),
+        build_sidebar_context(
+            db,
+            active_notebook=active_nb,
+            active_conversation=active_conv,
+            notebook_conversations=nb_convs,
+            all_notebooks=notebooks,
+        ),
+    )
     catalog = build_model_catalog(instances, disambiguate_duplicates=True)
     model_options = [{"id": entry.option_id, "label": entry.label} for entry in catalog]
-    sidebar_ctx = await build_sidebar_context(
-        db,
-        active_notebook=active_nb,
-        active_conversation=active_conv,
-        notebook_conversations=nb_convs,
-    )
 
     return {
         "mount_path": mount_path,
@@ -158,6 +178,38 @@ def register_notebooks_routes(
         if push_url:
             resp.headers["HX-Push-Url"] = push_url
         return resp
+
+    async def _render_right_sidebar(
+        request: Request,
+        *,
+        notebook_id: int,
+        view: str = "sources",
+        error: str | None = None,
+        message: str | None = None,
+    ) -> HTMLResponse:
+        """Render only #notebook-right-sidebar so chat state stays intact across Sources/Notes actions."""
+        resolved_tab = view if view in {"sources", "notes"} else "sources"
+        active_nb, sources, notes = await asyncio.gather(
+            db.get_notebook(notebook_id),
+            db.list_notebook_sources(notebook_id),
+            db.list_notebook_notes(notebook_id),
+        )
+        if active_nb is None:
+            return await _render_panel(request, error=error or "Notebook not found.")
+        return templates.TemplateResponse(
+            request=request,
+            name="_notebook_right_sidebar.html",
+            context={
+                "mount_path": mount_path,
+                "active_notebook": active_nb,
+                "notebook_sources": sources,
+                "notebook_notes": notes,
+                "right_open": True,
+                "right_tab": resolved_tab,
+                "notebook_error": error,
+                "notebook_message": message,
+            },
+        )
 
     @router.get("/partials/notebooks", response_class=HTMLResponse)
     async def partial_notebooks(
@@ -258,6 +310,7 @@ def register_notebooks_routes(
             conversation_id,
             mount_path=mount_path,
             status_cache=getattr(request.app.state, "status_cache", None),
+            settings=settings,
         )
         ctx["oob"] = True
         resp = templates.TemplateResponse(request=request, name="_chat_panel.html", context=ctx)
@@ -460,7 +513,7 @@ def register_notebooks_routes(
                 filename=filename,
             )
         except (ValueError, NotebookNotFoundError) as exc:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="sources", error=str(exc)
             )
 
@@ -477,7 +530,7 @@ def register_notebooks_routes(
             target=f"{notebook_id}:{saved.id}",
             detail=f"chunks={saved.chunk_count}",
         )
-        return await _render_panel(
+        return await _render_right_sidebar(
             request,
             notebook_id=notebook_id,
             view="sources",
@@ -493,14 +546,13 @@ def register_notebooks_routes(
         source_id: int,
         request: Request,
     ) -> HTMLResponse:
-        sources = await db.list_notebook_sources(notebook_id)
-        current = next((s for s in sources if s.id == source_id), None)
+        current = await db.get_notebook_source(notebook_id, source_id)
         if current is None:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="sources", error="Source not found."
             )
         await db.set_notebook_source_enabled(notebook_id, source_id, not current.enabled)
-        return await _render_panel(request, notebook_id=notebook_id, view="sources")
+        return await _render_right_sidebar(request, notebook_id=notebook_id, view="sources")
 
     @router.get(
         "/partials/notebooks/{notebook_id}/sources/{source_id}",
@@ -549,11 +601,11 @@ def register_notebooks_routes(
                 content=content,
             )
         except ValueError as exc:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="sources", error=str(exc)
             )
         if updated is None:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="sources", error="Source not found."
             )
         await maybe_enqueue_notebook_index(
@@ -568,7 +620,7 @@ def register_notebooks_routes(
             action="notebook.source.update",
             target=f"{notebook_id}:{source_id}",
         )
-        return await _render_panel(
+        return await _render_right_sidebar(
             request,
             notebook_id=notebook_id,
             view="sources",
@@ -587,7 +639,7 @@ def register_notebooks_routes(
         """Enqueue background LLM logical chunking for a Notebook source."""
         existing = await db.get_notebook_source(notebook_id, source_id)
         if existing is None:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="sources", error="Source not found."
             )
         enqueued = await maybe_enqueue_notebook_index(
@@ -603,7 +655,7 @@ def register_notebooks_routes(
             if enqueued
             else "Background indexing worker is not configured."
         )
-        return await _render_panel(
+        return await _render_right_sidebar(
             request,
             notebook_id=notebook_id,
             view="sources",
@@ -622,10 +674,10 @@ def register_notebooks_routes(
     ) -> HTMLResponse:
         deleted = await db.delete_notebook_source(notebook_id, source_id)
         if not deleted:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="sources", error="Source not found."
             )
-        return await _render_panel(
+        return await _render_right_sidebar(
             request, notebook_id=notebook_id, view="sources", message="Removed source."
         )
 
@@ -638,13 +690,13 @@ def register_notebooks_routes(
             payload = NotebookNoteCreateRequest(title=title, content=content, note_type="note")
             saved = await db.add_notebook_note(notebook_id, payload)
         except (ValueError, ValidationError, NotebookNotFoundError) as exc:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request,
                 notebook_id=notebook_id,
                 view="notes",
                 error=_clean_validation_error(exc),
             )
-        return await _render_panel(
+        return await _render_right_sidebar(
             request,
             notebook_id=notebook_id,
             view="notes",
@@ -666,7 +718,7 @@ def register_notebooks_routes(
 
         sources = [s for s in await db.list_notebook_sources(notebook_id) if s.enabled]
         if not sources:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request,
                 notebook_id=notebook_id,
                 view="notes",
@@ -698,6 +750,7 @@ def register_notebooks_routes(
                 notebook_id=notebook_id,
                 context_length=context_length,
                 settings=settings,
+                enabled_sources=sources,
             )
             prepared = await acquire_and_prepare_upstream(
                 stack,
@@ -727,7 +780,7 @@ def register_notebooks_routes(
                 payload["model"] = target.upstream_model
             resp = await client.post(target.target_url, headers=headers, json=payload)
             if resp.status_code >= 400:
-                return await _render_panel(
+                return await _render_right_sidebar(
                     request,
                     notebook_id=notebook_id,
                     view="notes",
@@ -738,7 +791,7 @@ def register_notebooks_routes(
             msg = choices[0].get("message", {}) if choices and isinstance(choices[0], dict) else {}
             generated_text = str(msg.get("content", "")).strip()
             if not generated_text:
-                return await _render_panel(
+                return await _render_right_sidebar(
                     request,
                     notebook_id=notebook_id,
                     view="notes",
@@ -752,11 +805,11 @@ def register_notebooks_routes(
                     note_type=note_type,
                 ),
             )
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="notes", message=f"Generated {note_title}."
             )
         except (httpx.HTTPError, LLMProxyError, ValueError, RuntimeError, OSError) as exc:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request,
                 notebook_id=notebook_id,
                 view="notes",
@@ -778,10 +831,10 @@ def register_notebooks_routes(
     ) -> HTMLResponse:
         deleted = await db.delete_notebook_note(notebook_id, note_id)
         if not deleted:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="notes", error="Note not found."
             )
-        return await _render_panel(
+        return await _render_right_sidebar(
             request, notebook_id=notebook_id, view="notes", message="Deleted note."
         )
 
@@ -795,28 +848,29 @@ def register_notebooks_routes(
         request: Request,
     ) -> HTMLResponse:
         """Persist an existing Notebook assistant message verbatim as a Notebook note."""
-        nb = await db.get_notebook(notebook_id)
+        nb, msg = await asyncio.gather(
+            db.get_notebook(notebook_id),
+            db.get_chat_message(message_id),
+        )
         if nb is None:
             return await _render_panel(request, error="Notebook not found.")
-        msg = await db.get_chat_message(message_id)
         if msg is None:
-            return await _render_panel(
-                request, notebook_id=notebook_id, view="chat", error="Message not found."
+            return await _render_right_sidebar(
+                request, notebook_id=notebook_id, view="notes", error="Message not found."
             )
         conv = await db.get_conversation(msg.conversation_id)
         if conv is None or conv.notebook_id != notebook_id:
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request,
                 notebook_id=notebook_id,
-                view="chat",
+                view="notes",
                 error="Message does not belong to this notebook.",
             )
         if not msg.content.strip():
-            return await _render_panel(
+            return await _render_right_sidebar(
                 request,
                 notebook_id=notebook_id,
-                view="chat",
-                conversation_id=msg.conversation_id,
+                view="notes",
                 error="Message content is empty.",
             )
         first_line = next(
@@ -837,11 +891,9 @@ def register_notebooks_routes(
             action="notebook.note.from_message",
             target=f"{notebook_id}:{saved.id}",
         )
-        return await _render_panel(
+        return await _render_right_sidebar(
             request,
             notebook_id=notebook_id,
-            view="chat",
-            conversation_id=msg.conversation_id,
+            view="notes",
             message=f"Saved message to Notes as '{saved.title}'.",
-            oob=True,
         )

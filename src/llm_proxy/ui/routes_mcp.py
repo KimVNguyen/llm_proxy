@@ -1,7 +1,10 @@
 """HTMX UI routes for MCP tool server registration, discovery sync, and deletion."""
 
+import asyncio
+import logging
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -49,6 +52,58 @@ def register_mcp_routes(
     mount_path: str,
 ) -> None:
     """Register MCP Tools management partial routes on the UI router."""
+    logger = logging.getLogger(__name__)
+
+    def _schedule_mcp_auto_sync(request: Request, server_name: str) -> None:
+        http_client = getattr(request.app.state, "http_client", None)
+        if http_client is None or getattr(http_client, "is_closed", False):
+            return
+        sync_tasks: set[asyncio.Task[None]] | None = getattr(
+            request.app.state, "mcp_sync_tasks", None
+        )
+        if sync_tasks is None:
+            sync_tasks = set()
+            request.app.state.mcp_sync_tasks = sync_tasks
+        if len(sync_tasks) >= 16:
+            return
+
+        async def _auto_sync() -> None:
+            try:
+                if getattr(http_client, "is_closed", False):
+                    return
+                server = await db.get_mcp_server(server_name)
+                if server is None or not server.enabled:
+                    return
+                api_key = (
+                    await db.get_mcp_server_api_key(server_name) if server.has_api_key else ""
+                )
+                tools = await asyncio.wait_for(
+                    list_mcp_tools(
+                        server,
+                        api_key=api_key,
+                        http_client=http_client,
+                        timeout_seconds=min(settings.mcp_tool_timeout_seconds, 5.0),
+                        allow_stdio=settings.mcp_allow_stdio,
+                    ),
+                    timeout=5.5,
+                )
+                await db.set_mcp_server_tools(server_name, tools)
+            except (
+                McpClientError,
+                httpx.HTTPError,
+                TimeoutError,
+                RuntimeError,
+                OSError,
+            ) as exc:
+                logger.debug(
+                    "Background MCP auto-sync skipped for %s: %s",
+                    server_name,
+                    type(exc).__name__,
+                )
+
+        task = asyncio.create_task(_auto_sync())
+        sync_tasks.add(task)
+        task.add_done_callback(sync_tasks.discard)
 
     async def _render_panel(
         request: Request,
@@ -126,6 +181,8 @@ def register_mcp_routes(
             target=server_name,
             detail=f"transport={transport}",
         )
+        if payload.enabled:
+            _schedule_mcp_auto_sync(request, server_name)
         return await _render_panel(request, message=f"Saved MCP server '{server_name}'.")
 
     @router.post("/partials/mcp/{server_name}/sync", response_class=HTMLResponse)

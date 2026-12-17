@@ -3111,3 +3111,282 @@ async def test_chat_runner_approval_feedback_back_and_forth_and_persists_cards(
         assert reload_r.status_code == 200
         assert "chat-approval-card" in reload_r.text
         assert "Make it a bullet point instead" in reload_r.text
+
+
+@respx.mock
+async def test_chat_runner_releases_gpu_slot_while_awaiting_tool_approval(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Pausing on human tool approval releases NodeQueue slot while keeping the power lease active."""
+    from llm_proxy.dispatch import get_node_queue
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Slot Check NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="NoteDoc",
+            content="Old line.",
+            source_type="markdown",
+        ),
+    )
+    await fake_db.upsert_instance(
+        "inst-slot",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="gemma-4",
+            llm_base_url="http://192.168.1.164:8000",
+            max_active=1,
+            max_queued=0,
+        ),
+    )
+
+    turn_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal turn_calls
+        turn_calls += 1
+        if turn_calls == 1:
+            tc = {
+                "index": 0,
+                "id": "call_slot_patch",
+                "type": "function",
+                "function": {
+                    "name": "patch_notebook_source",
+                    "arguments": json.dumps(
+                        {
+                            "source_id": src.id,
+                            "old_text": "Old line.",
+                            "new_text": "New line.",
+                        }
+                    ),
+                },
+            }
+            sse = (
+                f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        sse = (
+            'data: {"choices":[{"delta":{"content":"Done after approval."},"finish_reason":"stop"}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+    respx.post("http://192.168.1.164:8000/v1/chat/completions").mock(side_effect=handler)
+    app = create_app(
+        settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        mount_ui_app=True,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"HX-Request": "true"},
+    ) as client:
+        app.state.http_client = upstream
+        slot_was_free_during_wait = False
+        leases_held_during_wait = 0
+
+        async def _verify_slot_and_approve() -> None:
+            nonlocal slot_was_free_during_wait, leases_held_during_wait
+            for _ in range(100):
+                approvals = getattr(app.state.chat_manager, "_approvals", {})
+                for aid, item in list(approvals.items()):
+                    if not item.event.is_set():
+                        nq = get_node_queue(app.state, "instance:inst-slot", 1, 0)
+                        leases_held_during_wait = await fake_db.count_active_leases("gpu-1")
+                        async with nq.acquire():
+                            slot_was_free_during_wait = True
+                        r = await client.post(
+                            f"/ui/chat/tool-approval/{aid}",
+                            data={"decision": "approve"},
+                        )
+                        assert r.status_code == 200
+                        return
+                await asyncio.sleep(0.02)
+
+        approver = asyncio.create_task(_verify_slot_and_approve())
+        resp = await client.post(
+            "/ui/chat/send",
+            data={
+                "model": "gemma-4",
+                "message": "Edit NoteDoc",
+                "notebook_id": str(nb.id),
+                "fast_write_finish": "",
+            },
+        )
+        await approver
+        assert resp.status_code == 200
+        assert "Done after approval." in resp.text
+
+    assert slot_was_free_during_wait is True
+    assert leases_held_during_wait >= 1
+    assert await fake_db.count_active_leases("gpu-1") == 0
+    updated_src = await fake_db.get_notebook_source(nb.id, src.id)
+    assert updated_src is not None and updated_src.content == "New line."
+
+
+@respx.mock
+async def test_approved_patch_reuses_prevalidated_preview_without_extra_source_read(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """patch_notebook_source fetches source once for prevalidate+preview and skips duplicate read."""
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Single-Pass NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="Doc",
+            content="Alpha\nBeta\nGamma",
+            source_type="markdown",
+        ),
+    )
+    await fake_db.upsert_instance(
+        "inst-pass",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="gemma-4",
+            llm_base_url="http://192.168.1.165:8000",
+        ),
+    )
+
+    turn = 0
+
+    def llm_handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal turn
+        turn += 1
+        tc = {
+            "index": 0,
+            "id": "call_sp",
+            "type": "function",
+            "function": {
+                "name": "patch_notebook_source",
+                "arguments": json.dumps(
+                    {
+                        "source_id": src.id,
+                        "old_text": "Beta",
+                        "new_text": "Beta v2",
+                    }
+                ),
+            },
+        }
+        sse = (
+            f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+    respx.post("http://192.168.1.165:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    get_src_calls = 0
+    orig_get_source = fake_db.get_notebook_source
+
+    async def _counting_get_source(nid: int, sid: int):
+        nonlocal get_src_calls
+        get_src_calls += 1
+        return await orig_get_source(nid, sid)
+
+    fake_db.get_notebook_source = _counting_get_source  # type: ignore[method-assign]
+
+    app = create_app(
+        settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        mount_ui_app=True,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"HX-Request": "true"},
+    ) as client:
+        app.state.http_client = upstream
+
+        async def _approve() -> None:
+            for _ in range(100):
+                for aid, item in list(getattr(app.state.chat_manager, "_approvals", {}).items()):
+                    if not item.event.is_set():
+                        await client.post(
+                            f"/ui/chat/tool-approval/{aid}",
+                            data={"decision": "approve"},
+                        )
+                        return
+                await asyncio.sleep(0.02)
+
+        approver = asyncio.create_task(_approve())
+        resp = await client.post(
+            "/ui/chat/send",
+            data={
+                "model": "gemma-4",
+                "message": "Update Doc",
+                "notebook_id": str(nb.id),
+                "fast_write_finish": "on",
+            },
+        )
+        await approver
+        assert resp.status_code == 200
+        assert "event: tool_approval" in resp.text
+        assert "-Beta" in resp.text
+        assert "+Beta v2" in resp.text
+
+    # 1 read for prepare_notebook_source_patch (prevalidate+preview), plus patch_notebook_source_tool
+    # + update_notebook_source inside FakeDatabase; strictly fewer than the old prevalidate+preview+patch chain.
+    assert get_src_calls <= 3
+    updated = await orig_get_source(nb.id, src.id)
+    assert updated is not None and "Beta v2" in updated.content
+
+
+async def test_build_openai_tools_for_servers_skips_api_key_lookup_when_absent(
+    fake_db: FakeDatabase,
+) -> None:
+    """build_openai_tools_for_servers resolves servers concurrently and skips empty API key fetches."""
+    from llm_proxy.models import McpServerUpsertRequest
+    from llm_proxy.ui.mcp_tools import build_openai_tools_for_servers
+
+    await fake_db.upsert_mcp_server(
+        "srv-no-key",
+        McpServerUpsertRequest(
+            transport="streamable_http",
+            base_url="http://192.168.1.50:8080/mcp",
+            enabled=True,
+        ),
+    )
+    await fake_db.set_mcp_server_tools(
+        "srv-no-key", [{"name": "ping", "description": "Ping", "inputSchema": {"type": "object"}}]
+    )
+    await fake_db.upsert_mcp_server(
+        "srv-with-key",
+        McpServerUpsertRequest(
+            transport="streamable_http",
+            base_url="http://192.168.1.51:8080/mcp",
+            enabled=True,
+            api_key="tok-123",
+        ),
+    )
+    await fake_db.set_mcp_server_tools(
+        "srv-with-key",
+        [{"name": "query", "description": "Query", "inputSchema": {"type": "object"}}],
+    )
+
+    key_lookups: list[str] = []
+    orig_get_key = fake_db.get_mcp_server_api_key
+
+    async def _counting_get_key(name: str) -> str:
+        key_lookups.append(name)
+        return await orig_get_key(name)
+
+    fake_db.get_mcp_server_api_key = _counting_get_key  # type: ignore[method-assign]
+
+    tools, registry = await build_openai_tools_for_servers(
+        fake_db, ["srv-no-key", "srv-with-key", "srv-no-key"]
+    )
+    assert len(tools) == 2
+    assert key_lookups == ["srv-with-key"]
+    assert registry["srv-no-key__ping"][2] == ""
+    assert registry["srv-with-key__query"][2] == "tok-123"

@@ -754,3 +754,104 @@ async def test_bdd_save_assistant_message_directly_to_notebook_note(
         assert missing.status_code == 200
         assert 'class="alert alert-error"' in missing.text
         assert len(await fake_db.list_notebook_notes(nb.id)) == 1
+
+
+@respx.mock
+async def test_notebook_right_sidebar_targeted_swaps_and_studio_model_wiring(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Source/note actions swap only #notebook-right-sidebar and Studio reads enabled sources once."""
+    await fake_db.upsert_instance(
+        "studio-vllm",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Targeted Swap NB"))
+    conv = await fake_db.create_conversation(
+        title="Active Thread", model="qwen-32b", notebook_id=nb.id
+    )
+    asst_msg = await fake_db.add_chat_message(
+        conv.id,
+        role="assistant",
+        content="Draft takeaway for note",
+        model="qwen-32b",
+    )
+
+    list_source_calls = 0
+    orig_list_sources = fake_db.list_notebook_sources
+
+    async def _counting_list_sources(notebook_id: int):
+        nonlocal list_source_calls
+        list_source_calls += 1
+        return await orig_list_sources(notebook_id)
+
+    fake_db.list_notebook_sources = _counting_list_sources  # type: ignore[method-assign]
+
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Concise summary [1]."}}]},
+        )
+    )
+
+    app = create_app(
+        settings=test_settings,
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        mount_ui_app=True,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"HX-Request": "true"},
+    ) as client:
+        app.state.http_client = upstream
+
+        panel_r = await client.get(f"/ui/partials/notebooks?notebook_id={nb.id}&view=notes")
+        assert panel_r.status_code == 200
+        assert 'hx-include="#chat_model"' in panel_r.text
+        assert 'hx-target="#notebook-right-sidebar"' in panel_r.text
+
+        add_src_r = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources",
+            data={"title": "Spec", "document_text": "Grounded content"},
+        )
+        assert add_src_r.status_code == 200
+        assert 'id="notebook-right-sidebar"' in add_src_r.text
+        assert 'id="chat-form"' not in add_src_r.text
+        assert 'id="chat-messages"' not in add_src_r.text
+        assert 'data-right-open="true"' in add_src_r.text
+        assert 'data-right-tab="sources"' in add_src_r.text
+
+        src_id = (await orig_list_sources(nb.id))[0].id
+        tog_r = await client.post(f"/ui/partials/notebooks/{nb.id}/sources/{src_id}/toggle")
+        assert tog_r.status_code == 200
+        assert 'id="chat-form"' not in tog_r.text
+        await client.post(f"/ui/partials/notebooks/{nb.id}/sources/{src_id}/toggle")
+
+        save_msg_note_r = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/notes/from-message/{asst_msg.id}"
+        )
+        assert save_msg_note_r.status_code == 200
+        assert 'id="notebook-right-sidebar"' in save_msg_note_r.text
+        assert 'data-right-tab="notes"' in save_msg_note_r.text
+        assert 'id="chat-form"' not in save_msg_note_r.text
+
+        list_source_calls = 0
+        gen_r = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/notes/generate",
+            data={"note_type": "summary", "model": "qwen-32b"},
+        )
+        assert gen_r.status_code == 200
+        assert 'id="notebook-right-sidebar"' in gen_r.text
+        assert 'id="chat-form"' not in gen_r.text
+        # One call inside generate_notebook_note_partial (passed into select_notebook_studio_context),
+        # plus one inside _render_right_sidebar (never twice before LLM call).
+        assert list_source_calls == 2

@@ -71,6 +71,21 @@ class RequestsRepositoryMixin:
                 await cur.execute(sql, (request_id,))
             await conn.commit()
 
+    async def claim_queued_request(self, request_id: int) -> bool:
+        """Atomically transition a queued/waking request to running; return False if cancelled/terminal."""
+        sql = """
+        UPDATE llm_requests
+        SET status = 'running'
+        WHERE id = %s AND status IN ('queued', 'waking')
+        RETURNING id
+        """
+        async with self._require_pool().connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(sql, (request_id,))
+                row = await cur.fetchone()
+            await conn.commit()
+        return row is not None
+
     async def complete_request(
         self,
         request_id: int,

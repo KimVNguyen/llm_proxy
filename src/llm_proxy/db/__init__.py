@@ -46,7 +46,12 @@ class Database(
         if self.pool is None:
             if not self.database_url:
                 raise RuntimeError("database_url is required to open Database pool")
-            self.pool = AsyncConnectionPool(conninfo=self.database_url, open=False)
+            self.pool = AsyncConnectionPool(
+                conninfo=self.database_url,
+                min_size=2,
+                max_size=20,
+                open=False,
+            )
         await self.pool.open()
 
     async def close(self) -> None:
