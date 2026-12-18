@@ -3452,6 +3452,12 @@ body.vscode-workbench .main-content {
   background: var(--bg);
 }
 
+body.vscode-workbench .main-content > .page-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .vscode-statusbar {
   height: var(--vscode-statusbar-h);
   min-height: var(--vscode-statusbar-h);

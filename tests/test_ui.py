@@ -3799,3 +3799,8 @@ async def test_settings_processing_queues_lists_and_controls_jobs(
         retry_resp = await client.post("/ui/partials/queues/102/retry")
         assert retry_resp.status_code == 200
         assert fake_db.queue_jobs[1].status == "todo"
+
+        css_resp = await client.get("/ui/static/ui.css")
+        assert css_resp.status_code == 200
+        assert "body.vscode-workbench .main-content > .page-panel" in css_resp.text
+        assert "overflow-y: auto" in css_resp.text

@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added automatic inline Monaco diff preview scrolled to the first changed hunk with a floating bottom-center **`Keep` | `Undo` | `1 of N ↑ ↓`** review bar (`#copilot-editor-review-bar`) synced across editor, tray, and chat card decisions.
 
 ### Fixed
+- **Settings & Processing Queues Scroll (`ui.css`):**
+  - Added `flex: 1 1 auto; min-height: 0; overflow-y: auto` on `body.vscode-workbench .main-content > .page-panel` so **Processing Queues** and all Settings sections scroll cleanly inside the workbench shell.
 - **Open Source/Note from Settings or Chat (`ui_monaco.js`):**
   - Clicking a Source or Note in the left Explorer sidebar while viewing Settings or standalone Chat now automatically loads the Notebook workspace into `#tab-content` via `ensureNotebookWorkspace()` before opening the Monaco editor tab.
 - **Notebook Smart Indexing Fallback on Multi-Model Instances & Thinking Models (`notebooks_rag.py`):**
