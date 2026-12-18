@@ -182,3 +182,17 @@ def test_chat_send_with_workspace_id_enables_coding_tools(
     tools = captured.get("builtin_tools") or []
     assert "files" in tools
     assert "terminal" in tools
+
+
+def test_workspace_agent_defaults_to_first_strata_model() -> None:
+    """pick_default_strata_model chooses the first Strata model option."""
+    from llm_proxy.ui.routes_workspaces import pick_default_strata_model
+
+    opts = [
+        {"id": "bosgame::gemma-4", "label": "gemma-4 (bosgame)"},
+        {"id": "strata::qwen4-35b-a3b", "label": "qwen4-35b-a3b (strata)"},
+        {"id": "strata::qwen4-9b", "label": "qwen4-9b (strata)"},
+    ]
+    assert pick_default_strata_model(opts) == "strata::qwen4-35b-a3b"
+    assert pick_default_strata_model([opts[0]]) == "bosgame::gemma-4"
+    assert pick_default_strata_model([]) == ""

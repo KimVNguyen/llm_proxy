@@ -181,6 +181,16 @@ async def _require_workspace_dir(
     return ws, _resolve_workspace_dir(ws.root_path, settings)
 
 
+def pick_default_strata_model(model_options: list[dict[str, str]]) -> str:
+    """Return the option id of the first Strata model, or the first option if none match."""
+    for opt in model_options:
+        oid = str(opt.get("id") or "")
+        label = str(opt.get("label") or "")
+        if "strata" in oid.lower() or "strata" in label.lower():
+            return oid
+    return str(model_options[0].get("id") or "") if model_options else ""
+
+
 def register_workspace_routes(
     router: APIRouter,
     *,
@@ -206,11 +216,13 @@ def register_workspace_routes(
             status_cache=status_cache,
             settings=settings,
         )
+        model_options = chat_ctx.get("model_options", [])
         return {
             "workspaces": workspaces,
             "active_workspace_id": workspace_id,
             "show_create_form": bool(new),
-            "model_options": chat_ctx.get("model_options", []),
+            "model_options": model_options,
+            "default_agent_model": pick_default_strata_model(model_options),
             "builtin_tool_options": chat_ctx.get("builtin_tool_options", []),
             "agent_allow_terminal": settings.agent_allow_terminal,
             "mount_path": mount_path,

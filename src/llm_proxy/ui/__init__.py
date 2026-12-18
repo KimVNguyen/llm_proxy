@@ -273,6 +273,8 @@ def mount_ui(
                 )
             )
         elif active_tab == "workspace":
+            from llm_proxy.ui.routes_workspaces import pick_default_strata_model
+
             ws_ctx, sb_ctx = await asyncio.gather(
                 build_chat_context(
                     db,
@@ -286,6 +288,9 @@ def mount_ui(
             context.update(ws_ctx)
             context.update(sb_ctx)
             context["active_tab"] = "workspace"
+            context["default_agent_model"] = pick_default_strata_model(
+                ws_ctx.get("model_options", [])
+            )
             context["agent_allow_terminal"] = settings.agent_allow_terminal
             context["workspaces"] = sb_ctx.get("workspaces", [])
         return templates.TemplateResponse(
