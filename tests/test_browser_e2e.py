@@ -1466,3 +1466,111 @@ async def test_playwright_notebook_monaco_workbench_tabs_splitters_and_chat(
                     assert console_errors == []
                 finally:
                     await browser.close()
+
+
+@pytest.mark.e2e
+async def test_playwright_notebook_collapsible_tree_inline_diff_and_piecemeal_commit(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Chromium E2E: collapsible Sources/Notes tree, inline diff, and piecemeal hunk commit."""
+    from playwright.async_api import async_playwright
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Piecemeal NB"))
+    initial_lines = [
+        "# Section 1",
+        "Line 2 unchanged",
+        "Line 3 unchanged",
+        "Line 4 unchanged",
+        "Line 5 unchanged",
+        "Line 6 unchanged",
+        "Line 7 unchanged",
+        "Line 8 unchanged",
+        "# Section 2",
+        "Line 10 unchanged",
+    ]
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="chapters.md",
+            content="\n".join(initial_lines),
+            source_type="markdown",
+        ),
+    )
+
+    ui_settings = test_settings.model_copy(update={"ui_require_auth": False})
+    async with httpx.AsyncClient() as upstream:
+        with _running_isolated_server(
+            settings=ui_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            batch_enqueue=fake_batch_enqueue,
+            http_client=upstream,
+        ) as base_url:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                context = await browser.new_context(viewport={"width": 1440, "height": 900})
+                page = await context.new_page()
+                page_errors: list[str] = []
+                page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                try:
+                    await page.goto(
+                        f"{base_url}/ui/?tab=notebooks&notebook_id={nb.id}&view=sources",
+                        wait_until="networkidle",
+                    )
+
+                    # Collapsible Sources and Notes tree groups exist in Explorer
+                    await page.wait_for_selector("details.notebook-tree-group summary:has-text('Sources (1)')")
+                    await page.wait_for_selector("details.notebook-tree-group summary:has-text('Notes (0)')")
+
+                    # Open source in middle Monaco editor
+                    await page.click(f'[data-open-source="{src.id}"]')
+                    await page.wait_for_function(
+                        "() => Boolean(window.monaco && window.monaco.editor && window.monaco.editor.getEditors().length > 0)",
+                        timeout=10000,
+                    )
+
+                    # Edit two separated hunks (line 1 and line 10)
+                    await page.evaluate(
+                        """() => {
+                            const ed = window.monaco.editor.getEditors()[0];
+                            const lines = ed.getValue().split('\\n');
+                            lines[0] = '# Section 1 (Edited)';
+                            lines[9] = 'Line 10 edited';
+                            ed.getModel().setValue(lines.join('\\n'));
+                        }"""
+                    )
+
+                    # Toggle Inline Diff and wait for piecemeal hunk commit buttons
+                    await page.click("#notebook-editor-diff-btn")
+                    await page.wait_for_selector('#notebook-editor-hunks-bar [data-commit-hunk="0"]', timeout=5000)
+                    await page.wait_for_selector('#notebook-editor-hunks-bar [data-commit-hunk="1"]', timeout=5000)
+
+                    # Commit ONLY Hunk 1 (index 0)
+                    await page.click('#notebook-editor-hunks-bar [data-commit-hunk="0"]')
+                    await page.wait_for_function(
+                        "() => document.querySelectorAll('#notebook-editor-hunks-bar [data-commit-hunk]').length === 1",
+                        timeout=5000,
+                    )
+
+                    mid_src = await fake_db.get_notebook_source(nb.id, src.id)
+                    assert mid_src is not None
+                    assert "# Section 1 (Edited)" in mid_src.content
+                    assert "Line 10 edited" not in mid_src.content
+                    assert "Line 10 unchanged" in mid_src.content
+
+                    # Tab remains dirty with Hunk 2 still uncommitted; Commit All persists Hunk 2
+                    await page.click("#notebook-editor-save-btn")
+                    await page.wait_for_function(
+                        f"() => !document.querySelector('#notebook-editor-tabs [data-tab-source-id=\"{src.id}\"]').classList.contains('dirty')",
+                        timeout=5000,
+                    )
+                    final_src = await fake_db.get_notebook_source(nb.id, src.id)
+                    assert final_src is not None
+                    assert "# Section 1 (Edited)" in final_src.content
+                    assert "Line 10 edited" in final_src.content
+                    assert page_errors == []
+                finally:
+                    await browser.close()

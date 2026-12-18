@@ -976,3 +976,5 @@ async def test_notebook_workbench_layout_has_explorer_editor_splitters_and_activ
         assert 'role="separator"' in html
         assert 'id="chat_active_source_id"' in html
         assert f'data-open-source="{src.id}"' in html
+        assert 'class="notebook-tree-group"' in html
+        assert 'id="notebook-editor-hunks-bar"' in html

@@ -125,7 +125,8 @@
   function syncActiveInputs() {
     var activeInput = document.getElementById("chat_active_source_id");
     if (activeInput) {
-      activeInput.value = state.activeId ? String(state.activeId) : "";
+      var activeTab = state.activeId ? state.tabs.get(state.activeId) : null;
+      activeInput.value = activeTab && !activeTab.isNote ? String(state.activeId) : "";
     }
     document.querySelectorAll(".notebook-explorer-row").forEach(function (row) {
       var sid = row.getAttribute("data-source-row-id");
@@ -272,6 +273,98 @@
     });
   }
 
+  function applyLineChangeToBase(baseText, modifiedText, change) {
+    var origLines = String(baseText || "").split("\n");
+    var modLines = String(modifiedText || "").split("\n");
+    var oStart = change.originalEndLineNumber === 0
+      ? change.originalStartLineNumber
+      : change.originalStartLineNumber - 1;
+    var oCount = change.originalEndLineNumber === 0
+      ? 0
+      : change.originalEndLineNumber - change.originalStartLineNumber + 1;
+    var replacement = change.modifiedEndLineNumber === 0
+      ? []
+      : modLines.slice(change.modifiedStartLineNumber - 1, change.modifiedEndLineNumber);
+    var out = origLines.slice();
+    out.splice(oStart, oCount, ...replacement);
+    return out.join("\n");
+  }
+
+  function revertLineChangeInModified(baseText, modifiedText, change) {
+    var origLines = String(baseText || "").split("\n");
+    var modLines = String(modifiedText || "").split("\n");
+    var mStart = change.modifiedEndLineNumber === 0
+      ? change.modifiedStartLineNumber
+      : change.modifiedStartLineNumber - 1;
+    var mCount = change.modifiedEndLineNumber === 0
+      ? 0
+      : change.modifiedEndLineNumber - change.modifiedStartLineNumber + 1;
+    var origSlice = change.originalEndLineNumber === 0
+      ? []
+      : origLines.slice(change.originalStartLineNumber - 1, change.originalEndLineNumber);
+    var out = modLines.slice();
+    out.splice(mStart, mCount, ...origSlice);
+    return out.join("\n");
+  }
+
+  function renderHunksBar() {
+    var bar = document.getElementById("notebook-editor-hunks-bar");
+    if (!bar) return;
+    var tab = state.activeId ? state.tabs.get(state.activeId) : null;
+    if (!tab || tab.isNote || state.mode !== "diff" || !state.diffEditor) {
+      bar.hidden = true;
+      bar.textContent = "";
+      return;
+    }
+    var changes = state.diffEditor.getLineChanges() || [];
+    bar.textContent = "";
+    if (!changes.length) {
+      bar.hidden = false;
+      var cleanMsg = document.createElement("span");
+      cleanMsg.className = "muted";
+      cleanMsg.textContent = "No uncommitted inline diff hunks.";
+      bar.appendChild(cleanMsg);
+      return;
+    }
+    bar.hidden = false;
+    var label = document.createElement("span");
+    label.className = "muted";
+    label.textContent = "Piecemeal (" + changes.length + " hunks):";
+    bar.appendChild(label);
+
+    changes.forEach(function (ch, idx) {
+      var pill = document.createElement("span");
+      pill.className = "notebook-hunk-pill";
+      var startL = ch.modifiedStartLineNumber || ch.originalStartLineNumber || 1;
+      var endL = ch.modifiedEndLineNumber || ch.originalEndLineNumber || startL;
+      var txt = document.createElement("span");
+      txt.textContent = "Hunk " + (idx + 1) + " (L" + startL + (endL > startL ? "-" + endL : "") + ")";
+      pill.appendChild(txt);
+
+      var commitBtn = document.createElement("button");
+      commitBtn.type = "button";
+      commitBtn.className = "btn btn-primary btn-sm";
+      commitBtn.setAttribute("data-commit-hunk", String(idx));
+      commitBtn.textContent = "Commit";
+      commitBtn.addEventListener("click", function () {
+        commitSingleHunk(idx);
+      });
+      pill.appendChild(commitBtn);
+
+      var revertBtn = document.createElement("button");
+      revertBtn.type = "button";
+      revertBtn.className = "btn btn-secondary btn-sm";
+      revertBtn.setAttribute("data-revert-hunk", String(idx));
+      revertBtn.textContent = "Revert";
+      revertBtn.addEventListener("click", function () {
+        revertSingleHunk(idx);
+      });
+      pill.appendChild(revertBtn);
+
+      bar.appendChild(pill);
+    });
+  }
+
   function renderStageMode() {
     var editorHost = document.getElementById("monaco-editor-host");
     var diffHost = document.getElementById("monaco-diff-host");
@@ -282,6 +375,10 @@
     editorHost.hidden = state.mode !== "edit";
     diffHost.hidden = state.mode !== "diff";
     prevHost.hidden = state.mode !== "preview";
+
+    if (state.editor && tab) {
+      state.editor.updateOptions({ readOnly: Boolean(tab.isNote) });
+    }
 
     if (state.mode === "preview" && tab) {
       var md = tab.model ? tab.model.getValue() : "";
@@ -295,9 +392,21 @@
         state.diffEditor = window.monaco.editor.createDiffEditor(diffHost, {
           theme: "llm-proxy-vs-dark",
           automaticLayout: false,
-          readOnly: true,
-          renderSideBySide: true,
+          readOnly: Boolean(tab.isNote),
+          originalEditable: false,
+          renderSideBySide: false,
         });
+        state.diffEditor.onDidUpdateDiff(function () {
+          renderHunksBar();
+        });
+        var modEd = state.diffEditor.getModifiedEditor();
+        if (modEd && window.monaco.KeyMod && window.monaco.KeyCode) {
+          modEd.addCommand(window.monaco.KeyMod.CtrlCmd | window.monaco.KeyCode.KeyS, function () {
+            saveActiveSourceTab();
+          });
+        }
+      } else {
+        state.diffEditor.updateOptions({ readOnly: Boolean(tab.isNote) });
       }
       if (state.diffOriginalModel) {
         state.diffOriginalModel.dispose();
@@ -313,6 +422,7 @@
       });
     }
     renderToolbar();
+    renderHunksBar();
     renderChunksDrawer();
     window.requestAnimationFrame(layoutMonaco);
   }
@@ -449,18 +559,9 @@
     saveTabLayout();
   }
 
-  function saveActiveSourceTab() {
-    var panel = document.getElementById("notebooks-panel");
-    var tab = state.activeId ? state.tabs.get(state.activeId) : null;
-    if (!panel || !tab || !tab.model) return Promise.resolve();
-    var nbId = panel.dataset.notebookId;
-    var titleInput = document.getElementById("notebook-editor-title-input");
-    var nextTitle = titleInput ? titleInput.value.trim() : tab.title;
-    if (!nextTitle) nextTitle = tab.title;
-    var nextContent = tab.model.getValue();
+  function postSaveSource(nbId, tab, nextTitle, nextContent, keepRemainingModelEdits) {
     var statusText = document.getElementById("notebook-editor-status-text");
     if (statusText) statusText.textContent = "Saving\u2026";
-
     var saveUrl =
       getMountPath() +
       "/notebooks/" +
@@ -503,12 +604,15 @@
         tab.title = d.title || nextTitle;
         tab.savedContent = nextContent;
         tab.savedSha256 = d.content_sha256 || tab.savedSha256;
-        tab.dirty = false;
+        tab.dirty = keepRemainingModelEdits && tab.model ? tab.model.getValue() !== tab.savedContent : false;
         tab.conflictContent = null;
         tab.conflictSha256 = null;
+        if (state.mode === "diff" && state.diffOriginalModel) {
+          state.diffOriginalModel.setValue(tab.savedContent);
+        }
         renderTabs();
         renderToolbar();
-        // Refresh Explorer list row metadata cleanly via existing sidebar partial
+        renderHunksBar();
         if (window.htmx) {
           window.htmx.ajax(
             "GET",
@@ -520,6 +624,81 @@
       .catch(function () {
         if (statusText) statusText.textContent = "Save failed";
       });
+  }
+
+  function saveActiveSourceTab() {
+    var panel = document.getElementById("notebooks-panel");
+    var tab = state.activeId ? state.tabs.get(state.activeId) : null;
+    if (!panel || !tab || !tab.model || tab.isNote) return Promise.resolve();
+    var nbId = panel.dataset.notebookId;
+    var titleInput = document.getElementById("notebook-editor-title-input");
+    var nextTitle = titleInput ? titleInput.value.trim() : tab.title;
+    if (!nextTitle) nextTitle = tab.title;
+    return postSaveSource(nbId, tab, nextTitle, tab.model.getValue(), false);
+  }
+
+  function commitSingleHunk(hunkIdx) {
+    var panel = document.getElementById("notebooks-panel");
+    var tab = state.activeId ? state.tabs.get(state.activeId) : null;
+    if (!panel || !tab || !tab.model || tab.isNote || !state.diffEditor) return Promise.resolve();
+    var changes = state.diffEditor.getLineChanges() || [];
+    var ch = changes[hunkIdx];
+    if (!ch) return Promise.resolve();
+    var baseText =
+      tab.conflictContent !== null && tab.conflictContent !== undefined
+        ? tab.conflictContent
+        : tab.savedContent;
+    var nextSaved = applyLineChangeToBase(baseText, tab.model.getValue(), ch);
+    return postSaveSource(panel.dataset.notebookId, tab, tab.title, nextSaved, true);
+  }
+
+  function revertSingleHunk(hunkIdx) {
+    var tab = state.activeId ? state.tabs.get(state.activeId) : null;
+    if (!tab || !tab.model || tab.isNote || !state.diffEditor) return;
+    var changes = state.diffEditor.getLineChanges() || [];
+    var ch = changes[hunkIdx];
+    if (!ch) return;
+    var baseText =
+      tab.conflictContent !== null && tab.conflictContent !== undefined
+        ? tab.conflictContent
+        : tab.savedContent;
+    var nextMod = revertLineChangeInModified(baseText, tab.model.getValue(), ch);
+    tab.model.setValue(nextMod);
+  }
+
+  function openNoteTab(noteId, title, content) {
+    var panel = document.getElementById("notebooks-panel");
+    if (!panel) return Promise.resolve();
+    var key = "note:" + String(noteId);
+    if (state.tabs.has(key)) {
+      activateSourceTab(key);
+      return Promise.resolve();
+    }
+    return ensureMonacoLoaded().then(function (monaco) {
+      if (!document.getElementById("notebooks-panel")) return;
+      ensureEditorMounted(monaco);
+      if (state.tabs.has(key)) {
+        activateSourceTab(key);
+        return;
+      }
+      var model = monaco.editor.createModel(content || "", "markdown");
+      state.tabs.set(key, {
+        id: key,
+        isNote: true,
+        title: title || "Note",
+        language: "markdown",
+        model: model,
+        viewState: null,
+        savedContent: content || "",
+        savedSha256: "",
+        dirty: false,
+        chunks: [],
+        conflictContent: null,
+        conflictSha256: null,
+      });
+      if (state.tabOrder.indexOf(key) === -1) state.tabOrder.push(key);
+      activateSourceTab(key);
+    });
   }
 
   function handleExternalSourceUpdates(notebookId, sourceIds) {
@@ -718,6 +897,18 @@
     if (openBtn) {
       var sid = openBtn.getAttribute("data-open-source");
       if (sid) openSourceTab(sid);
+      return;
+    }
+    var openNoteBtn = target.closest("[data-open-note]");
+    if (openNoteBtn) {
+      var nid = openNoteBtn.getAttribute("data-open-note");
+      if (nid) {
+        openNoteTab(
+          nid,
+          openNoteBtn.getAttribute("data-note-title") || "Note",
+          openNoteBtn.getAttribute("data-note-content") || ""
+        );
+      }
     }
   });
 

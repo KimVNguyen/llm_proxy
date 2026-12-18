@@ -54,38 +54,81 @@
       <div class="notebook-explorer-header">
         <h2>Explorer ({{ notebook_sources | length }})</h2>
       </div>
-      <details class="notebook-add-source-details"{% if not notebook_sources %} open{% endif %}>
-        <summary class="btn btn-secondary btn-sm">+ Add Source</summary>
-        <form class="stack notebook-add-source-form"
-              hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources"
-              hx-encoding="multipart/form-data"
-              hx-target="#notebook-right-sidebar"
-              hx-swap="outerHTML">
-          <label class="field">
-            <span>Source Title</span>
-            <input type="text" name="title" placeholder="Spec, roadmap, or paper">
-          </label>
-          <label class="field">
-            <span>Upload .md / .txt / .pdf</span>
-            <input type="file" name="file" accept=".md,.markdown,.txt,.rst,.pdf">
-          </label>
-          <label class="field">
-            <span>Or Paste Text</span>
-            <textarea name="document_text" rows="3" placeholder="Paste text or Markdown…"></textarea>
-          </label>
-          <button type="submit" class="btn btn-primary btn-sm">Add Source</button>
-        </form>
+      <details class="notebook-tree-group" open>
+        <summary class="notebook-tree-summary">Sources ({{ notebook_sources | length }})</summary>
+        <div class="notebook-tree-body stack">
+          <details class="notebook-add-source-details"{% if not notebook_sources %} open{% endif %}>
+            <summary class="btn btn-secondary btn-sm">+ Add Source</summary>
+            <form class="stack notebook-add-source-form"
+                  hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources"
+                  hx-encoding="multipart/form-data"
+                  hx-target="#notebook-right-sidebar"
+                  hx-swap="outerHTML">
+              <label class="field">
+                <span>Source Title</span>
+                <input type="text" name="title" placeholder="Spec, roadmap, or paper">
+              </label>
+              <label class="field">
+                <span>Upload .md / .txt / .pdf</span>
+                <input type="file" name="file" accept=".md,.markdown,.txt,.rst,.pdf">
+              </label>
+              <label class="field">
+                <span>Or Paste Text</span>
+                <textarea name="document_text" rows="3" placeholder="Paste text or Markdown…"></textarea>
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">Add Source</button>
+            </form>
+          </details>
+
+          {% if notebook_sources %}
+            <ul class="stack notebook-list notebook-explorer-list">
+              {% for src in notebook_sources %}
+                {{ render_source_row(active_notebook, src, mount_path) }}
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">Add a source to start editing and grounded chat.</p>
+          {% endif %}
+        </div>
       </details>
 
-      {% if notebook_sources %}
-        <ul class="stack notebook-list notebook-explorer-list">
-          {% for src in notebook_sources %}
-            {{ render_source_row(active_notebook, src, mount_path) }}
-          {% endfor %}
-        </ul>
-      {% else %}
-        <p class="muted">Add a source to start editing and grounded chat.</p>
-      {% endif %}
+      <details class="notebook-tree-group" open>
+        <summary class="notebook-tree-summary">Notes ({{ notebook_notes | length }})</summary>
+        <div class="notebook-tree-body stack">
+          {% if notebook_notes %}
+            <ul class="stack notebook-list notebook-explorer-list">
+              {% for note in notebook_notes %}
+              <li class="notebook-source-item notebook-explorer-row" data-note-row-id="{{ note.id }}">
+                <div class="notebook-explorer-main">
+                  <button type="button"
+                          class="notebook-explorer-open-btn"
+                          data-open-note="{{ note.id }}"
+                          data-note-title="{{ note.title }}"
+                          data-note-content="{{ note.content }}"
+                          title="Open note {{ note.title }} in editor">
+                    <span class="notebook-explorer-title">{{ note.title }}</span>
+                    <span class="notebook-explorer-meta">
+                      <span class="badge">{{ note.note_type }}</span>
+                    </span>
+                  </button>
+                </div>
+                <div class="inline-form notebook-explorer-actions">
+                  <button type="button"
+                          class="btn btn-danger btn-sm"
+                          aria-label="Remove note {{ note.title }}"
+                          hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes/{{ note.id }}/delete"
+                          hx-target="#notebook-right-sidebar"
+                          hx-swap="outerHTML"
+                          hx-confirm="Delete note {{ note.title }}?">&times;</button>
+                </div>
+              </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No notes yet. Use Notes &amp; Studio to pin or generate.</p>
+          {% endif %}
+        </div>
+      </details>
       <div id="notebook-source-viewer"></div>
     </section>
 

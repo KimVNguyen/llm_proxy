@@ -2621,6 +2621,57 @@ dialog.modal::backdrop {
   color: var(--text-muted);
 }
 
+.notebook-tree-group {
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 8px;
+}
+
+.notebook-tree-summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  padding: 6px 4px;
+  user-select: none;
+}
+
+.notebook-tree-summary:hover {
+  color: var(--text);
+}
+
+.notebook-tree-body {
+  padding-top: 4px;
+  gap: 8px;
+}
+
+.notebook-editor-hunks-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.notebook-editor-hunks-bar[hidden] {
+  display: none;
+}
+
+.notebook-hunk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+  font-size: 0.76rem;
+}
+
 .notebook-add-source-details {
   border: 1px solid var(--border-subtle);
   border-radius: 8px;

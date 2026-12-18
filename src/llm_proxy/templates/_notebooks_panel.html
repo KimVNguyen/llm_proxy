@@ -235,10 +235,10 @@
         <span id="notebook-editor-status-text" class="muted"></span>
       </div>
       <div class="notebook-editor-actions">
-        <button type="button" id="notebook-editor-diff-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Diff vs saved version">Diff</button>
+        <button type="button" id="notebook-editor-diff-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Inline Diff vs saved version">Inline Diff</button>
         <button type="button" id="notebook-editor-preview-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Markdown Preview">Preview</button>
         <button type="button" id="notebook-editor-chunks-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Indexed Chunks">Chunks</button>
-        <button type="button" id="notebook-editor-save-btn" class="btn btn-primary btn-sm" title="Save (Ctrl+S)">Save</button>
+        <button type="button" id="notebook-editor-save-btn" class="btn btn-primary btn-sm" title="Commit all changes (Ctrl+S)">Save</button>
         <button type="button" id="notebook-editor-close-pane-btn" class="icon-action-btn" title="Close editor pane" aria-label="Close editor pane">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -255,6 +255,7 @@
         <button type="button" id="notebook-editor-dismiss-conflict-btn" class="btn btn-secondary btn-sm">Dismiss</button>
       </div>
     </div>
+    <div id="notebook-editor-hunks-bar" class="notebook-editor-hunks-bar" hidden></div>
     <div class="notebook-editor-stage">
       <div id="monaco-editor-host" class="monaco-editor-host"></div>
       <div id="monaco-diff-host" class="monaco-editor-host" hidden></div>
