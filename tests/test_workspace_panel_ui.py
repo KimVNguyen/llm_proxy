@@ -131,3 +131,54 @@ async def test_workspace_scoped_agent_tools_write_to_project_subdir(
     assert "app.py" in res
     assert (proj_dir / "app.py").read_text(encoding="utf-8") == "print('scoped')\n"
     assert not (tmp_path / "app.py").exists()
+
+
+def test_chat_send_with_workspace_id_enables_coding_tools(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """POST /ui/chat/send with workspace_id auto-enables files+terminal tools scoped to project."""
+    proj_dir = tmp_path / "proj-x"
+    proj_dir.mkdir()
+    db = FakeDatabase()
+    settings = Settings(
+        _env_file=None,
+        ui_require_auth=False,
+        agent_workspace_root=str(tmp_path),
+        agent_allow_terminal=True,
+    )
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=FakePowerManager(db),
+        mount_ui_app=True,
+    )
+    client = TestClient(app)
+    csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
+    ws = client.post(
+        "/ui/api/workspaces",
+        json={"name": "proj-x", "root_path": str(proj_dir), "trust_preset": "balanced"},
+        headers=csrf,
+    ).json()
+
+    captured: dict[str, object] = {}
+
+    async def _fake_run(self, job, **kwargs):  # type: ignore[no-untyped-def]
+        captured.update(kwargs)
+        self.chat_manager.publish(job, "done", {"status": "completed"})
+
+    from llm_proxy.ui.chat_runner import ChatTurnRunner
+
+    monkeypatch.setattr(ChatTurnRunner, "run", _fake_run)
+    resp = client.post(
+        "/ui/chat/send",
+        data={
+            "message": "list files in project",
+            "workspace_id": str(ws["id"]),
+        },
+        headers=csrf,
+    )
+    assert resp.status_code == 200
+    assert captured.get("workspace_root") == str(proj_dir.resolve())
+    tools = captured.get("builtin_tools") or []
+    assert "files" in tools
+    assert "terminal" in tools

@@ -984,14 +984,19 @@
       var tempEl = document.getElementById("chat_temperature");
       var awakeEl = document.getElementById("chat_keep_awake");
       var nbInput = form.querySelector('input[name="notebook_id"]');
+      var wsInput = form.querySelector('input[name="workspace_id"]');
       fd.append("model", modelEl ? modelEl.value : "");
       fd.append("system_prompt", sysEl ? sysEl.value : "");
       fd.append("temperature", tempEl ? tempEl.value : "0.7");
       if (awakeEl && awakeEl.checked) fd.append("keep_awake", "on");
       if (UI.getFastWriteFinishEnabled && UI.getFastWriteFinishEnabled()) fd.append("fast_write_finish", "on");
       if (nbInput && nbInput.value) fd.append("notebook_id", nbInput.value);
+      if (wsInput && wsInput.value) fd.append("workspace_id", wsInput.value);
       form.querySelectorAll('input[name="mcp_servers"]:checked').forEach(function (cb) {
         fd.append("mcp_servers", cb.value);
+      });
+      form.querySelectorAll('input[type="hidden"][name="builtin_tools"]').forEach(function (inp) {
+        if (inp.value) fd.append("builtin_tools", inp.value);
       });
       form.querySelectorAll('input[name="builtin_tools"]:checked').forEach(function (cb) {
         fd.append("builtin_tools", cb.value);

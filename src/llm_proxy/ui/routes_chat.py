@@ -367,12 +367,17 @@ def register_chat_routes(
                 else None
             )
             scoped_ws_root: str | None = None
+            effective_builtin_tools = list(builtin_tools) if builtin_tools else []
             if workspace_id.strip().isdigit() and hasattr(db, "get_workspace"):
                 ws_rec = await db.get_workspace(int(workspace_id.strip()))  # type: ignore[attr-defined]
                 if ws_rec is not None:
                     from llm_proxy.ui.routes_workspaces import _resolve_workspace_dir
 
                     scoped_ws_root = str(_resolve_workspace_dir(ws_rec.root_path, settings))
+                    if "files" not in effective_builtin_tools:
+                        effective_builtin_tools.append("files")
+                    if settings.agent_allow_terminal and "terminal" not in effective_builtin_tools:
+                        effective_builtin_tools.append("terminal")
 
             conv = None
             if conversation_id.strip().isdigit():
@@ -423,7 +428,7 @@ def register_chat_routes(
                 temperature=temp_val,
                 keep_awake=keep_awake is not None,
                 mcp_servers=mcp_servers,
-                builtin_tools=builtin_tools,
+                builtin_tools=effective_builtin_tools or None,
                 notebook_id=conv_notebook_id,
                 active_source_id=parsed_active_source_id,
                 workspace_root=scoped_ws_root,
