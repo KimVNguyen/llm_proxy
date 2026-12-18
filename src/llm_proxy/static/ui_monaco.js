@@ -662,9 +662,53 @@
     if (state.mode === "edit") state.editor.focus();
   }
 
-  function openSourceTab(sourceId) {
+  function resolveSidebarNotebookId(hintEl) {
+    if (hintEl instanceof Element) {
+      var acc = hintEl.closest("[data-notebook-accordion]");
+      if (acc) return acc.getAttribute("data-notebook-accordion") || "";
+    }
     var panel = document.getElementById("notebooks-panel");
-    if (!panel) return Promise.resolve();
+    if (panel && panel.dataset.notebookId) return panel.dataset.notebookId;
+    var activeAcc = document.querySelector(".sidebar-notebook-accordion.is-open[data-notebook-accordion]");
+    return activeAcc ? activeAcc.getAttribute("data-notebook-accordion") || "" : "";
+  }
+
+  function ensureNotebookWorkspace(nbId) {
+    var resolvedNbId = nbId || resolveSidebarNotebookId(null);
+    var panel = document.getElementById("notebooks-panel");
+    if (panel && (!resolvedNbId || String(panel.dataset.notebookId) === String(resolvedNbId))) {
+      return Promise.resolve(panel);
+    }
+    if (!resolvedNbId || !window.htmx) return Promise.resolve(null);
+    var partialUrl = getMountPath() + "/partials/notebooks?notebook_id=" + encodeURIComponent(resolvedNbId);
+    return new Promise(function (resolve) {
+      var settled = false;
+      function done() {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener("htmx:afterSettle", onSettle);
+        resolve(document.getElementById("notebooks-panel"));
+      }
+      function onSettle(ev) {
+        var tgt = ev && ev.detail ? ev.detail.target : null;
+        if (tgt && tgt.id === "tab-content") {
+          done();
+        }
+      }
+      document.addEventListener("htmx:afterSettle", onSettle);
+      window.setTimeout(done, 2500);
+      window.htmx.ajax("GET", partialUrl, { target: "#tab-content", swap: "innerHTML" });
+    });
+  }
+
+  function openSourceTab(sourceId, nbIdHint) {
+    var panel = document.getElementById("notebooks-panel");
+    if (!panel) {
+      return ensureNotebookWorkspace(nbIdHint).then(function (mounted) {
+        if (!mounted) return;
+        return openSourceTab(sourceId, mounted.dataset.notebookId);
+      });
+    }
     var nbId = panel.dataset.notebookId;
     var key = String(sourceId);
     if (state.tabs.has(key)) {
@@ -909,9 +953,14 @@
     tab.model.setValue(nextMod);
   }
 
-  function openNoteTab(noteId, title, content) {
+  function openNoteTab(noteId, title, content, nbIdHint) {
     var panel = document.getElementById("notebooks-panel");
-    if (!panel) return Promise.resolve();
+    if (!panel) {
+      return ensureNotebookWorkspace(nbIdHint).then(function (mounted) {
+        if (!mounted) return;
+        return openNoteTab(noteId, title, content, mounted.dataset.notebookId);
+      });
+    }
     var key = "note:" + String(noteId);
     if (state.tabs.has(key)) {
       activateSourceTab(key);
@@ -1300,7 +1349,7 @@
     var openBtn = target.closest("[data-open-source]");
     if (openBtn) {
       var sid = openBtn.getAttribute("data-open-source");
-      if (sid) openSourceTab(sid);
+      if (sid) openSourceTab(sid, resolveSidebarNotebookId(openBtn));
       return;
     }
     var openNoteBtn = target.closest("[data-open-note]");
@@ -1310,7 +1359,8 @@
         openNoteTab(
           nid,
           openNoteBtn.getAttribute("data-note-title") || "Note",
-          openNoteBtn.getAttribute("data-note-content") || ""
+          openNoteBtn.getAttribute("data-note-content") || "",
+          resolveSidebarNotebookId(openNoteBtn)
         );
       }
     }

@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added automatic inline Monaco diff preview scrolled to the first changed hunk with a floating bottom-center **`Keep` | `Undo` | `1 of N ↑ ↓`** review bar (`#copilot-editor-review-bar`) synced across editor, tray, and chat card decisions.
 
 ### Fixed
+- **Open Source/Note from Settings or Chat (`ui_monaco.js`):**
+  - Clicking a Source or Note in the left Explorer sidebar while viewing Settings or standalone Chat now automatically loads the Notebook workspace into `#tab-content` via `ensureNotebookWorkspace()` before opening the Monaco editor tab.
 - **Notebook Smart Indexing Fallback on Multi-Model Instances & Thinking Models (`notebooks_rag.py`):**
   - Fixed `index_notebook_source_job` to fall back to `instance.model_name` or `instance.models[0]` when `NOTEBOOK_CHUNKING_MODEL` is unset, preventing empty `"model"` requests that caused sources to land in `Fallback` (`failed`) status.
   - Updated `_extract_json_array` to strip `<think>...</think>` blocks before extracting JSON chunk spans and added structured warning logs for upstream HTTP/parse failures.

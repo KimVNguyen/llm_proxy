@@ -3659,3 +3659,23 @@ async def test_quick_open_palette_and_active_file_composer_chip(
         assert cards_js.status_code == 200
         assert "Keep All" in cards_js.text
         assert "Undo All" in cards_js.text
+
+
+async def test_clicking_source_or_note_from_settings_switches_to_notebook_workspace(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Clicking a Source or Note while on Settings/Chat navigates to the Notebook workspace first."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        monaco_js = await client.get("/ui/static/ui_monaco.js")
+        assert monaco_js.status_code == 200
+        assert "ensureNotebookWorkspace" in monaco_js.text
+        assert "/partials/notebooks?notebook_id=" in monaco_js.text
