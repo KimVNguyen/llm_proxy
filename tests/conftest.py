@@ -131,6 +131,8 @@ class FakeDatabase:
         self.notebook_sources: dict[int, list[NotebookSourceRecord]] = {}
         self.notebook_chunks: dict[int, list[NotebookChunkRecord]] = {}
         self.notebook_notes: dict[int, list[NotebookNoteRecord]] = {}
+        self.queue_summaries: list[Any] = []
+        self.queue_jobs: list[Any] = []
         self._next_notebook_id = 1
         self._next_source_id = 1
         self._next_chunk_id = 1
@@ -1356,6 +1358,43 @@ class FakeDatabase:
             return False
         self.notebook_notes[notebook_id] = remaining
         return True
+
+    async def list_queue_summary(self) -> list[Any]:
+        return list(self.queue_summaries)
+
+    async def list_queue_jobs(
+        self,
+        *,
+        queue_name: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[Any]:
+        items = list(self.queue_jobs)
+        if queue_name and queue_name.strip():
+            items = [j for j in items if j.queue_name == queue_name.strip()]
+        if status and status.strip():
+            items = [j for j in items if j.status == status.strip()]
+        return items[max(0, offset) : max(0, offset) + max(1, limit)]
+
+    async def cancel_queue_job(self, job_id: int) -> str | None:
+        for job in self.queue_jobs:
+            if job.id == job_id:
+                if job.status == "todo":
+                    job.status = "cancelled"
+                    return "cancelled"
+                if job.status == "doing":
+                    job.abort_requested = True
+                    return "aborting"
+        return None
+
+    async def retry_queue_job(self, job_id: int) -> bool:
+        for job in self.queue_jobs:
+            if job.id == job_id and job.status in {"failed", "cancelled", "aborted"}:
+                job.status = "todo"
+                job.abort_requested = False
+                return True
+        return False
 
 
 class FakePowerManager:

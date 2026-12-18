@@ -25,6 +25,8 @@ from llm_proxy.models import (
     NotebookSourceCreateRequest,
     NotebookSourceRecord,
     NotebookUpsertRequest,
+    QueueJobRecord,
+    QueueSummary,
     RequestRecord,
 )
 
@@ -327,6 +329,17 @@ class DatabaseProtocol(Protocol):
         detail: str = "",
     ) -> AuditLogEntry: ...
     async def list_audit_events(self, *, limit: int = 100) -> list[AuditLogEntry]: ...
+    async def list_queue_summary(self) -> list[QueueSummary]: ...
+    async def list_queue_jobs(
+        self,
+        *,
+        queue_name: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[QueueJobRecord]: ...
+    async def cancel_queue_job(self, job_id: int) -> str | None: ...
+    async def retry_queue_job(self, job_id: int) -> bool: ...
 
 
 class PowerManagerProtocol(Protocol):

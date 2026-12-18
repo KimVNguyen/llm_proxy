@@ -151,7 +151,8 @@
                     {% endif %}
                   </div>
                 </details>
-                {% set has_indexing_sources = (notebook_sources | selectattr("indexing_status", "in", ["pending", "indexing"]) | list | length) > 0 if notebook_sources is defined else false %}
+                {% set indexing_sources_count = (notebook_sources | selectattr("indexing_status", "in", ["refining", "pending", "indexing"]) | list | length) if notebook_sources is defined else 0 %}
+                {% set has_indexing_sources = indexing_sources_count > 0 %}
                 {% set failed_sources_count = (notebook_sources | selectattr("indexing_status", "equalto", "failed") | list | length) if notebook_sources is defined else 0 %}
                 <details id="sidebar-notebook-sources-menu"
                          class="sidebar-notebook-chats-group"
@@ -170,6 +171,14 @@
                       <span>Sources ({{ notebook_sources | length if notebook_sources is defined else nb.source_count }})</span>
                     </span>
                     <span class="sidebar-tree-folder-actions">
+                      {% if has_indexing_sources %}
+                        <a href="{{ mount_path }}/?tab=settings&amp;section=queues"
+                           class="badge badge-waking sidebar-indexing-pill"
+                           title="{{ indexing_sources_count }} source{{ 's' if indexing_sources_count != 1 else '' }} indexing — view Processing Queues"
+                           hx-get="{{ mount_path }}/partials/settings?section=queues"
+                           hx-target="#tab-content"
+                           hx-push-url="{{ mount_path }}/?tab=settings&amp;section=queues">Indexing ({{ indexing_sources_count }})</a>
+                      {% endif %}
                       {% if failed_sources_count > 0 %}
                         <button type="button"
                                 class="vscode-icon-btn sidebar-tree-quick-add"
@@ -221,7 +230,7 @@
                                   title="Open {{ src.title }} in editor ({{ src.chunk_count }} chunks)">
                             {{ file_icon(src.source_type, 13) }}
                             <span class="vscode-tree-label">{{ src.title }}</span>
-                            {% if idx_status in ('pending', 'indexing') %}
+                            {% if idx_status in ('refining', 'pending', 'indexing') %}
                               <span class="sidebar-tree-status status-indexing badge-waking" title="Smart indexing in progress…">&bull;</span>
                             {% elif idx_status == 'failed' %}
                               <span class="sidebar-tree-status status-fallback badge-sleeping" title="Fallback structural chunks (click ↻ to retry)">!</span>

@@ -11,6 +11,7 @@
         ("nodes", "Nodes & Power"),
         ("requests", "Request Log"),
         ("batch", "Batch Queue"),
+        ("queues", "Processing Queues"),
         ("mcp", "MCP Tools")
       ] %}
         <a href="{{ mount_path }}/?tab=settings&amp;section={{ sec_id }}"
@@ -29,6 +30,8 @@
         {% include "_requests_panel.html" %}
       {% elif cur_section == "batch" %}
         {% include "_batch_panel.html" %}
+      {% elif cur_section == "queues" %}
+        {% include "_queues_panel.html" %}
       {% elif cur_section == "mcp" %}
         {% include "_mcp_panel.html" %}
       {% else %}

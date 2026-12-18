@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Processing Queues Dashboard & Live Sources Indexing Indicator (`db/requests.py`, `routes_logs.py`, `_queues_panel.html`, `_settings_panel.html`, `_sidebar_chats.html`, `_notebook_right_sidebar.html`):**
+  - Added **Settings → Processing Queues** (`/?tab=settings&section=queues`, `GET /ui/partials/queues`, `POST /ui/partials/queues/{job_id}/cancel`, `POST /ui/partials/queues/{job_id}/retry`) to inspect Procrastinate queues (`llm_notebooks`, `llm_batch`), active workers, enriched Notebook/Source targets, status filters, 4s auto-refresh while jobs are active, and job cancel/abort/retry controls.
+  - Fixed `_sidebar_chats.html` to recognize `indexing_status == "refining"` (alongside `pending`/`indexing`) so re-indexing sources display the pulsing `•` indicator, auto-poll every 4s, and show an `Indexing (N)` link to Processing Queues on both the Explorer and right-sidebar Sources screens.
 - **Streamlined Workbench, Quick Open, Inline Creation & Auto-Retry (`worker.py`, `notebooks_rag.py`, `routes_notebooks_notes.py`, `ui.js`, `ui_monaco.js`, `ui_chat_cards.js`):**
   - Added Procrastinate periodic failed-source retry sweep (`llm_proxy.sweep_failed_notebook_sources` every 15m via `sweep_failed_notebook_sources`) and one-click **Retry failed sources** (`POST /ui/partials/notebooks/{notebook_id}/sources/reindex-failed`) in the Explorer Sources header.
   - Replaced `window.prompt()` source/note creation with VS Code-style inline tree inputs (`openInlineTreeInput`), added drag-and-drop file upload onto `#sidebar-notebook-sources-menu`, and made Explorer row actions hover/focus-only.

@@ -874,3 +874,31 @@ class NotebookNoteRecord(BaseModel):
     content: str
     note_type: NotebookNoteType = "note"
     created_at: datetime
+
+
+class QueueSummary(BaseModel):
+    """Aggregate Procrastinate job counts and active worker status per queue."""
+
+    queue_name: str
+    todo: int = 0
+    doing: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    active_workers: int = 0
+    latest_heartbeat: datetime | None = None
+
+
+class QueueJobRecord(BaseModel):
+    """Single Procrastinate background job enriched with optional target context."""
+
+    id: int
+    queue_name: str
+    task_name: str
+    status: str
+    attempts: int
+    args: dict[str, Any]
+    target_label: str = ""
+    scheduled_at: datetime | None = None
+    abort_requested: bool = False
+    last_event_at: datetime | None = None

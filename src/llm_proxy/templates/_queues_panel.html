@@ -1,0 +1,180 @@
+{% from "_alert.html" import alert_box %}
+{% set queue_badge_map = {
+  "todo": "badge-waking",
+  "doing": "badge-waking",
+  "succeeded": "badge-healthy",
+  "failed": "badge-sleeping",
+  "aborted": "badge-sleeping",
+  "cancelled": "badge-offline",
+  "aborting": "badge-waking"
+} %}
+<section id="queues-panel"
+         class="page-panel stack"
+         {% if has_active_queue_jobs %}
+         hx-get="{{ mount_path }}/partials/queues?queue_name={{ filter_queue | urlencode }}&amp;status={{ filter_status | urlencode }}&amp;page={{ queue_page or 1 }}"
+         hx-trigger="every 4s"
+         hx-target="#queues-panel"
+         hx-swap="outerHTML"
+         hx-sync="this:drop"
+         {% endif %}>
+  <div class="section-header">
+    <div>
+      <h1>Processing Queues</h1>
+      <p class="muted">
+        Background worker queues (Procrastinate): Notebook smart indexing &amp; batch jobs.
+        {% if active_workers %}
+          &middot; {{ active_workers }} active worker{{ 's' if active_workers != 1 else '' }}
+        {% endif %}
+        {% if has_active_queue_jobs %}
+          &middot; Auto-refreshing every 4s
+        {% endif %}
+      </p>
+    </div>
+    <button type="button"
+            class="btn btn-secondary"
+            hx-get="{{ mount_path }}/partials/queues"
+            hx-include="#queue-filters"
+            hx-target="#queues-panel"
+            hx-swap="outerHTML"
+            hx-disabled-elt="this">
+      <span class="btn-idle">Refresh</span><span class="btn-busy">Refreshing…</span>
+    </button>
+  </div>
+
+  {% if queue_error %}
+    {{ alert_box(queue_error, kind="error") }}
+  {% endif %}
+  {% if queue_message %}
+    {{ alert_box(queue_message, kind="success") }}
+  {% endif %}
+
+  {% if queue_summaries %}
+    <div class="form-grid">
+      {% for qs in queue_summaries %}
+        <article class="card stack">
+          <div class="card-header">
+            <strong class="mono">{{ qs.queue_name }}</strong>
+            {% if qs.doing > 0 %}
+              <span class="badge badge-waking">{{ qs.doing }} running</span>
+            {% elif qs.todo > 0 %}
+              <span class="badge badge-waking">{{ qs.todo }} queued</span>
+            {% else %}
+              <span class="badge badge-healthy">Idle</span>
+            {% endif %}
+          </div>
+          <div class="card-actions" style="flex-wrap: wrap;">
+            <span class="metric-pill">Todo: {{ qs.todo }}</span>
+            <span class="metric-pill">Doing: {{ qs.doing }}</span>
+            <span class="metric-pill">Done: {{ qs.succeeded }}</span>
+            <span class="metric-pill">Failed: {{ qs.failed }}</span>
+            {% if qs.cancelled %}
+              <span class="metric-pill">Cancelled: {{ qs.cancelled }}</span>
+            {% endif %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="card muted">No background queue activity recorded yet.</div>
+  {% endif %}
+
+  <form id="queue-filters"
+        class="card filter-bar"
+        hx-get="{{ mount_path }}/partials/queues"
+        hx-target="#queues-panel"
+        hx-swap="outerHTML"
+        hx-trigger="change">
+    <div class="field">
+      <label for="filter_queue_name">Queue</label>
+      <select id="filter_queue_name" name="queue_name">
+        <option value="" {% if not filter_queue %}selected{% endif %}>All queues</option>
+        {% for qname in available_queues %}
+          <option value="{{ qname }}" {% if filter_queue == qname %}selected{% endif %}>{{ qname }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="filter_queue_status">Status</label>
+      <select id="filter_queue_status" name="status">
+        <option value="" {% if not filter_status %}selected{% endif %}>All statuses</option>
+        {% for st in ["todo", "doing", "succeeded", "failed", "cancelled", "aborted"] %}
+          <option value="{{ st }}" {% if filter_status == st %}selected{% endif %}>{{ st }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </form>
+
+  {% if queue_jobs %}
+    <div class="stack">
+      {% for job in queue_jobs %}
+        <article class="card">
+          <div class="card-header">
+            <div class="node-title-row">
+              <span class="mono" style="font-weight: 700;">#{{ job.id }}</span>
+              <span class="badge {{ queue_badge_map.get(job.status, '') }}">
+                {% if job.abort_requested and job.status == 'doing' %}aborting{% else %}{{ job.status }}{% endif %}
+              </span>
+              <span class="metric-pill">{{ job.queue_name }}</span>
+              <span class="meta" style="margin: 0;">{{ job.task_name }}</span>
+            </div>
+            <div class="card-actions">
+              <span class="meta" style="margin: 0;">Attempts: {{ job.attempts }}</span>
+              {% if job.status in ('todo', 'doing') and not job.abort_requested %}
+                <button type="button"
+                        class="btn btn-secondary btn-sm"
+                        hx-post="{{ mount_path }}/partials/queues/{{ job.id }}/cancel?queue_name={{ filter_queue | urlencode }}&amp;status={{ filter_status | urlencode }}&amp;page={{ queue_page or 1 }}"
+                        hx-target="#queues-panel"
+                        hx-swap="outerHTML"
+                        hx-confirm="{{ 'Request abort for running job #' ~ job.id ~ '?' if job.status == 'doing' else 'Cancel queued job #' ~ job.id ~ '?' }}"
+                        hx-disabled-elt="this">{{ 'Abort' if job.status == 'doing' else 'Cancel' }}</button>
+              {% elif job.status in ('failed', 'cancelled', 'aborted') %}
+                <button type="button"
+                        class="btn btn-secondary btn-sm"
+                        hx-post="{{ mount_path }}/partials/queues/{{ job.id }}/retry?queue_name={{ filter_queue | urlencode }}&amp;status={{ filter_status | urlencode }}&amp;page={{ queue_page or 1 }}"
+                        hx-target="#queues-panel"
+                        hx-swap="outerHTML"
+                        hx-disabled-elt="this">Retry</button>
+              {% endif %}
+            </div>
+          </div>
+          {% if job.target_label %}
+            <p class="meta" style="margin-top: 6px; margin-bottom: 0;">
+              <strong>Target:</strong> {{ job.target_label }}
+            </p>
+          {% endif %}
+          <p class="meta mono" style="margin-top: 4px; margin-bottom: 0;">
+            {{ job.args | tojson }}
+          </p>
+        </article>
+      {% endfor %}
+    </div>
+
+    {% if queue_has_prev or queue_has_next %}
+      <div class="card-actions" style="justify-content: space-between; margin-top: 8px;">
+        <div>
+          {% if queue_has_prev %}
+            <button type="button"
+                    class="btn btn-secondary btn-sm"
+                    hx-get="{{ mount_path }}/partials/queues?page={{ (queue_page or 1) - 1 }}"
+                    hx-include="#queue-filters"
+                    hx-target="#queues-panel"
+                    hx-swap="outerHTML">Previous</button>
+          {% endif %}
+        </div>
+        <span class="meta">Page {{ queue_page or 1 }}</span>
+        <div>
+          {% if queue_has_next %}
+            <button type="button"
+                    class="btn btn-secondary btn-sm"
+                    hx-get="{{ mount_path }}/partials/queues?page={{ (queue_page or 1) + 1 }}"
+                    hx-include="#queue-filters"
+                    hx-target="#queues-panel"
+                    hx-swap="outerHTML">Next</button>
+          {% endif %}
+        </div>
+      </div>
+    {% endif %}
+  {% else %}
+    <div class="card muted">No queue jobs match the current filter.</div>
+  {% endif %}
+</section>

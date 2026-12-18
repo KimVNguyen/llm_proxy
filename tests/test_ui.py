@@ -3679,3 +3679,123 @@ async def test_clicking_source_or_note_from_settings_switches_to_notebook_worksp
         assert monaco_js.status_code == 200
         assert "ensureNotebookWorkspace" in monaco_js.text
         assert "/partials/notebooks?notebook_id=" in monaco_js.text
+
+
+async def test_sidebar_shows_refining_indicator_and_polling_for_reindexing_source(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Explorer and right sidebar must show refining status and 4s polling while re-indexing."""
+    from llm_proxy.models import NotebookSourceCreateRequest, NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Indexing NB", description="")
+    )
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="chapter1.md",
+            source_type="markdown",
+            content="# Chapter 1\nBody text",
+        ),
+    )
+    await fake_db.set_notebook_source_indexing_status(nb.id, src.id, "refining")
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        sidebar_resp = await client.get(
+            f"/ui/partials/chat/sidebar?active_notebook_id={nb.id}"
+        )
+        assert sidebar_resp.status_code == 200
+        assert "status-indexing" in sidebar_resp.text
+        assert 'hx-trigger="every 4s"' in sidebar_resp.text
+        assert "status-indexed" not in sidebar_resp.text
+        assert "section=queues" in sidebar_resp.text
+
+        right_resp = await client.get(f"/ui/partials/notebooks?notebook_id={nb.id}")
+        assert right_resp.status_code == 200
+        assert "Refining" in right_resp.text
+
+
+async def test_settings_processing_queues_lists_and_controls_jobs(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Settings -> Processing Queues shows queue summaries, jobs, filters, cancel, and retry."""
+    from datetime import UTC, datetime
+
+    from llm_proxy.models import QueueJobRecord, QueueSummary
+
+    fake_db.queue_summaries = [
+        QueueSummary(
+            queue_name="llm_notebooks",
+            todo=1,
+            doing=0,
+            succeeded=3,
+            failed=1,
+            cancelled=0,
+            active_workers=1,
+            latest_heartbeat=datetime.now(UTC),
+        )
+    ]
+    fake_db.queue_jobs = [
+        QueueJobRecord(
+            id=101,
+            queue_name="llm_notebooks",
+            task_name="llm_proxy.index_notebook_source",
+            status="todo",
+            attempts=0,
+            args={"notebook_id": 1, "source_id": 2},
+            target_label="My Notebook / chapter1.md",
+            scheduled_at=None,
+            abort_requested=False,
+        ),
+        QueueJobRecord(
+            id=102,
+            queue_name="llm_notebooks",
+            task_name="llm_proxy.index_notebook_source",
+            status="failed",
+            attempts=1,
+            args={"notebook_id": 1, "source_id": 3},
+            target_label="My Notebook / chapter2.md",
+            scheduled_at=None,
+            abort_requested=False,
+        ),
+    ]
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        page = await client.get("/ui/?tab=settings&section=queues")
+        assert page.status_code == 200
+        assert "Processing Queues" in page.text
+        assert "llm_notebooks" in page.text
+        assert "My Notebook / chapter1.md" in page.text
+
+        filtered = await client.get(
+            "/ui/partials/queues?queue_name=llm_notebooks&status=failed"
+        )
+        assert filtered.status_code == 200
+        assert "chapter2.md" in filtered.text
+        assert "chapter1.md" not in filtered.text
+
+        cancel_resp = await client.post("/ui/partials/queues/101/cancel")
+        assert cancel_resp.status_code == 200
+        assert fake_db.queue_jobs[0].status == "cancelled"
+
+        retry_resp = await client.post("/ui/partials/queues/102/retry")
+        assert retry_resp.status_code == 200
+        assert fake_db.queue_jobs[1].status == "todo"

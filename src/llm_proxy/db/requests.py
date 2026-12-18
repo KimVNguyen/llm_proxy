@@ -10,6 +10,8 @@ from psycopg.types.json import Jsonb
 from llm_proxy.db.schema import _REQUEST_COLUMNS, _row_to_request, normalize_node_name
 from llm_proxy.models import (
     AuditLogEntry,
+    QueueJobRecord,
+    QueueSummary,
     RequestRecord,
     sanitize_error_text,
     sanitize_model_name,
@@ -330,3 +332,216 @@ class RequestsRepositoryMixin:
             )
             for row in rows
         ]
+
+    async def _has_procrastinate_jobs_table(self, cur: Any) -> bool:
+        """Return True when Procrastinate tables have been initialized in Postgres."""
+        await cur.execute("SELECT to_regclass('public.procrastinate_jobs')")
+        row = await cur.fetchone()
+        return row is not None and row[0] is not None
+
+    async def list_queue_summary(self) -> list[QueueSummary]:
+        """Return per-queue job counts and active worker heartbeat summary."""
+        async with self._require_pool().connection() as conn, conn.cursor() as cur:
+            if not await self._has_procrastinate_jobs_table(cur):
+                return []
+            await cur.execute(
+                """
+                SELECT COUNT(*)::int, MAX(last_heartbeat)
+                FROM procrastinate_workers
+                """
+            )
+            worker_row = await cur.fetchone()
+            active_workers = int(worker_row[0]) if worker_row and worker_row[0] else 0
+            latest_hb = worker_row[1] if worker_row else None
+
+            await cur.execute(
+                """
+                SELECT
+                    queue_name,
+                    COUNT(*) FILTER (WHERE status = 'todo')::int AS todo,
+                    COUNT(*) FILTER (WHERE status = 'doing')::int AS doing,
+                    COUNT(*) FILTER (WHERE status = 'succeeded')::int AS succeeded,
+                    COUNT(*) FILTER (WHERE status IN ('failed', 'aborted'))::int AS failed,
+                    COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled
+                FROM procrastinate_jobs
+                GROUP BY queue_name
+                ORDER BY queue_name ASC
+                """
+            )
+            rows = await cur.fetchall()
+        return [
+            QueueSummary(
+                queue_name=str(row[0]),
+                todo=int(row[1] or 0),
+                doing=int(row[2] or 0),
+                succeeded=int(row[3] or 0),
+                failed=int(row[4] or 0),
+                cancelled=int(row[5] or 0),
+                active_workers=active_workers,
+                latest_heartbeat=latest_hb,
+            )
+            for row in rows
+        ]
+
+    async def list_queue_jobs(
+        self,
+        *,
+        queue_name: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[QueueJobRecord]:
+        """List Procrastinate jobs with optional queue/status filter and target labels."""
+        cap = max(1, min(100, int(limit)))
+        off = max(0, int(offset))
+        conditions: list[str] = []
+        params: list[Any] = []
+        if queue_name and queue_name.strip():
+            conditions.append("j.queue_name = %s")
+            params.append(queue_name.strip())
+        if status and status.strip():
+            conditions.append("j.status::text = %s")
+            params.append(status.strip())
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        sql = f"""
+        SELECT
+            j.id,
+            j.queue_name,
+            j.task_name,
+            j.status::text,
+            j.attempts,
+            j.args,
+            j.scheduled_at,
+            j.abort_requested,
+            ev.last_event_at,
+            nb.title AS notebook_title,
+            src.title AS source_title
+        FROM procrastinate_jobs j
+        LEFT JOIN LATERAL (
+            SELECT MAX(at) AS last_event_at
+            FROM procrastinate_events e
+            WHERE e.job_id = j.id
+        ) ev ON true
+        LEFT JOIN llm_notebooks nb
+            ON j.args ? 'notebook_id'
+           AND (j.args->>'notebook_id') ~ '^[0-9]+$'
+           AND nb.id = (j.args->>'notebook_id')::bigint
+        LEFT JOIN llm_notebook_sources src
+            ON j.args ? 'source_id'
+           AND (j.args->>'source_id') ~ '^[0-9]+$'
+           AND src.id = (j.args->>'source_id')::bigint
+        {where_sql}
+        ORDER BY
+            CASE
+                WHEN j.status = 'doing' THEN 0
+                WHEN j.status = 'todo' THEN 1
+                WHEN j.status IN ('failed', 'aborted') THEN 2
+                ELSE 3
+            END,
+            j.id DESC
+        LIMIT %s OFFSET %s
+        """
+        params.extend([cap, off])
+        async with self._require_pool().connection() as conn, conn.cursor() as cur:
+            if not await self._has_procrastinate_jobs_table(cur):
+                return []
+            await cur.execute(sql, tuple(params))
+            rows = await cur.fetchall()
+        results: list[QueueJobRecord] = []
+        for row in rows:
+            args_val = row[5] if isinstance(row[5], dict) else {}
+            nb_title = str(row[9] or "").strip()
+            src_title = str(row[10] or "").strip()
+            if nb_title and src_title:
+                target_label = f"{nb_title} / {src_title}"
+            elif src_title:
+                target_label = src_title
+            elif "request_id" in args_val:
+                node = str(args_val.get("node_name", "") or "").strip()
+                path = str(args_val.get("path", "") or "").strip()
+                target_label = (
+                    f"Request #{args_val['request_id']} ({node} {path})".strip()
+                )
+            else:
+                target_label = ""
+            results.append(
+                QueueJobRecord(
+                    id=int(row[0]),
+                    queue_name=str(row[1]),
+                    task_name=str(row[2]),
+                    status=str(row[3]),
+                    attempts=int(row[4] or 0),
+                    args=args_val,
+                    target_label=target_label,
+                    scheduled_at=row[6],
+                    abort_requested=bool(row[7]),
+                    last_event_at=row[8],
+                )
+            )
+        return results
+
+    async def cancel_queue_job(self, job_id: int) -> str | None:
+        """Cancel a queued job or request abort on a running job; return new state or None."""
+        async with self._require_pool().connection() as conn:
+            async with conn.cursor() as cur:
+                if not await self._has_procrastinate_jobs_table(cur):
+                    return None
+                await cur.execute(
+                    """
+                    UPDATE procrastinate_jobs
+                    SET status = 'cancelled'
+                    WHERE id = %s AND status = 'todo'
+                    RETURNING 'cancelled'
+                    """,
+                    (job_id,),
+                )
+                row = await cur.fetchone()
+                if row is None:
+                    await cur.execute(
+                        """
+                        UPDATE procrastinate_jobs
+                        SET abort_requested = true
+                        WHERE id = %s AND status = 'doing'
+                        RETURNING 'aborting'
+                        """,
+                        (job_id,),
+                    )
+                    row = await cur.fetchone()
+            await conn.commit()
+        return str(row[0]) if row is not None else None
+
+    async def retry_queue_job(self, job_id: int) -> bool:
+        """Re-queue a failed, cancelled, or aborted Procrastinate job."""
+        async with self._require_pool().connection() as conn:
+            async with conn.cursor() as cur:
+                if not await self._has_procrastinate_jobs_table(cur):
+                    return False
+                await cur.execute(
+                    """
+                    UPDATE procrastinate_jobs
+                    SET status = 'todo', abort_requested = false
+                    WHERE id = %s AND status IN ('failed', 'cancelled', 'aborted')
+                    RETURNING task_name, args
+                    """,
+                    (job_id,),
+                )
+                row = await cur.fetchone()
+                if row is None:
+                    return False
+                task_name = str(row[0] or "")
+                args_val = row[1] if isinstance(row[1], dict) else {}
+                if (
+                    task_name == "llm_proxy.index_notebook_source"
+                    and isinstance(args_val.get("notebook_id"), int)
+                    and isinstance(args_val.get("source_id"), int)
+                ):
+                    await cur.execute(
+                        """
+                        UPDATE llm_notebook_sources
+                        SET indexing_status = 'refining'
+                        WHERE notebook_id = %s AND id = %s
+                        """,
+                        (args_val["notebook_id"], args_val["source_id"]),
+                    )
+            await conn.commit()
+        return True

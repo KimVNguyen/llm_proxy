@@ -27,6 +27,7 @@ from llm_proxy.ui.controller import (
 from llm_proxy.ui.routes_chat import build_chat_context, register_chat_routes
 from llm_proxy.ui.routes_logs import (
     build_batch_context,
+    build_queues_context,
     build_requests_context,
     register_logs_routes,
 )
@@ -92,7 +93,7 @@ def mount_ui(
     async def ui_root_redirect() -> RedirectResponse:
         return RedirectResponse(url=f"{mount_path}/", status_code=307)
 
-    _SETTINGS_SECTIONS = {"general", "nodes", "requests", "batch", "mcp"}
+    _SETTINGS_SECTIONS = {"general", "nodes", "requests", "batch", "queues", "mcp"}
 
     async def _load_settings_context(section: str) -> dict[str, Any]:
         resolved = section if section in _SETTINGS_SECTIONS else "general"
@@ -123,6 +124,8 @@ def mount_ui(
             )
         elif resolved == "batch":
             ctx.update(await build_batch_context(db, mount_path=mount_path))
+        elif resolved == "queues":
+            ctx.update(await build_queues_context(db, mount_path=mount_path))
         elif resolved == "mcp":
             ctx.update(await build_mcp_context(db, settings, mount_path=mount_path))
         return ctx

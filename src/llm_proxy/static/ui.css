@@ -4393,6 +4393,13 @@ body.vscode-workbench #notebook-right-toggle {
   flex-shrink: 0;
 }
 
+.sidebar-indexing-pill {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
 /* Hover-only row actions in Explorer tree so long titles stay readable */
 .sidebar-tree-source-row .sidebar-chat-rename,
 .sidebar-tree-source-row .sidebar-chat-del {

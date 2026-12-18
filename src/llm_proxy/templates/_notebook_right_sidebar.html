@@ -89,6 +89,24 @@
             </form>
           </details>
 
+          {% set right_indexing_count = (notebook_sources | selectattr("indexing_status", "in", ["refining", "pending", "indexing"]) | list | length) if notebook_sources else 0 %}
+          {% if right_indexing_count > 0 %}
+            <div class="card-header"
+                 style="padding: 6px 8px;"
+                 hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ active_notebook.id }}"
+                 hx-trigger="every 4s"
+                 hx-select="#notebook-right-sidebar"
+                 hx-target="#notebook-right-sidebar"
+                 hx-swap="outerHTML">
+              <span class="badge badge-waking">Indexing {{ right_indexing_count }} source{{ 's' if right_indexing_count != 1 else '' }}&hellip;</span>
+              <a href="{{ mount_path }}/?tab=settings&amp;section=queues"
+                 class="meta"
+                 hx-get="{{ mount_path }}/partials/settings?section=queues"
+                 hx-target="#tab-content"
+                 hx-push-url="{{ mount_path }}/?tab=settings&amp;section=queues">View Queue &rarr;</a>
+            </div>
+          {% endif %}
+
           {% if notebook_sources %}
             <ul class="stack notebook-list notebook-explorer-list">
               {% for src in notebook_sources %}

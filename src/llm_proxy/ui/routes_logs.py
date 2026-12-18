@@ -109,6 +109,61 @@ async def build_batch_context(
     }
 
 
+async def build_queues_context(
+    db: DatabaseProtocol,
+    *,
+    mount_path: str,
+    queue_name: str | None = None,
+    status: str | None = None,
+    page: int = 1,
+    page_size: int = 25,
+    queue_error: str | None = None,
+    queue_message: str | None = None,
+) -> dict[str, Any]:
+    """Assemble Processing Queues panel template context from Procrastinate tables."""
+    filter_queue = queue_name.strip() if queue_name else ""
+    filter_status = status.strip() if status else ""
+    current_page = max(1, page)
+    offset = (current_page - 1) * page_size
+    summaries, jobs = await asyncio.gather(
+        db.list_queue_summary(),
+        db.list_queue_jobs(
+            queue_name=filter_queue or None,
+            status=filter_status or None,
+            limit=page_size + 1,
+            offset=offset,
+        ),
+    )
+    has_next = len(jobs) > page_size
+    visible_jobs = jobs[:page_size]
+    available_queues = sorted(
+        {
+            *(s.queue_name for s in summaries),
+            "llm_notebooks",
+            "llm_batch",
+        }
+    )
+    active_workers = max((s.active_workers for s in summaries), default=0)
+    has_active_queue_jobs = any((s.todo + s.doing) > 0 for s in summaries) or any(
+        j.status in {"todo", "doing"} for j in visible_jobs
+    )
+    return {
+        "mount_path": mount_path,
+        "queue_summaries": summaries,
+        "queue_jobs": visible_jobs,
+        "available_queues": available_queues,
+        "filter_queue": filter_queue,
+        "filter_status": filter_status,
+        "queue_page": current_page,
+        "queue_has_prev": current_page > 1,
+        "queue_has_next": has_next,
+        "active_workers": active_workers,
+        "has_active_queue_jobs": has_active_queue_jobs,
+        "queue_error": queue_error,
+        "queue_message": queue_message,
+    }
+
+
 def register_logs_routes(
     router: APIRouter,
     *,
@@ -275,5 +330,84 @@ def register_logs_routes(
         return templates.TemplateResponse(
             request=request,
             name="_batch_panel.html",
+            context=ctx,
+        )
+
+    @router.get("/partials/queues", response_class=HTMLResponse)
+    async def queues_partial(
+        request: Request,
+        queue_name: str = "",
+        status: str = "",
+        page: int = 1,
+    ) -> HTMLResponse:
+        """Render the Processing Queues panel with optional queue/status filters."""
+        ctx = await build_queues_context(
+            db,
+            mount_path=mount_path,
+            queue_name=queue_name,
+            status=status,
+            page=page,
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name="_queues_panel.html",
+            context=ctx,
+        )
+
+    @router.post("/partials/queues/{job_id}/cancel", response_class=HTMLResponse)
+    async def cancel_queue_job_partial(
+        request: Request,
+        job_id: int,
+        queue_name: str = "",
+        status: str = "",
+        page: int = 1,
+    ) -> HTMLResponse:
+        """Cancel a queued Procrastinate job or request abort on a running job."""
+        outcome = await db.cancel_queue_job(job_id)
+        queue_message: str | None = None
+        queue_error: str | None = None
+        if outcome == "cancelled":
+            queue_message = f"Cancelled queued job #{job_id}."
+        elif outcome == "aborting":
+            queue_message = f"Requested abort for running job #{job_id}."
+        else:
+            queue_error = f"Job #{job_id} is no longer queued or running."
+        ctx = await build_queues_context(
+            db,
+            mount_path=mount_path,
+            queue_name=queue_name,
+            status=status,
+            page=page,
+            queue_error=queue_error,
+            queue_message=queue_message,
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name="_queues_panel.html",
+            context=ctx,
+        )
+
+    @router.post("/partials/queues/{job_id}/retry", response_class=HTMLResponse)
+    async def retry_queue_job_partial(
+        request: Request,
+        job_id: int,
+        queue_name: str = "",
+        status: str = "",
+        page: int = 1,
+    ) -> HTMLResponse:
+        """Re-queue a failed, cancelled, or aborted Procrastinate job."""
+        retried = await db.retry_queue_job(job_id)
+        ctx = await build_queues_context(
+            db,
+            mount_path=mount_path,
+            queue_name=queue_name,
+            status=status,
+            page=page,
+            queue_error=None if retried else f"Job #{job_id} cannot be retried.",
+            queue_message=f"Re-queued job #{job_id}." if retried else None,
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name="_queues_panel.html",
             context=ctx,
         )
