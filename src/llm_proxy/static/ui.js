@@ -1365,9 +1365,74 @@
       };
     }
 
+    var PROMPT_HISTORY_KEY = "llm_proxy_prompt_history";
+    var promptHistory = (function () {
+      var list = [];
+      try {
+        var raw = window.sessionStorage.getItem(PROMPT_HISTORY_KEY);
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            list = parsed.filter(function (v) { return typeof v === "string" && v.trim(); });
+          }
+        }
+      } catch (err) {}
+      if (!list.length && messagesEl) {
+        messagesEl.querySelectorAll(".chat-user-bubble").forEach(function (el) {
+          var txt = (el.textContent || "").trim();
+          if (txt && list[list.length - 1] !== txt) list.push(txt);
+        });
+      }
+      return list.slice(-50);
+    })();
+    var historyIdx = promptHistory.length;
+    var historyDraft = "";
+
+    function recordPromptHistory(text) {
+      var cleaned = String(text || "").trim();
+      if (!cleaned) return;
+      if (promptHistory[promptHistory.length - 1] !== cleaned) {
+        promptHistory.push(cleaned);
+        if (promptHistory.length > 50) promptHistory = promptHistory.slice(-50);
+        try {
+          window.sessionStorage.setItem(PROMPT_HISTORY_KEY, JSON.stringify(promptHistory));
+        } catch (err) {}
+      }
+      historyIdx = promptHistory.length;
+      historyDraft = "";
+    }
+
     input.addEventListener("input", autoResize);
     input.addEventListener("keydown", function (e) {
-      if (e.isComposing || e.key !== "Enter") return;
+      if (e.isComposing) return;
+      if (e.key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        var selStart = typeof input.selectionStart === "number" ? input.selectionStart : 0;
+        var selEnd = typeof input.selectionEnd === "number" ? input.selectionEnd : 0;
+        var onFirstLine = input.value.slice(0, selStart).indexOf("\n") === -1;
+        if (selStart === selEnd && onFirstLine && promptHistory.length > 0 && historyIdx > 0) {
+          e.preventDefault();
+          if (historyIdx === promptHistory.length) historyDraft = input.value;
+          historyIdx -= 1;
+          input.value = promptHistory[historyIdx];
+          autoResize();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+        return;
+      }
+      if (e.key === "ArrowDown" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        var dStart = typeof input.selectionStart === "number" ? input.selectionStart : 0;
+        var dEnd = typeof input.selectionEnd === "number" ? input.selectionEnd : 0;
+        var onLastLine = input.value.slice(dEnd).indexOf("\n") === -1;
+        if (dStart === dEnd && onLastLine && historyIdx < promptHistory.length) {
+          e.preventDefault();
+          historyIdx += 1;
+          input.value = historyIdx === promptHistory.length ? historyDraft : promptHistory[historyIdx];
+          autoResize();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+        return;
+      }
+      if (e.key !== "Enter") return;
       var isCtrlOrMeta = Boolean(e.ctrlKey || e.metaKey);
       if (isCtrlOrMeta && UI.getCtrlEnterToSendEnabled()) {
         e.preventDefault();
@@ -1777,6 +1842,7 @@
       e.preventDefault();
       var text = input.value.trim();
       if (!text) return;
+      recordPromptHistory(text);
 
       if (isStreaming) {
         if (activePendingApprovalId && activePendingApprovalHandler) {
