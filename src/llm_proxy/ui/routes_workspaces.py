@@ -188,27 +188,42 @@ def register_workspace_routes(
     settings: Settings,
     ticket_store: WsTicketStore,
     templates: Jinja2Templates | None = None,
+    status_cache: Any = None,
     mount_path: str = "/ui",
 ) -> None:
     """Register coding-agent workspace HTML partial, API endpoints, and WS terminal bridge."""
+
+    async def _build_workspace_context(
+        *, workspace_id: int | None = None, new: int = 0
+    ) -> dict[str, Any]:
+        from llm_proxy.ui.routes_chat import build_chat_context
+
+        workspaces = await db.list_workspaces()  # type: ignore[attr-defined]
+        chat_ctx = await build_chat_context(
+            db,
+            None,
+            mount_path=mount_path,
+            status_cache=status_cache,
+            settings=settings,
+        )
+        return {
+            "workspaces": workspaces,
+            "active_workspace_id": workspace_id,
+            "show_create_form": bool(new),
+            "model_options": chat_ctx.get("model_options", []),
+            "builtin_tool_options": chat_ctx.get("builtin_tool_options", []),
+            "agent_allow_terminal": settings.agent_allow_terminal,
+            "mount_path": mount_path,
+        }
 
     @router.get("/partials/workspace", response_class=HTMLResponse)
     async def workspace_panel_partial(
         request: Request, workspace_id: int | None = None, new: int = 0
     ) -> HTMLResponse:
-        workspaces = await db.list_workspaces()  # type: ignore[attr-defined]
         if templates is None:
             return HTMLResponse('<section id="workspace-ide-panel"></section>')
-        return templates.TemplateResponse(
-            request,
-            "_workspace_panel.html",
-            {
-                "workspaces": workspaces,
-                "active_workspace_id": workspace_id,
-                "show_create_form": bool(new),
-                "mount_path": mount_path,
-            },
-        )
+        ctx = await _build_workspace_context(workspace_id=workspace_id, new=new)
+        return templates.TemplateResponse(request, "_workspace_panel.html", ctx)
 
     @router.get("/api/workspaces")
     async def api_list_workspaces() -> dict[str, Any]:

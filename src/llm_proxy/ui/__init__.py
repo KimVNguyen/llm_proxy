@@ -273,9 +273,21 @@ def mount_ui(
                 )
             )
         elif active_tab == "workspace":
-            sb_ctx = await build_sidebar_context(db)
+            ws_ctx, sb_ctx = await asyncio.gather(
+                build_chat_context(
+                    db,
+                    None,
+                    mount_path=mount_path,
+                    status_cache=status_cache,
+                    settings=settings,
+                ),
+                build_sidebar_context(db),
+            )
+            context.update(ws_ctx)
             context.update(sb_ctx)
-            context["workspaces"] = await db.list_workspaces()  # type: ignore[attr-defined]
+            context["active_tab"] = "workspace"
+            context["agent_allow_terminal"] = settings.agent_allow_terminal
+            context["workspaces"] = sb_ctx.get("workspaces", [])
         return templates.TemplateResponse(
             request=request, name="base.html", context=context
         )
@@ -340,6 +352,7 @@ def mount_ui(
         settings=settings,
         ticket_store=ws_ticket_store,
         templates=templates,
+        status_cache=status_cache,
         mount_path=mount_path,
     )
 

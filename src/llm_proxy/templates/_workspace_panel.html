@@ -11,6 +11,7 @@
           {% for ws in workspaces %}
             <option value="{{ ws.id }}"
                     data-trust="{{ ws.trust_preset }}"
+                    data-root="{{ ws.root_path }}"
                     data-notebook="{{ ws.linked_notebook_id or '' }}"
                     {% if active_workspace_id and ws.id == active_workspace_id %}selected{% endif %}>{{ ws.name }}</option>
           {% endfor %}
@@ -31,6 +32,7 @@
       <button type="button" id="workspace-checkpoint-btn" class="btn btn-secondary btn-sm">Checkpoint</button>
       <button type="button" id="workspace-diagnostics-btn" class="btn btn-secondary btn-sm">Diagnostics</button>
       <button type="button" id="workspace-terminal-connect-btn" class="btn btn-primary btn-sm">Terminal</button>
+      <button type="button" id="workspace-agent-toggle-btn" class="btn btn-secondary btn-sm active" aria-expanded="true" aria-controls="workspace-agent-pane">Agent Chat</button>
     </div>
   </header>
 
@@ -135,5 +137,60 @@
         </form>
       </div>
     </div>
+
+    <aside id="workspace-agent-pane" class="workspace-agent-pane" aria-label="Coding Agent Chat">
+      <div class="workspace-agent-header">
+        <div class="workspace-agent-title-group">
+          <h2>Agent</h2>
+          <span id="chat-status" class="badge badge-checking" role="status" aria-live="polite">Ready</span>
+        </div>
+        <button type="button" id="workspace-agent-new-chat-btn" class="btn btn-secondary btn-sm">New Chat</button>
+      </div>
+      <div id="chat-error" class="alert alert-error workspace-agent-alert" role="alert" style="display: none;"></div>
+      <div id="chat-messages" class="chat-thread workspace-agent-messages" role="log" aria-live="polite" aria-relevant="additions text">
+        <p class="vscode-empty-hint workspace-agent-empty">Ask the coding agent to inspect files, write code, or run checks in the active project.</p>
+      </div>
+      <form id="chat-form" class="chat-composer-wrap workspace-agent-composer">
+        <input type="hidden" id="chat_conv_id" name="conversation_id" value="">
+        <input type="hidden" id="workspace_chat_id" name="workspace_id" value="{{ active_workspace_id or '' }}">
+        <input type="hidden" id="chat_system_prompt" name="system_prompt" value="">
+        <input type="hidden" name="temperature" value="0.2">
+        <input type="hidden" name="builtin_tools" value="files">
+        {% if agent_allow_terminal %}
+          <input type="hidden" name="builtin_tools" value="terminal">
+        {% endif %}
+        <div class="chat-composer-pill chat-composer-card">
+          <textarea id="chat_input"
+                    name="message"
+                    rows="2"
+                    required
+                    aria-label="Message coding agent"
+                    placeholder="Ask the agent to inspect, write, or edit code…"></textarea>
+          <div class="chat-composer-toolbar">
+            <div class="chat-composer-tools">
+              <select id="chat_model" name="model" aria-label="Select model" class="model-select composer-model-select">
+                {% if not model_options %}
+                  <option value="">Default (auto-select)</option>
+                {% endif %}
+                {% for opt in model_options %}
+                  <option value="{{ opt.id }}">{{ opt.label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="chat-composer-submit">
+              <button type="button" id="chat-stop-btn" class="composer-action-btn composer-stop-btn" style="display: none;" title="Stop streaming" aria-label="Stop streaming">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"></rect></svg>
+              </button>
+              <button type="submit" id="chat-send-btn" class="composer-action-btn composer-send-btn" title="Send message" aria-label="Send message">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="19" x2="12" y2="5"></line>
+                  <polyline points="5 12 12 5 19 12"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </aside>
   </div>
 </section>

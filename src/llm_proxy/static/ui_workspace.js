@@ -95,6 +95,14 @@
     const termBtn = document.getElementById("workspace-terminal-connect-btn");
     const termForm = document.getElementById("workspace-terminal-form");
     const termInput = document.getElementById("workspace-terminal-input");
+    const agentPane = document.getElementById("workspace-agent-pane");
+    const agentToggleBtn = document.getElementById("workspace-agent-toggle-btn");
+    const agentNewChatBtn = document.getElementById("workspace-agent-new-chat-btn");
+    const chatStatusEl = document.getElementById("chat-status");
+    const chatMessagesEl = document.getElementById("chat-messages");
+    const chatConvIdEl = document.getElementById("chat_conv_id");
+    const chatWsIdEl = document.getElementById("workspace_chat_id");
+    const chatSysPromptEl = document.getElementById("chat_system_prompt");
 
     let allFiles = [];
     let activePath = "";
@@ -191,7 +199,44 @@
 
     function setEditorContent(filePath, content) {
       if (editorEl) editorEl.value = content;
-      updateLineNumbers();
+      if (agentToggleBtn && agentPane) {
+      agentToggleBtn.addEventListener("click", () => {
+        const nextHidden = !agentPane.hidden;
+        agentPane.hidden = nextHidden;
+        agentToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+        agentToggleBtn.classList.toggle("active", !nextHidden);
+      });
+    }
+
+    if (agentNewChatBtn) {
+      agentNewChatBtn.addEventListener("click", () => {
+        if (chatConvIdEl) chatConvIdEl.value = "";
+        if (chatMessagesEl) {
+          chatMessagesEl.textContent = "";
+          const hint = document.createElement("p");
+          hint.className = "vscode-empty-hint workspace-agent-empty";
+          hint.textContent =
+            "Ask the coding agent to inspect files, write code, or run checks in the active project.";
+          chatMessagesEl.appendChild(hint);
+        }
+      });
+    }
+
+    if (chatStatusEl) {
+      let wasStreaming = false;
+      const statusObserver = new MutationObserver(() => {
+        const txt = (chatStatusEl.textContent || "").trim().toLowerCase();
+        if (txt.includes("streaming") || txt.includes("thinking") || txt.includes("running")) {
+          wasStreaming = true;
+        } else if (wasStreaming && (txt === "ready" || txt === "idle")) {
+          wasStreaming = false;
+          loadFiles();
+        }
+      });
+      statusObserver.observe(chatStatusEl, { childList: true, characterData: true, subtree: true });
+    }
+
+    updateLineNumbers();
       if (monacoApi && monacoEditor) {
         syncingMonaco = true;
         try {
@@ -285,10 +330,23 @@
     }
 
     function syncTrustFromSelected() {
-      if (!selector || !trustSel) return;
+      if (!selector) return;
       const opt = selector.options[selector.selectedIndex];
-      if (opt && opt.dataset.trust) {
+      if (opt && trustSel && opt.dataset.trust) {
         trustSel.value = opt.dataset.trust;
+      }
+      if (chatWsIdEl) {
+        chatWsIdEl.value = opt ? opt.value : "";
+      }
+      if (chatSysPromptEl) {
+        if (opt && opt.value) {
+          const root = opt.dataset.root || "/workspace";
+          chatSysPromptEl.value =
+            `You are a coding agent working in project "${opt.textContent}" at "${root}". ` +
+            "Use your file and patch tools to inspect, write, and edit code inside this project directory.";
+        } else {
+          chatSysPromptEl.value = "";
+        }
       }
     }
 
@@ -403,7 +461,44 @@
 
     if (editorEl) {
       editorEl.addEventListener("input", () => {
-        updateLineNumbers();
+        if (agentToggleBtn && agentPane) {
+      agentToggleBtn.addEventListener("click", () => {
+        const nextHidden = !agentPane.hidden;
+        agentPane.hidden = nextHidden;
+        agentToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+        agentToggleBtn.classList.toggle("active", !nextHidden);
+      });
+    }
+
+    if (agentNewChatBtn) {
+      agentNewChatBtn.addEventListener("click", () => {
+        if (chatConvIdEl) chatConvIdEl.value = "";
+        if (chatMessagesEl) {
+          chatMessagesEl.textContent = "";
+          const hint = document.createElement("p");
+          hint.className = "vscode-empty-hint workspace-agent-empty";
+          hint.textContent =
+            "Ask the coding agent to inspect files, write code, or run checks in the active project.";
+          chatMessagesEl.appendChild(hint);
+        }
+      });
+    }
+
+    if (chatStatusEl) {
+      let wasStreaming = false;
+      const statusObserver = new MutationObserver(() => {
+        const txt = (chatStatusEl.textContent || "").trim().toLowerCase();
+        if (txt.includes("streaming") || txt.includes("thinking") || txt.includes("running")) {
+          wasStreaming = true;
+        } else if (wasStreaming && (txt === "ready" || txt === "idle")) {
+          wasStreaming = false;
+          loadFiles();
+        }
+      });
+      statusObserver.observe(chatStatusEl, { childList: true, characterData: true, subtree: true });
+    }
+
+    updateLineNumbers();
         if (!activePath) return;
         setDirty(editorEl.value !== savedContent);
       });
@@ -588,7 +683,44 @@
         const wid = currentWsId();
         if (!wid) return;
         clearError();
-        updateLineNumbers();
+        if (agentToggleBtn && agentPane) {
+      agentToggleBtn.addEventListener("click", () => {
+        const nextHidden = !agentPane.hidden;
+        agentPane.hidden = nextHidden;
+        agentToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+        agentToggleBtn.classList.toggle("active", !nextHidden);
+      });
+    }
+
+    if (agentNewChatBtn) {
+      agentNewChatBtn.addEventListener("click", () => {
+        if (chatConvIdEl) chatConvIdEl.value = "";
+        if (chatMessagesEl) {
+          chatMessagesEl.textContent = "";
+          const hint = document.createElement("p");
+          hint.className = "vscode-empty-hint workspace-agent-empty";
+          hint.textContent =
+            "Ask the coding agent to inspect files, write code, or run checks in the active project.";
+          chatMessagesEl.appendChild(hint);
+        }
+      });
+    }
+
+    if (chatStatusEl) {
+      let wasStreaming = false;
+      const statusObserver = new MutationObserver(() => {
+        const txt = (chatStatusEl.textContent || "").trim().toLowerCase();
+        if (txt.includes("streaming") || txt.includes("thinking") || txt.includes("running")) {
+          wasStreaming = true;
+        } else if (wasStreaming && (txt === "ready" || txt === "idle")) {
+          wasStreaming = false;
+          loadFiles();
+        }
+      });
+      statusObserver.observe(chatStatusEl, { childList: true, characterData: true, subtree: true });
+    }
+
+    updateLineNumbers();
     setDrawerTab("terminal");
         if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
           wsSocket.close();
@@ -636,6 +768,43 @@
           termInput.value = "";
         }
       });
+    }
+
+    if (agentToggleBtn && agentPane) {
+      agentToggleBtn.addEventListener("click", () => {
+        const nextHidden = !agentPane.hidden;
+        agentPane.hidden = nextHidden;
+        agentToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+        agentToggleBtn.classList.toggle("active", !nextHidden);
+      });
+    }
+
+    if (agentNewChatBtn) {
+      agentNewChatBtn.addEventListener("click", () => {
+        if (chatConvIdEl) chatConvIdEl.value = "";
+        if (chatMessagesEl) {
+          chatMessagesEl.textContent = "";
+          const hint = document.createElement("p");
+          hint.className = "vscode-empty-hint workspace-agent-empty";
+          hint.textContent =
+            "Ask the coding agent to inspect files, write code, or run checks in the active project.";
+          chatMessagesEl.appendChild(hint);
+        }
+      });
+    }
+
+    if (chatStatusEl) {
+      let wasStreaming = false;
+      const statusObserver = new MutationObserver(() => {
+        const txt = (chatStatusEl.textContent || "").trim().toLowerCase();
+        if (txt.includes("streaming") || txt.includes("thinking") || txt.includes("running")) {
+          wasStreaming = true;
+        } else if (wasStreaming && (txt === "ready" || txt === "idle")) {
+          wasStreaming = false;
+          loadFiles();
+        }
+      });
+      statusObserver.observe(chatStatusEl, { childList: true, characterData: true, subtree: true });
     }
 
     updateLineNumbers();
