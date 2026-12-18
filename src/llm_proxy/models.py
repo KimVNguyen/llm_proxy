@@ -577,6 +577,7 @@ class ChatMessage(BaseModel):
     node_name: str = ""
     created_at: datetime
     segments: list[dict[str, str]] = Field(default_factory=list)
+    metrics_text: str = ""
 
 
 def format_conversation_markdown(

@@ -442,6 +442,7 @@ class FakeDatabase:
         model: str | None = None,
         node_name: str | None = None,
         segments: list[dict[str, str]] | None = None,
+        metrics_text: str | None = None,
     ) -> ChatMessage | None:
         for conv_id, msgs in self.chat_messages.items():
             for idx, msg in enumerate(msgs):
@@ -459,6 +460,8 @@ class FakeDatabase:
                         updates["node_name"] = node_name
                     if segments is not None:
                         updates["segments"] = [dict(s) for s in segments]
+                    if metrics_text is not None:
+                        updates["metrics_text"] = metrics_text
                     updated = msg.model_copy(update=updates)
                     msgs[idx] = updated
                     if conv_id in self.conversations:

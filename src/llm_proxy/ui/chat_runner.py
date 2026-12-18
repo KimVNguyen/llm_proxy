@@ -595,6 +595,7 @@ class ChatTurnRunner:
                 status="completed",
                 node_name=node.node_name,
                 segments=list(job.segments),
+                metrics_text=metrics_text,
             )
             done_payload: dict[str, Any] = {"node_name": node.node_name}
             if metrics_text:

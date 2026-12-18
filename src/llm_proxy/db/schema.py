@@ -45,7 +45,7 @@ _CHAT_CONV_COLUMNS = """
 """.strip()
 
 _CHAT_MSG_COLUMNS = """
-    id, conversation_id, role, content, reasoning, status, model, node_name, created_at, segments
+    id, conversation_id, role, content, reasoning, status, model, node_name, created_at, segments, metrics_text
 """.strip()
 
 _MCP_SERVER_COLUMNS = """
@@ -212,6 +212,8 @@ ALTER TABLE llm_chat_messages
     ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'completed';
 ALTER TABLE llm_chat_messages
     ADD COLUMN IF NOT EXISTS segments JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE llm_chat_messages
+    ADD COLUMN IF NOT EXISTS metrics_text TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_llm_chat_messages_conv_id
     ON llm_chat_messages (conversation_id, id ASC);
@@ -513,6 +515,7 @@ def _row_to_chat_message(row: tuple[Any, ...]) -> ChatMessage:
         node_name=row[7],
         created_at=row[8],
         segments=segments,
+        metrics_text=str(row[10] or "") if len(row) > 10 else "",
     )
 
 

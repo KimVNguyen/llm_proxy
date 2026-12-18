@@ -2969,6 +2969,12 @@ async def test_chat_runner_emits_and_persists_prefill_and_decode_metrics(
     assert resp.status_code == 200
     assert "Prefill: 1,240 tok @ 512.4 tok/s (2.42s, 980 cached)" in resp.text
     assert "Decode: 184 tok @ 41.2 tok/s (4.47s)" in resp.text
+    convs = await fake_db.list_conversations()
+    msgs = await fake_db.list_chat_messages(convs[0].id)
+    asst_msgs = [m for m in msgs if m.role == "assistant"]
+    assert asst_msgs
+    assert "Prefill: 1,240 tok @ 512.4 tok/s (2.42s, 980 cached)" in asst_msgs[-1].metrics_text
+    assert "Decode: 184 tok @ 41.2 tok/s (4.47s)" in asst_msgs[-1].metrics_text
 
 
 @respx.mock

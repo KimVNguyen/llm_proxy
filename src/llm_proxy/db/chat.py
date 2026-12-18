@@ -243,6 +243,7 @@ class ChatRepositoryMixin:
         model: str | None = None,
         node_name: str | None = None,
         segments: list[dict[str, str]] | None = None,
+        metrics_text: str | None = None,
     ) -> ChatMessage | None:
         """Update an existing chat message's content, reasoning, or status."""
         sets: list[str] = []
@@ -265,6 +266,9 @@ class ChatRepositoryMixin:
         if segments is not None:
             sets.append("segments = %s")
             params.append(Jsonb(segments))
+        if metrics_text is not None:
+            sets.append("metrics_text = %s")
+            params.append(metrics_text)
         if not sets:
             return await self.get_chat_message(message_id)
         params.append(message_id)

@@ -46,4 +46,7 @@
     </details>
     <div class="chat-prose" data-raw-markdown>{{ msg.content }}</div>
   {% endif %}
+  {% if msg.metrics_text %}
+    <div class="chat-turn-metrics">{{ msg.metrics_text }}</div>
+  {% endif %}
 {%- endmacro %}
