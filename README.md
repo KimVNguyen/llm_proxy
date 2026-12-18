@@ -129,7 +129,7 @@ Every supported setting is documented in [.env.example](.env.example) and valida
 - `src/llm_proxy/mcp_client.py`: JSON-RPC 2.0 MCP client (`streamable_http`, `sse`, gated `stdio`).
 - `src/llm_proxy/notebooks_rag.py` & `src/llm_proxy/notebooks_chunking.py`: Hardened upload extractor (`.md`/`.txt`/`.pdf`), structure-aware chunker, and hybrid `tsvector` + `pgvector` RRF retriever.
 - `src/llm_proxy/templates/`: Jinja2 + HTMX partials including shared turn rendering (`_chat_turn_body.html`), targeted Notebook Studio/Notes/Sources sidebar swaps (`_notebook_right_sidebar.html`), and chat/operations panels.
-- `src/llm_proxy/static/`: Modular UI scripts (`ui_markdown.js`, `ui_panels.js`, `ui_chat_cards.js`, `ui.js`), dark-workspace stylesheet (`ui.css`), and vendored htmx `2.0.4` (`htmx.min.js`, `sha256:e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447`).
+- `src/llm_proxy/static/`: Modular UI scripts (`ui_markdown.js`, `ui_panels.js`, `ui_chat_cards.js`, `ui_monaco.js`, `ui.js`), dark-workspace stylesheet (`ui.css`), vendored htmx `2.0.4` (`htmx.min.js`, `sha256:e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447`), and vendored `monaco-editor` `0.58.0` (`vendor/monaco/0.58.0/`, MIT, npm tarball `sha256:253af1cef64c21ada6743ab7b6786116fa00e30a0a42107f860e7a745d0ebfde`).
 - `src/llm_proxy/wol.py`, `ssh.py`, `health.py`, `model_sync.py`, `worker.py`, `server.py`, `crypto.py`, `config.py`.
 
 ---

@@ -2613,3 +2613,37 @@ async def test_ui_csp_allows_self_hosted_monaco_workers_without_unsafe_eval(
     assert "script-src 'self';" in csp
     assert "'unsafe-eval'" not in csp
     assert "worker-src 'self' blob:;" in csp
+
+
+async def test_ui_serves_vendored_monaco_assets_and_lazy_loads(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Monaco assets are self-hosted and lazy-loaded (not eagerly pulled on /ui/)."""
+    app = create_app(
+        settings=test_settings,
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        mount_ui_app=True,
+    )
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        home = await client.get("/ui/")
+        assert home.status_code == 200
+        assert "ui_monaco.js" in home.text
+        assert "vendor/monaco/" not in home.text
+
+        for asset_path in (
+            "/ui/static/ui_monaco.js",
+            "/ui/static/vendor/monaco/0.58.0/vs/loader.js",
+            "/ui/static/vendor/monaco/0.58.0/vs/editor/editor.main.js",
+            "/ui/static/vendor/monaco/0.58.0/vs/editor/editor.main.css",
+        ):
+            r = await client.get(asset_path)
+            assert r.status_code == 200, asset_path
+            assert len(r.content) > 100, asset_path
