@@ -370,7 +370,7 @@ def _call_chat_completion(
         "model": model,
         "messages": messages,
         "temperature": 0.0,
-        "max_tokens": 256,
+        "max_tokens": 1024,
     }
     if tools:
         payload["tools"] = tools
