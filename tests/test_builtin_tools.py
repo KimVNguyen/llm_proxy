@@ -3389,3 +3389,104 @@ async def test_build_openai_tools_for_servers_skips_api_key_lookup_when_absent(
     assert key_lookups == ["srv-with-key"]
     assert registry["srv-no-key__ping"][2] == ""
     assert registry["srv-with-key__query"][2] == "tok-123"
+
+
+@respx.mock
+async def test_chat_runner_forwards_active_source_id_and_emits_source_updated_sse(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """active_source_id is included in system context and source patches emit notebook_source_updated."""
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Workbench Sync NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="chapter1.md",
+            content="Original line one.\nOriginal line two.",
+            source_type="markdown",
+        ),
+    )
+    await fake_db.upsert_instance(
+        "sync-llama",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="gemma-4",
+            llm_base_url="http://192.168.1.163:8080",
+        ),
+    )
+
+    seen_payloads: list[dict[str, object]] = []
+    call_num = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_num
+        call_num += 1
+        seen_payloads.append(json.loads(request.content.decode("utf-8")))
+        if call_num == 1:
+            tc = {
+                "index": 0,
+                "id": "call_patch_1",
+                "type": "function",
+                "function": {
+                    "name": "patch_notebook_source",
+                    "arguments": json.dumps(
+                        {
+                            "source_id": src.id,
+                            "old_text": "Original line two.",
+                            "new_text": "Revised line two.",
+                        }
+                    ),
+                },
+            }
+            sse = (
+                f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}}]})}\n\n"
+                + f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]})}\n\n"
+                + "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        sse = (
+            f"data: {json.dumps({'choices': [{'delta': {'content': 'Updated chapter1.md.'}}]})}\n\n"
+            + f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})}\n\n"
+            + "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+    respx.post("http://192.168.1.163:8080/v1/chat/completions").mock(side_effect=handler)
+    no_approval_settings = test_settings.model_copy(
+        update={"agent_require_tool_approval": False}
+    )
+    app = create_app(
+        settings=no_approval_settings,
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        mount_ui_app=True,
+    )
+    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"HX-Request": "true"},
+    ) as client:
+        app.state.http_client = upstream
+        resp = await client.post(
+            "/ui/chat/send",
+            data={
+                "model": "gemma-4",
+                "message": "Update the second line in this file",
+                "notebook_id": str(nb.id),
+                "active_source_id": str(src.id),
+            },
+        )
+
+    assert resp.status_code == 200
+    assert seen_payloads
+    sys_texts = [
+        m["content"]
+        for m in seen_payloads[0]["messages"]  # type: ignore[index]
+        if m["role"] == "system"
+    ]
+    assert any(f"source_id={src.id}" in t and "chapter1.md" in t for t in sys_texts)
+    assert "event: notebook_source_updated" in resp.text
+    assert f'"source_ids": [{src.id}]' in resp.text or f'"source_ids":[{src.id}]' in resp.text

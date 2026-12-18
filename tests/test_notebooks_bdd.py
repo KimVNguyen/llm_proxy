@@ -855,3 +855,82 @@ async def test_notebook_right_sidebar_targeted_swaps_and_studio_model_wiring(
         # One call inside generate_notebook_note_partial (passed into select_notebook_studio_context),
         # plus one inside _render_right_sidebar (never twice before LLM call).
         assert list_source_calls == 2
+
+
+async def test_notebook_editor_json_and_conflict_safe_save(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """JSON editor endpoints return Monaco metadata/chunks and enforce expected_sha256."""
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Editor API NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="design.md",
+            content="# Heading\n\nInitial body.",
+            source_type="markdown",
+        ),
+    )
+
+    app = create_app(
+        settings=test_settings,
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        mount_ui_app=True,
+    )
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        missing = await client.get(f"/ui/notebooks/{nb.id}/sources/99999/json")
+        assert missing.status_code == 404
+
+        get_r = await client.get(f"/ui/notebooks/{nb.id}/sources/{src.id}/json")
+        assert get_r.status_code == 200
+        data = get_r.json()
+        assert data["id"] == src.id
+        assert data["title"] == "design.md"
+        assert data["language"] == "markdown"
+        assert data["content"] == "# Heading\n\nInitial body."
+        assert data["content_sha256"] == src.content_sha256
+        assert isinstance(data["chunks"], list)
+        assert len(data["chunks"]) >= 1
+
+        # CSRF gate rejects POST without same-origin Origin or HX-Request header
+        csrf_r = await client.post(
+            f"/ui/notebooks/{nb.id}/sources/{src.id}/save",
+            json={"title": "design.md", "content": "# X"},
+        )
+        assert csrf_r.status_code == 403
+
+        save_r = await client.post(
+            f"/ui/notebooks/{nb.id}/sources/{src.id}/save",
+            headers={"HX-Request": "true"},
+            json={
+                "title": "design.md",
+                "content": "# Heading\n\nUpdated body.",
+                "expected_sha256": src.content_sha256,
+            },
+        )
+        assert save_r.status_code == 200
+        saved = save_r.json()
+        assert saved["content_changed"] is True
+        assert saved["content_sha256"] != src.content_sha256
+
+        # Re-submitting with the old sha256 must return 409 Conflict with current_source
+        conflict_r = await client.post(
+            f"/ui/notebooks/{nb.id}/sources/{src.id}/save",
+            headers={"HX-Request": "true"},
+            json={
+                "title": "design.md",
+                "content": "# Heading\n\nStale overwrite.",
+                "expected_sha256": src.content_sha256,
+            },
+        )
+        assert conflict_r.status_code == 409
+        conflict_body = conflict_r.json()
+        assert conflict_body["current_source"]["content"] == "# Heading\n\nUpdated body."
+        assert conflict_body["current_source"]["content_sha256"] == saved["content_sha256"]

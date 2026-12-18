@@ -115,6 +115,7 @@ class ChatTurnRunner:
         builtin_tools: list[str] | None = None,
         actor: str = "ui",
         notebook_id: int | None = None,
+        active_source_id: int | None = None,
         fast_write_finish: bool = False,
     ) -> None:
         """Execute target selection, wake, context compaction, streaming, and DB finalization."""
@@ -263,6 +264,7 @@ class ChatTurnRunner:
                                     instance=instance,
                                     job=job,
                                     notebook_id=notebook_id,
+                                    active_source_id=active_source_id,
                                     reserved_tokens=est_tool_tokens,
                                 )
 
@@ -507,6 +509,41 @@ class ChatTurnRunner:
                         on_tool_start=_on_tool_start,
                     )
                     self.chat_manager.publish(job, "tool_result", {"results": traces})
+                    if notebook_id is not None:
+                        updated_source_ids: list[int] = []
+                        for tr, call in zip(traces, round_calls, strict=False):
+                            if tr.get("status") != "ok":
+                                continue
+                            tname = tr.get("name")
+                            if tname == "patch_notebook_source":
+                                raw_args = call.get("function", {}).get("arguments", "{}")
+                                try:
+                                    parsed_args = (
+                                        json.loads(raw_args)
+                                        if isinstance(raw_args, str)
+                                        else raw_args
+                                    )
+                                except ValueError:
+                                    parsed_args = {}
+                                if isinstance(parsed_args, dict):
+                                    sid = parse_optional_int(parsed_args.get("source_id"))
+                                    if sid is not None and sid not in updated_source_ids:
+                                        updated_source_ids.append(sid)
+                            elif tname == "save_notebook_source":
+                                out_txt = str(tr.get("output", ""))
+                                marker_idx = out_txt.find("(id=")
+                                if marker_idx != -1:
+                                    end_idx = out_txt.find(")", marker_idx + 4)
+                                    if end_idx != -1:
+                                        sid = parse_optional_int(out_txt[marker_idx + 4 : end_idx])
+                                        if sid is not None and sid not in updated_source_ids:
+                                            updated_source_ids.append(sid)
+                        if updated_source_ids:
+                            self.chat_manager.publish(
+                                job,
+                                "notebook_source_updated",
+                                {"notebook_id": notebook_id, "source_ids": updated_source_ids},
+                            )
                     for tr in traces:
                         reasoning_parts.append(
                             f"\n[tool_call {tr['name']} ({tr['status']})]: {tr['output']}\n"
@@ -629,6 +666,7 @@ class ChatTurnRunner:
         instance: InstanceRecord | None,
         job: ChatStreamJob,
         notebook_id: int | None = None,
+        active_source_id: int | None = None,
         max_context_length: int | None = None,
         reserved_tokens: int = 0,
     ) -> tuple[list[dict[str, str]], bool]:
@@ -722,6 +760,19 @@ class ChatTurnRunner:
         if prompt_block:
             self.chat_manager.publish(job, "sources", {"sources": sources_meta})
             api_messages.append({"role": "system", "content": prompt_block})
+        if notebook_id is not None and active_source_id is not None:
+            active_src = await self.db.get_notebook_source(notebook_id, active_source_id)
+            if active_src is not None:
+                api_messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            f"Currently focused Notebook source tab: '{active_src.title}' "
+                            f"(source_id={active_src.id}). Prefer this source when the user "
+                            "refers to 'this file' or 'the open source'."
+                        ),
+                    }
+                )
         for msg in kept:
             api_messages.append({"role": msg.role, "content": msg.content})
         return api_messages, full_sources_loaded

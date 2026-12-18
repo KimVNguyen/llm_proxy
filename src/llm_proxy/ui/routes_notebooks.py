@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
@@ -29,6 +29,7 @@ from llm_proxy.notebooks_rag import (
     SourceConflictError,
     ingest_source_to_notebook,
     maybe_enqueue_notebook_index,
+    resolve_editor_language,
     save_conversation_as_notebook_source,
     save_notebook_source_and_reindex,
     select_notebook_studio_context,
@@ -622,6 +623,130 @@ def register_notebooks_routes(
             notebook_id=notebook_id,
             view="sources",
             message=f"Updated source '{updated.title}' ({updated.chunk_count} chunks).",
+        )
+
+    @router.get("/notebooks/{notebook_id}/sources/{source_id}/json")
+    async def get_notebook_source_json(
+        notebook_id: int,
+        source_id: int,
+    ) -> JSONResponse:
+        """Return structured Notebook source content, language, SHA-256, and chunks for Monaco."""
+        source = await db.get_notebook_source(notebook_id, source_id)
+        if source is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Source not found"
+            )
+        chunks = await db.list_notebook_chunks(notebook_id, source_id=source_id)
+        return JSONResponse(
+            {
+                "id": source.id,
+                "notebook_id": source.notebook_id,
+                "title": source.title,
+                "content": source.content,
+                "source_type": source.source_type,
+                "language": resolve_editor_language(source.source_type),
+                "content_sha256": source.content_sha256,
+                "chunking_mode": source.chunking_mode,
+                "indexing_status": source.indexing_status,
+                "token_count": source.token_count,
+                "chunk_count": source.chunk_count,
+                "enabled": source.enabled,
+                "chunks": [
+                    {
+                        "chunk_index": ch.chunk_index,
+                        "title": ch.title,
+                        "heading_path": ch.heading_path,
+                        "context_summary": ch.context_summary,
+                        "token_count": ch.token_count,
+                        "start_char": ch.start_char,
+                        "end_char": ch.end_char,
+                    }
+                    for ch in chunks
+                ],
+            }
+        )
+
+    @router.post("/notebooks/{notebook_id}/sources/{source_id}/save")
+    async def save_notebook_source_json(
+        notebook_id: int,
+        source_id: int,
+        request: Request,
+    ) -> JSONResponse:
+        """Save source edits from Monaco with optimistic SHA-256 conflict detection."""
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            raw_body = await request.json()
+            if not isinstance(raw_body, dict):
+                return JSONResponse(
+                    {"detail": "Invalid JSON payload."},
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                )
+            title = str(raw_body.get("title", "")).strip() or None
+            content = (
+                str(raw_body["content"])
+                if raw_body.get("content") is not None
+                else None
+            )
+            expected_sha256 = str(raw_body.get("expected_sha256", "") or "").strip() or None
+        else:
+            form = await request.form()
+            title = str(form.get("title", "")).strip() or None
+            content_raw = form.get("content")
+            content = str(content_raw) if content_raw is not None else None
+            expected_sha256 = str(form.get("expected_sha256", "") or "").strip() or None
+
+        try:
+            result = await save_notebook_source_and_reindex(
+                db=db,
+                app_state=request.app.state,
+                settings=settings,
+                notebook_id=notebook_id,
+                source_id=source_id,
+                title=title,
+                content=content,
+                expected_sha256=expected_sha256,
+                actor=actor_from_request(request),
+            )
+        except SourceConflictError as exc:
+            cur = exc.current_source
+            return JSONResponse(
+                {
+                    "detail": str(exc),
+                    "current_source": {
+                        "id": cur.id,
+                        "title": cur.title,
+                        "content": cur.content,
+                        "content_sha256": cur.content_sha256,
+                        "language": resolve_editor_language(cur.source_type),
+                    },
+                },
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        except ValueError as exc:
+            return JSONResponse(
+                {"detail": str(exc)},
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+
+        if result is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Source not found"
+            )
+        updated = result.source
+        return JSONResponse(
+            {
+                "id": updated.id,
+                "notebook_id": updated.notebook_id,
+                "title": updated.title,
+                "source_type": updated.source_type,
+                "language": resolve_editor_language(updated.source_type),
+                "content_sha256": updated.content_sha256,
+                "indexing_status": updated.indexing_status,
+                "token_count": updated.token_count,
+                "chunk_count": updated.chunk_count,
+                "content_changed": result.content_changed,
+                "reindexed": result.reindexed,
+            }
         )
 
     @router.post(
