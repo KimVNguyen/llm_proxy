@@ -38,6 +38,7 @@ from llm_proxy.ui.routes_notebooks import (
     build_notebooks_context,
     register_notebooks_routes,
 )
+from llm_proxy.ui.routes_workspaces import WsTicketStore, register_workspace_routes
 from llm_proxy.ui.sidebar import build_sidebar_context
 from llm_proxy.ui.status_cache import StatusSnapshotCache
 
@@ -308,6 +309,16 @@ def mount_ui(
         settings=settings,
         templates=templates,
         mount_path=mount_path,
+    )
+    ws_ticket_store = getattr(app.state, "ws_ticket_store", None)
+    if ws_ticket_store is None:
+        ws_ticket_store = WsTicketStore()
+        app.state.ws_ticket_store = ws_ticket_store
+    register_workspace_routes(
+        router,
+        db=db,
+        settings=settings,
+        ticket_store=ws_ticket_store,
     )
 
     app.include_router(router)

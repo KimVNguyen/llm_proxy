@@ -15,7 +15,7 @@ CONTENT_SECURITY_POLICY = (
     "img-src 'self' data:; "
     "font-src 'self' data:; "
     "worker-src 'self' blob:; "
-    "connect-src 'self'; "
+    "connect-src 'self' ws: wss:; "
     "object-src 'none'; "
     "base-uri 'none'; "
     "form-action 'self'; "
