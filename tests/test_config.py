@@ -157,3 +157,22 @@ def test_settings_rejects_change_me_placeholders() -> None:
             _env_file=None,
             llm_proxy_encryption_key="change-me-to-a-separate-random-secret",
         )
+
+
+def test_settings_env_parity_across_env_example_and_compose() -> None:
+    """S0.2: Every Settings field is documented in .env.example and wired in docker-compose.yml."""
+    from pathlib import Path
+
+    from llm_proxy.config import Settings
+
+    repo_root = Path(__file__).resolve().parent.parent
+    env_example = (repo_root / ".env.example").read_text(encoding="utf-8")
+    compose_txt = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+
+    field_env_names = sorted(name.upper() for name in Settings.model_fields)
+    missing_env = [name for name in field_env_names if name not in env_example]
+    missing_compose = [name for name in field_env_names if name not in compose_txt]
+
+    assert missing_env == [], f"Missing from .env.example: {missing_env}"
+    assert missing_compose == [], f"Missing from docker-compose.yml: {missing_compose}"
+    assert "x-common-env:" in compose_txt
