@@ -166,7 +166,7 @@ def test_strata_and_agent_settings_defaults_and_bounds() -> None:
     s = Settings(_env_file=None)
     assert s.upstream_read_timeout_seconds == 600.0
     assert s.agent_max_tool_rounds == 50
-    assert s.agent_preserve_kv_prefix is True
+    assert s.agent_preserve_kv_prefix is False
     assert s.agent_compaction_model == ""
     assert s.agent_approval_idle_timeout_seconds == 300
 

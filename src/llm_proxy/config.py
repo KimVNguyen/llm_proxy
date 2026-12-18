@@ -62,7 +62,7 @@ class Settings(BaseSettings):
     agent_command_timeout_seconds: float = 30.0
     upstream_read_timeout_seconds: float = 600.0
     agent_max_tool_rounds: int = 50
-    agent_preserve_kv_prefix: bool = True
+    agent_preserve_kv_prefix: bool = False
     agent_compaction_model: str = ""
     agent_approval_idle_timeout_seconds: int = 300
     sandbox_url: str = ""

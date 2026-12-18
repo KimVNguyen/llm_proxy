@@ -259,14 +259,40 @@ def create_app(
 
     @fastapi_app.get("/readyz")
     async def readyz() -> JSONResponse:
-        """Return service readiness status after verifying database connectivity."""
+        """Return service readiness status after verifying database and optional sidecars."""
         healthy = await resolved_db.check_health()
+        checks: dict[str, str] = {}
+        if resolved_settings.sandbox_url.strip():
+            try:
+                sb_resp = await resolved_http.get(
+                    f"{resolved_settings.sandbox_url.rstrip('/')}/healthz", timeout=2.0
+                )
+                checks["sandbox"] = "ok" if sb_resp.status_code == 200 else "degraded"
+            except httpx.HTTPError:
+                checks["sandbox"] = "unreachable"
+        if resolved_settings.browser_sandbox_url.strip():
+            try:
+                br_resp = await resolved_http.get(
+                    f"{resolved_settings.browser_sandbox_url.rstrip('/')}/healthz",
+                    timeout=2.0,
+                )
+                checks["browser_sandbox"] = (
+                    "ok" if br_resp.status_code == 200 else "degraded"
+                )
+            except httpx.HTTPError:
+                checks["browser_sandbox"] = "unreachable"
         if not healthy:
+            payload: dict[str, Any] = {"status": "not_ready", "database": "unreachable"}
+            if checks:
+                payload["checks"] = {"database": "unreachable", **checks}
             return JSONResponse(
-                {"status": "not_ready", "database": "unreachable"},
+                payload,
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        return JSONResponse({"status": "ready", "database": "ok"})
+        ok_payload: dict[str, Any] = {"status": "ready", "database": "ok"}
+        if checks:
+            ok_payload["checks"] = {"database": "ok", **checks}
+        return JSONResponse(ok_payload)
 
     fastapi_app.include_router(nodes.router)
     fastapi_app.include_router(mcp.router)
