@@ -164,7 +164,7 @@ def register_workspace_routes(
 
     @router.get("/partials/workspace", response_class=HTMLResponse)
     async def workspace_panel_partial(
-        request: Request, workspace_id: int | None = None
+        request: Request, workspace_id: int | None = None, new: int = 0
     ) -> HTMLResponse:
         workspaces = await db.list_workspaces()  # type: ignore[attr-defined]
         if templates is None:
@@ -175,6 +175,7 @@ def register_workspace_routes(
             {
                 "workspaces": workspaces,
                 "active_workspace_id": workspace_id,
+                "show_create_form": bool(new),
                 "mount_path": mount_path,
             },
         )

@@ -3898,6 +3898,18 @@ details[open] > summary .vscode-chevron {
   display: none;
 }
 
+.sidebar-new-dropdown {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-new-item.is-primary-mode-action {
+  order: -1;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
 .sidebar-project-trust {
   margin-left: auto;
   padding: 1px 6px;

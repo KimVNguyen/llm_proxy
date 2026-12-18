@@ -58,6 +58,23 @@
       if (activeSection instanceof HTMLDetailsElement) {
         activeSection.open = true;
       }
+      var newSummary = document.querySelector("#sidebar-new-menu > summary");
+      if (newSummary) {
+        var modeLabel =
+          normalized === "notebooks"
+            ? "New Notebook"
+            : normalized === "workspace"
+              ? "New Project"
+              : "New Chat";
+        newSummary.setAttribute("title", modeLabel + " (or switch type)");
+        newSummary.setAttribute("aria-label", modeLabel);
+      }
+      var newChatItem = document.querySelector("#sidebar-new-menu .sidebar-new-chat-item");
+      var newNbItem = document.querySelector("#sidebar-new-menu .new-notebook-btn");
+      var newProjItem = document.querySelector("#sidebar-new-menu .sidebar-new-project-item");
+      if (newChatItem) newChatItem.classList.toggle("is-primary-mode-action", normalized === "chats");
+      if (newNbItem) newNbItem.classList.toggle("is-primary-mode-action", normalized === "notebooks");
+      if (newProjItem) newProjItem.classList.toggle("is-primary-mode-action", normalized === "workspace");
       syncWorkbenchButtons();
       if (persist !== false) {
         try {
@@ -600,6 +617,18 @@
           var newNbMenu = document.getElementById("sidebar-new-menu");
           if (newNbMenu) newNbMenu.open = false;
           setActiveTab("notebooks");
+          closeSidebar();
+          return;
+        }
+        if (
+          target.closest(".sidebar-new-project-item") ||
+          target.closest("#sidebar-projects-section .sidebar-chat-link") ||
+          target.closest("#sidebar-projects-section .vscode-icon-btn")
+        ) {
+          var newProjMenu = document.getElementById("sidebar-new-menu");
+          if (newProjMenu) newProjMenu.open = false;
+          setActiveTab("workspace");
+          setSidebarView("workspace", true);
           closeSidebar();
           return;
         }

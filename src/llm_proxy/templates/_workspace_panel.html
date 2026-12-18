@@ -27,7 +27,7 @@
       <span id="workspace-status-badge" class="badge badge-checking" role="status" aria-live="polite">Ready</span>
     </div>
     <div class="chat-topbar-actions workspace-topbar-actions">
-      <button type="button" id="workspace-new-btn" class="btn btn-secondary btn-sm" aria-expanded="{{ 'true' if not workspaces else 'false' }}" aria-controls="workspace-create-form">+ Workspace</button>
+      <button type="button" id="workspace-new-btn" class="btn btn-secondary btn-sm" aria-expanded="{{ 'true' if (not workspaces or show_create_form) else 'false' }}" aria-controls="workspace-create-form">+ Workspace</button>
       <button type="button" id="workspace-checkpoint-btn" class="btn btn-secondary btn-sm">Checkpoint</button>
       <button type="button" id="workspace-diagnostics-btn" class="btn btn-secondary btn-sm">Diagnostics</button>
       <button type="button" id="workspace-terminal-connect-btn" class="btn btn-primary btn-sm">Terminal</button>
@@ -36,7 +36,7 @@
 
   <div id="workspace-alert" class="alert alert-error workspace-alert" role="alert" hidden></div>
 
-  <form id="workspace-create-form" class="workspace-create-card" {% if workspaces %}hidden{% endif %}>
+  <form id="workspace-create-form" class="workspace-create-card" {% if workspaces and not show_create_form %}hidden{% endif %}>
     <div class="workspace-create-header">
       <div>
         <h2>Create or Register Workspace</h2>

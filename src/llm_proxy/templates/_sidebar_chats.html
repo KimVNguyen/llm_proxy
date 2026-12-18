@@ -36,6 +36,13 @@
                 hx-post="{{ mount_path }}/partials/notebooks/new"
                 hx-target="#tab-content"
                 hx-disabled-elt="this">{{ notebook_icon(14) }}<span>New Notebook</span></button>
+        <button type="button"
+                role="menuitem"
+                class="sidebar-new-item sidebar-new-project-item"
+                aria-label="New Project"
+                hx-get="{{ mount_path }}/partials/workspace?new=1"
+                hx-target="#tab-content"
+                hx-push-url="{{ mount_path }}/?tab=workspace">{{ plus_icon(14) }}<span>New Project</span></button>
       </div>
     </details>
   </div>
@@ -418,8 +425,8 @@
         <a href="{{ mount_path }}/?tab=workspace"
            class="vscode-icon-btn"
            title="New Project"
-           aria-label="Open Workspace IDE"
-           hx-get="{{ mount_path }}/partials/workspace"
+           aria-label="New Project"
+           hx-get="{{ mount_path }}/partials/workspace?new=1"
            hx-target="#tab-content"
            hx-push-url="{{ mount_path }}/?tab=workspace">{{ plus_icon(14) }}</a>
       </span>

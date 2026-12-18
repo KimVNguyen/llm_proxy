@@ -51,10 +51,16 @@ def test_workspace_panel_partial_and_file_endpoints(tmp_path: Path) -> None:
     ).json()
     wid = ws["id"]
 
+    # ?new=1 opens the create workspace form even when workspaces already exist
+    new_panel = client.get("/ui/partials/workspace?new=1")
+    assert new_panel.status_code == 200
+    assert 'id="workspace-create-form" class="workspace-create-card" >' in new_panel.text or 'id="workspace-create-form"' in new_panel.text
+
     # Sidebar and ?workspace_id= selection reflect the created project
     full_with_project = client.get(f"/ui/?tab=workspace&workspace_id={wid}")
     assert full_with_project.status_code == 200
     assert "ide-repo" in full_with_project.text
+    assert "sidebar-new-project-item" in full_with_project.text
 
     # List files
     ls = client.get(f"/ui/api/workspaces/{wid}/files")
