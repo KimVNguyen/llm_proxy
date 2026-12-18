@@ -178,6 +178,22 @@ def test_strata_and_agent_settings_defaults_and_bounds() -> None:
         Settings(_env_file=None, agent_approval_idle_timeout_seconds=0)
 
 
+def test_sandbox_and_policy_settings_defaults() -> None:
+    """S2.1: Sandbox, browser-sandbox, and trust-preset settings have secure defaults."""
+    from llm_proxy.config import Settings
+
+    s = Settings(_env_file=None)
+    assert s.sandbox_url == ""
+    assert s.sandbox_auth_secret == ""
+    assert s.browser_sandbox_url == ""
+    assert s.browser_sandbox_auth_secret == ""
+    assert s.agent_workspace_trust_preset == "balanced"
+    assert s.agent_require_read_approval is True
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, agent_workspace_trust_preset="yolo")  # type: ignore[arg-type]
+
+
 def test_settings_env_parity_across_env_example_and_compose() -> None:
     """S0.2: Every Settings field is documented in .env.example and wired in docker-compose.yml."""
     from pathlib import Path

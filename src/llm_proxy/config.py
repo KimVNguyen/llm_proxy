@@ -65,6 +65,14 @@ class Settings(BaseSettings):
     agent_preserve_kv_prefix: bool = True
     agent_compaction_model: str = ""
     agent_approval_idle_timeout_seconds: int = 300
+    sandbox_url: str = ""
+    sandbox_auth_secret: str = ""
+    browser_sandbox_url: str = ""
+    browser_sandbox_auth_secret: str = ""
+    agent_workspace_trust_preset: Literal["strict", "balanced", "autonomous"] = (
+        "balanced"
+    )
+    agent_require_read_approval: bool = True
     web_search_provider: Literal["none", "duckduckgo", "searxng", "brave", "tavily"] = (
         "brave"
     )
