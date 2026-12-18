@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -91,7 +92,7 @@ class WsTicketStore:
 
 class WorkspaceCreatePayload(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    root_path: str = Field(min_length=1, max_length=500)
+    root_path: str = Field(default="", max_length=500)
     trust_preset: Literal["strict", "balanced", "autonomous"] = "balanced"
     linked_notebook_id: int | None = None
 
@@ -141,6 +142,35 @@ def _resolve_confined_file(ws_dir: Path, rel_path: str) -> Path:
     return candidate
 
 
+def _prepare_workspace_dir(
+    name: str, root_path: str, settings: Settings
+) -> Path:
+    """Resolve and create a new project directory under configured agent_workspace_root."""
+    allowed_root = settings.agent_workspace_root.strip()
+    raw_path = root_path.strip()
+    if allowed_root:
+        base = Path(allowed_root).resolve()
+        if not raw_path:
+            slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip()).strip("-.") or "project"
+            candidate = (base / slug).resolve()
+        elif Path(raw_path).is_absolute():
+            candidate = Path(raw_path).resolve()
+        else:
+            candidate = (base / raw_path).resolve()
+        try:
+            candidate.relative_to(base)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail="Workspace root_path is outside configured agent_workspace_root.",
+            ) from exc
+        candidate.mkdir(parents=True, exist_ok=True)
+        return candidate
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="root_path is required.")
+    return _resolve_workspace_dir(raw_path, settings)
+
+
 async def _require_workspace_dir(
     db: DatabaseProtocol, workspace_id: int, settings: Settings
 ) -> tuple[Any, Path]:
@@ -187,10 +217,12 @@ def register_workspace_routes(
 
     @router.post("/api/workspaces", status_code=201)
     async def api_create_workspace(payload: WorkspaceCreatePayload) -> dict[str, Any]:
-        _resolve_workspace_dir(payload.root_path, settings)
+        resolved_dir = _prepare_workspace_dir(
+            payload.name, payload.root_path, settings
+        )
         ws = await db.create_workspace(  # type: ignore[attr-defined]
             name=payload.name,
-            root_path=payload.root_path,
+            root_path=str(resolved_dir),
             trust_preset=payload.trust_preset,
             linked_notebook_id=payload.linked_notebook_id,
         )

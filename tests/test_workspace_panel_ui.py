@@ -43,6 +43,15 @@ def test_workspace_panel_partial_and_file_endpoints(tmp_path: Path) -> None:
     assert 'data-sidebar-view="workspace"' in full_page.text
     assert 'id="sidebar-projects-section"' in full_page.text
 
+    # Create workspace with auto-created subfolder under agent_workspace_root
+    auto_ws = client.post(
+        "/ui/api/workspaces",
+        json={"name": "auto-app", "root_path": "", "trust_preset": "balanced"},
+        headers=csrf,
+    )
+    assert auto_ws.status_code == 201
+    assert (tmp_path / "auto-app").is_dir()
+
     # Create workspace
     ws = client.post(
         "/ui/api/workspaces",

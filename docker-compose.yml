@@ -102,7 +102,7 @@ services:
       - ${SSH_IDENTITY_HOST_PATH:-~/.ssh/id_ed25519}:/run/ssh/identity:ro
       - ${SSH_KNOWN_HOSTS_HOST_PATH:-~/.ssh/known_hosts}:/run/ssh/known_hosts:ro
       - ${SSH_CONFIG_HOST_PATH:-~/.ssh/config}:/run/ssh/config:ro
-      - ${AGENT_WORKSPACE_HOST_PATH:-.}:/workspace
+      - ${AGENT_WORKSPACE_HOST_PATH:-/home/kimchimik/agent_projects}:/workspace
     healthcheck:
       test: ["CMD", "python", "-c", "import os, urllib.request; port = os.environ.get('LLM_PROXY_PORT', '8004'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=3)"]
       interval: 10s
@@ -133,7 +133,7 @@ services:
       - ${SSH_IDENTITY_HOST_PATH:-~/.ssh/id_ed25519}:/run/ssh/identity:ro
       - ${SSH_KNOWN_HOSTS_HOST_PATH:-~/.ssh/known_hosts}:/run/ssh/known_hosts:ro
       - ${SSH_CONFIG_HOST_PATH:-~/.ssh/config}:/run/ssh/config:ro
-      - ${AGENT_WORKSPACE_HOST_PATH:-.}:/workspace
+      - ${AGENT_WORKSPACE_HOST_PATH:-/home/kimchimik/agent_projects}:/workspace
     healthcheck:
       test: ["CMD", "python", "-c", "import os, time; st = os.stat('/tmp/llm_proxy_worker.heartbeat'); assert (time.time() - st.st_mtime) < 30"]
       interval: 10s
@@ -238,7 +238,7 @@ services:
       SANDBOX_WORKSPACE_ROOT: /workspace
       SANDBOX_AUTH_SECRET: ${SANDBOX_AUTH_SECRET:-dev-sandbox-secret}
     volumes:
-      - ${AGENT_WORKSPACE_HOST_PATH:-.}:/workspace
+      - ${AGENT_WORKSPACE_HOST_PATH:-/home/kimchimik/agent_projects}:/workspace
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
       interval: 10s
