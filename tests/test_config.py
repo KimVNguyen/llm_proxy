@@ -159,6 +159,25 @@ def test_settings_rejects_change_me_placeholders() -> None:
         )
 
 
+def test_strata_and_agent_settings_defaults_and_bounds() -> None:
+    """S1.1: Strata timeout, KV-prefix preservation, compaction model, and agent round settings validate cleanly."""
+    from llm_proxy.config import Settings
+
+    s = Settings(_env_file=None)
+    assert s.upstream_read_timeout_seconds == 600.0
+    assert s.agent_max_tool_rounds == 50
+    assert s.agent_preserve_kv_prefix is True
+    assert s.agent_compaction_model == ""
+    assert s.agent_approval_idle_timeout_seconds == 300
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, upstream_read_timeout_seconds=0.0)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, agent_max_tool_rounds=0)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, agent_approval_idle_timeout_seconds=0)
+
+
 def test_settings_env_parity_across_env_example_and_compose() -> None:
     """S0.2: Every Settings field is documented in .env.example and wired in docker-compose.yml."""
     from pathlib import Path

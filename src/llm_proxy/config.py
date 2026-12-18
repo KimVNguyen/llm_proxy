@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     agent_allow_terminal: bool = False
     agent_require_tool_approval: bool = True
     agent_command_timeout_seconds: float = 30.0
+    upstream_read_timeout_seconds: float = 600.0
+    agent_max_tool_rounds: int = 50
+    agent_preserve_kv_prefix: bool = True
+    agent_compaction_model: str = ""
+    agent_approval_idle_timeout_seconds: int = 300
     web_search_provider: Literal["none", "duckduckgo", "searxng", "brave", "tavily"] = (
         "brave"
     )
@@ -87,6 +92,8 @@ class Settings(BaseSettings):
         "max_request_body_bytes",
         "max_ui_body_bytes",
         "mcp_max_tool_rounds",
+        "agent_max_tool_rounds",
+        "agent_approval_idle_timeout_seconds",
         "memory_top_k",
         "memory_max_chars",
         "notebook_smart_chunk_window_tokens",
@@ -99,7 +106,11 @@ class Settings(BaseSettings):
             raise ValueError("Timing, concurrency, and buffer settings must be >= 1")
         return value
 
-    @field_validator("mcp_tool_timeout_seconds", "agent_command_timeout_seconds")
+    @field_validator(
+        "mcp_tool_timeout_seconds",
+        "agent_command_timeout_seconds",
+        "upstream_read_timeout_seconds",
+    )
     @classmethod
     def _validate_mcp_tool_timeout(cls, value: float) -> float:
         if value <= 0.0:
