@@ -1,13 +1,18 @@
 """Built-in Chat Harness tool registry and facade re-exporting workspace, web, and notebook tools."""
 
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from llm_proxy.browser_sandbox.client import BrowserSandboxClient
+from llm_proxy.codebase_index import chunk_source_file, search_chunks_in_memory
 from llm_proxy.config import Settings
 from llm_proxy.models import NotebookSourceType
 from llm_proxy.protocols import DatabaseProtocol
+from llm_proxy.sandbox.client import SandboxClient
+from llm_proxy.ui.agent_engine import PlanState
 from llm_proxy.ui.notebook_tools import (
     _format_available_sources,
     _format_numbered_lines,
@@ -39,6 +44,12 @@ from llm_proxy.ui.patch_engine import (
     _strip_line_number_prefixes,
     parse_optional_bool,
     parse_optional_int,
+)
+from llm_proxy.ui.policy_engine import redact_secrets
+from llm_proxy.ui.prompt_guard import (
+    SessionTaintTracker,
+    detect_outbound_secret_exfil,
+    quarantine_untrusted_output,
 )
 from llm_proxy.ui.web_tools import (
     _cache_web_search,
@@ -172,6 +183,11 @@ def build_openai_builtin_tools(
     conversation_id: int | None = None,
     exclude_message_id: int | None = None,
     full_notebook_sources_loaded: bool = False,
+    sandbox_client: SandboxClient | None = None,
+    browser_client: BrowserSandboxClient | None = None,
+    taint_tracker: SessionTaintTracker | None = None,
+    turn_nonce: str = "",
+    plan_state: PlanState | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Callable[[dict[str, Any]], Awaitable[str]]]]:
     """Build OpenAI function schemas and async handlers for selected built-in Harness tools."""
     groups = {g.strip().lower() for g in (enabled_groups or []) if g.strip()}
@@ -183,6 +199,28 @@ def build_openai_builtin_tools(
     schemas: list[dict[str, Any]] = []
     handlers: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {}
     ws_root = settings.agent_workspace_root.strip()
+    active_sandbox = sandbox_client
+    if (
+        active_sandbox is None
+        and settings.sandbox_url.strip()
+        and settings.sandbox_auth_secret.strip()
+    ):
+        active_sandbox = SandboxClient(
+            base_url=settings.sandbox_url,
+            auth_secret=settings.sandbox_auth_secret,
+            http_client=http_client,
+        )
+    active_browser = browser_client
+    if (
+        active_browser is None
+        and settings.browser_sandbox_url.strip()
+        and settings.browser_sandbox_auth_secret.strip()
+    ):
+        active_browser = BrowserSandboxClient(
+            base_url=settings.browser_sandbox_url,
+            auth_secret=settings.browser_sandbox_auth_secret,
+            http_client=http_client,
+        )
 
     if "files" in groups and ws_root:
         schemas.extend(
@@ -260,10 +298,33 @@ def build_openai_builtin_tools(
                     {"path": {"type": "string"}, "content": {"type": "string"}},
                     ["path", "content"],
                 ),
+                _fn_schema(
+                    "delete_file",
+                    "Delete a file inside the workspace.",
+                    {"path": {"type": "string"}},
+                    ["path"],
+                ),
+                _fn_schema(
+                    "move_file",
+                    "Move or rename a file inside the workspace.",
+                    {"src_path": {"type": "string"}, "dst_path": {"type": "string"}},
+                    ["src_path", "dst_path"],
+                ),
+                _fn_schema(
+                    "search_codebase",
+                    "Semantic/symbol search across workspace source files.",
+                    {"query": {"type": "string"}, "top_k": {"type": "integer"}},
+                    ["query"],
+                ),
             ]
         )
 
         async def _list(args: dict[str, Any]) -> str:
+            if active_sandbox is not None:
+                res = await active_sandbox.list_files(
+                    subdir=str(args.get("path", "")).lstrip("./")
+                )
+                return "\n".join(res.files) or "(no files)"
             return list_files(
                 ws_root,
                 str(args.get("path", ".")),
@@ -271,11 +332,27 @@ def build_openai_builtin_tools(
             )
 
         async def _grep(args: dict[str, Any]) -> str:
+            if active_sandbox is not None:
+                res = await active_sandbox.grep(
+                    str(args.get("pattern", "")),
+                    subdir=str(args.get("path", "")).lstrip("./"),
+                )
+                return (
+                    "\n".join(f"{m.path}:{m.line}: {m.text}" for m in res.matches)
+                    or "(no matches)"
+                )
             return grep_search(
                 ws_root, str(args.get("pattern", "")), str(args.get("path", "."))
             )
 
         async def _read(args: dict[str, Any]) -> str:
+            if active_sandbox is not None:
+                res = await active_sandbox.read_file(
+                    str(args.get("path", "")),
+                    start_line=parse_optional_int(args.get("start_line")),
+                    end_line=parse_optional_int(args.get("end_line")),
+                )
+                return res.content
             return read_file(
                 ws_root,
                 str(args.get("path", "")),
@@ -290,16 +367,30 @@ def build_openai_builtin_tools(
                 if "edits" in args and args["edits"] is not None
                 else None
             )
-            out = patch_file(
-                ws_root,
-                target_path,
-                str(args.get("old_text", "") or ""),
-                str(args.get("new_text", "") or ""),
-                start_line=parse_optional_int(args.get("start_line")),
-                end_line=parse_optional_int(args.get("end_line")),
-                edits=raw_edits,
-                replace_all=parse_optional_bool(args.get("replace_all")),
-            )
+            if (
+                active_sandbox is not None
+                and raw_edits is None
+                and parse_optional_int(args.get("start_line")) is None
+                and str(args.get("old_text", "") or "")
+            ):
+                res = await active_sandbox.patch_file(
+                    target_path,
+                    old_text=str(args.get("old_text", "")),
+                    new_text=str(args.get("new_text", "")),
+                    replace_all=bool(parse_optional_bool(args.get("replace_all"))),
+                )
+                out = f"Patched {res.path} ({res.replacements} replacement(s))."
+            else:
+                out = patch_file(
+                    ws_root,
+                    target_path,
+                    str(args.get("old_text", "") or ""),
+                    str(args.get("new_text", "") or ""),
+                    start_line=parse_optional_int(args.get("start_line")),
+                    end_line=parse_optional_int(args.get("end_line")),
+                    edits=raw_edits,
+                    replace_all=parse_optional_bool(args.get("replace_all")),
+                )
             await db.record_audit_event(
                 actor=actor,
                 action="tool.patch_file",
@@ -309,7 +400,13 @@ def build_openai_builtin_tools(
 
         async def _write(args: dict[str, Any]) -> str:
             target_path = str(args.get("path", ""))
-            out = write_file(ws_root, target_path, str(args.get("content", "")))
+            if active_sandbox is not None:
+                res = await active_sandbox.write_file(
+                    target_path, str(args.get("content", ""))
+                )
+                out = f"Wrote {res.path} ({res.bytes_written} bytes)."
+            else:
+                out = write_file(ws_root, target_path, str(args.get("content", "")))
             await db.record_audit_event(
                 actor=actor,
                 action="tool.write_file",
@@ -317,11 +414,107 @@ def build_openai_builtin_tools(
             )
             return out
 
+        async def _delete(args: dict[str, Any]) -> str:
+            target_path = str(args.get("path", ""))
+            if active_sandbox is not None:
+                await active_sandbox.delete_file(target_path)
+            else:
+                target = resolve_workspace_path(ws_root, target_path)
+                if not target.is_file():
+                    return f"Error: file not found: {target_path}"
+                target.unlink()
+            await db.record_audit_event(
+                actor=actor, action="tool.delete_file", target=target_path[:120]
+            )
+            return f"Deleted {target_path}."
+
+        async def _move(args: dict[str, Any]) -> str:
+            src_path = str(args.get("src_path", ""))
+            dst_path = str(args.get("dst_path", ""))
+            if active_sandbox is not None:
+                await active_sandbox.move_file(src_path, dst_path)
+            else:
+                src = resolve_workspace_path(ws_root, src_path)
+                dst = resolve_workspace_path(ws_root, dst_path)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                src.rename(dst)
+            await db.record_audit_event(
+                actor=actor,
+                action="tool.move_file",
+                target=f"{src_path}->{dst_path}"[:120],
+            )
+            return f"Moved {src_path} -> {dst_path}."
+
+        async def _search_codebase(args: dict[str, Any]) -> str:
+            query = str(args.get("query", "")).strip()
+            top_k = max(1, min(int(args.get("top_k", 5) or 5), 20))
+            root = Path(ws_root).resolve()
+            all_chunks = []
+            if active_sandbox is not None:
+                ls = await active_sandbox.list_files(max_entries=200)
+                rel_files = ls.files
+            else:
+                rel_files = [
+                    p.relative_to(root).as_posix()
+                    for p in sorted(root.rglob("*"))
+                    if p.is_file() and not any(part in _IGNORED_DIRS for part in p.parts)
+                ][:200]
+            for rel in rel_files:
+                if not rel.endswith((".py", ".js", ".ts", ".html", ".css", ".md")):
+                    continue
+                try:
+                    if active_sandbox is not None:
+                        text = (await active_sandbox.read_file(rel)).content
+                    else:
+                        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+                except (OSError, httpx.HTTPError):
+                    continue
+                all_chunks.extend(chunk_source_file(rel, text))
+            hits = search_chunks_in_memory(all_chunks, query=query, top_k=top_k)
+            if not hits:
+                return "(no matching code chunks)"
+            return "\n\n".join(
+                f"### {h.file_path}:{h.start_line}-{h.end_line} ({h.symbol_name or 'block'})\n{h.content[:800]}"
+                for h in hits
+            )
+
         handlers["list_files"] = _list
         handlers["grep_search"] = _grep
         handlers["read_file"] = _read
         handlers["patch_file"] = _patch
         handlers["write_file"] = _write
+        handlers["delete_file"] = _delete
+        handlers["move_file"] = _move
+        handlers["search_codebase"] = _search_codebase
+
+    if plan_state is not None:
+        schemas.append(
+            _fn_schema(
+                "update_plan",
+                "Update the structured multi-step coding plan checklist.",
+                {
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string"},
+                                "status": {"type": "string"},
+                            },
+                            "required": ["title", "status"],
+                        },
+                    }
+                },
+                ["steps"],
+            )
+        )
+
+        async def _update_plan(args: dict[str, Any]) -> str:
+            raw_steps = args.get("steps")
+            updated = plan_state.update(raw_steps if isinstance(raw_steps, list) else [])
+            return f"Updated plan ({len(updated)} step(s))."
+
+        handlers["update_plan"] = _update_plan
 
     if "terminal" in groups and ws_root and settings.agent_allow_terminal:
         schemas.append(
@@ -335,17 +528,26 @@ def build_openai_builtin_tools(
 
         async def _run_cmd(args: dict[str, Any]) -> str:
             cmd = str(args.get("command", ""))
-            out = await run_terminal_command(
-                ws_root,
-                cmd,
-                timeout_seconds=settings.agent_command_timeout_seconds,
-            )
+            if active_sandbox is not None:
+                res = await active_sandbox.exec_command(
+                    cmd, timeout_seconds=settings.agent_command_timeout_seconds
+                )
+                raw_out = (
+                    f"exit_code={res.exit_code}\n{res.stdout}"
+                    + (f"\n[stderr]\n{res.stderr}" if res.stderr else "")
+                )
+            else:
+                raw_out = await run_terminal_command(
+                    ws_root,
+                    cmd,
+                    timeout_seconds=settings.agent_command_timeout_seconds,
+                )
             await db.record_audit_event(
                 actor=actor,
                 action="tool.run_command",
                 target=cmd.strip()[:120],
             )
-            return out
+            return redact_secrets(raw_out)
 
         handlers["run_command"] = _run_cmd
 
@@ -367,19 +569,67 @@ def build_openai_builtin_tools(
             ]
         )
 
+        def _maybe_quarantine(text: str, source: str) -> str:
+            if turn_nonce:
+                wrapped, _ = quarantine_untrusted_output(
+                    text,
+                    nonce=turn_nonce,
+                    source=source,
+                    taint_tracker=taint_tracker,
+                )
+                return wrapped
+            return text
+
         async def _web_search(args: dict[str, Any]) -> str:
-            return await web_search(
+            out = await web_search(
                 str(args.get("query", "")),
                 limit=int(args.get("limit", 5)),
                 settings=settings,
                 http_client=http_client,
             )
+            return _maybe_quarantine(out, "web:search")
 
         async def _fetch_url(args: dict[str, Any]) -> str:
-            return await fetch_url(str(args.get("url", "")), http_client=http_client)
+            url = str(args.get("url", ""))
+            exfil, reason = detect_outbound_secret_exfil(url)
+            if exfil:
+                return f"Blocked: {reason}"
+            out = await fetch_url(url, http_client=http_client)
+            return _maybe_quarantine(out, f"web:{url[:80]}")
 
         handlers["web_search"] = _web_search
         handlers["fetch_url"] = _fetch_url
+
+        if active_browser is not None:
+            schemas.append(
+                _fn_schema(
+                    "browser_extract",
+                    "Render a JS web page in the stealth Camoufox browser sandbox and extract clean text.",
+                    {
+                        "url": {"type": "string"},
+                        "include_screenshot": {"type": "boolean"},
+                    },
+                    ["url"],
+                )
+            )
+
+            async def _browser_extract(args: dict[str, Any]) -> str:
+                url = str(args.get("url", ""))
+                exfil, reason = detect_outbound_secret_exfil(url)
+                if exfil:
+                    return f"Blocked: {reason}"
+                res = await active_browser.extract(
+                    url,
+                    include_screenshot=bool(args.get("include_screenshot", False)),
+                )
+                if res.get("status") == "blocked_captcha":
+                    return f"Blocked (CAPTCHA): {res.get('message', 'CAPTCHA detected')}"
+                if res.get("status") != "ok":
+                    return f"Blocked: {res.get('message', 'navigation rejected')}"
+                body = f"Title: {res.get('title', '')}\n\n{res.get('text', '')}"
+                return _maybe_quarantine(body, f"browser:{url[:80]}")
+
+            handlers["browser_extract"] = _browser_extract
 
     if "notebook" in groups and notebook_id is not None:
         nb_id = notebook_id

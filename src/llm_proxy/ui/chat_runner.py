@@ -4,6 +4,7 @@ import asyncio
 import codecs
 import json
 import logging
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -31,6 +32,7 @@ from llm_proxy.notebooks_rag import (
 )
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 from llm_proxy.routes.openai_proxy import SSEStreamAccumulator
+from llm_proxy.ui.agent_engine import AgentLoopGuard, PlanState
 from llm_proxy.ui.builtin_tools import (
     build_openai_builtin_tools,
     parse_optional_bool,
@@ -67,6 +69,7 @@ from llm_proxy.ui.notebook_tools import (
     prepare_notebook_source_diff_meta,
     prepare_notebook_source_patch_with_meta,
 )
+from llm_proxy.ui.prompt_guard import SessionTaintTracker
 from llm_proxy.upstream import (
     UpstreamTarget,
     parse_sse_data_line,
@@ -260,6 +263,10 @@ class ChatTurnRunner:
                     if builtin_tools
                     else self.settings.mcp_max_tool_rounds
                 )
+                turn_nonce = secrets.token_hex(12)
+                taint_tracker = SessionTaintTracker()
+                plan_state = PlanState() if builtin_tools else None
+                loop_guard = AgentLoopGuard(max_rounds=max_tool_rounds)
                 for round_idx in range(max_tool_rounds + 1):
                     # Hold NodeQueue and DB execution slot only across active LLM inference,
                     # releasing them during tool execution and human approval waits.
@@ -315,6 +322,9 @@ class ChatTurnRunner:
                                         conversation_id=conv_id,
                                         exclude_message_id=assistant_msg.id,
                                         full_notebook_sources_loaded=full_sources_loaded,
+                                        taint_tracker=taint_tracker,
+                                        turn_nonce=turn_nonce,
+                                        plan_state=plan_state,
                                     )
                                 )
                                 openai_tools = sort_openai_tools(
@@ -480,6 +490,27 @@ class ChatTurnRunner:
                         return
                     round_calls = tool_acc.finalize() if tool_acc is not None else []
                     if not round_calls or round_idx >= max_tool_rounds:
+                        break
+                    # Check doom-loop guard before executing repeated identical calls.
+                    loop_err: str | None = None
+                    for rc in round_calls:
+                        fn_obj = rc.get("function") or {}
+                        try:
+                            rc_args = json.loads(str(fn_obj.get("arguments") or "{}"))
+                        except ValueError:
+                            rc_args = {}
+                        loop_err = loop_guard.check_tool_call(
+                            str(fn_obj.get("name") or ""),
+                            rc_args if isinstance(rc_args, dict) else {},
+                        )
+                        if loop_err is not None:
+                            break
+                    if loop_err is not None:
+                        content_parts.append(f"\n\n{loop_err}")
+                        self.chat_manager.publish(
+                            job, "delta", {"content": f"\n\n{loop_err}"}
+                        )
+                        await _flush_partial(force=True)
                         break
 
                     self.chat_manager.publish(
