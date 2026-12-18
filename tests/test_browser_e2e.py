@@ -958,12 +958,13 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     )
                     await _assert_chat_viewport_anchored_helper(page, label="standalone_chat")
 
-                    # 6. Settings screen: sidebar tabs + "Enter sends message" defaults to checked (Yes)
+                    # 6. Settings screen: sidebar tabs + "Ctrl+Enter sends message" defaults to checked
                     await page.click("#sidebar-settings-link")
                     await page.wait_for_selector("#settings-panel .settings-sidebar", timeout=5000)
                     assert "tab=settings" in page.url
-                    enter_toggle = page.locator("#setting-enter-to-send")
-                    assert await enter_toggle.is_checked() is True
+                    assert await page.locator("#setting-enter-to-send").count() == 0
+                    ctrl_enter_toggle = page.locator("#setting-ctrl-enter-to-send")
+                    assert await ctrl_enter_toggle.is_checked() is True
                     fast_write_toggle = page.locator("#setting-fast-write-finish")
                     assert await fast_write_toggle.is_checked() is True
                     await fast_write_toggle.uncheck()
@@ -980,24 +981,24 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                         )
                         == "1"
                     )
-                    await enter_toggle.uncheck()
+                    await ctrl_enter_toggle.uncheck()
                     assert (
-                        await page.evaluate("window.localStorage.getItem('llm_proxy_enter_to_send')")
+                        await page.evaluate(
+                            "window.localStorage.getItem('llm_proxy_ctrl_enter_to_send')"
+                        )
                         == "0"
                     )
                     await page.click("#settings-panel .settings-tab-link:has-text('Nodes & Power')")
                     await page.wait_for_selector("#nodes-cards", timeout=5000)
                     await page.goto(f"{base_url}/ui/?tab=chat", wait_until="networkidle")
-                    chat_inp = page.locator("#chat_input")
-                    await chat_inp.fill("Line one")
-                    await chat_inp.press("Enter")
-                    assert await chat_inp.input_value() == "Line one\n"
                     await page.click("#sidebar-settings-link")
-                    await page.wait_for_selector("#setting-enter-to-send", timeout=5000)
-                    assert await page.locator("#setting-enter-to-send").is_checked() is False
-                    await page.locator("#setting-enter-to-send").check()
+                    await page.wait_for_selector("#setting-ctrl-enter-to-send", timeout=5000)
+                    assert await page.locator("#setting-ctrl-enter-to-send").is_checked() is False
+                    await page.locator("#setting-ctrl-enter-to-send").check()
                     assert (
-                        await page.evaluate("window.localStorage.getItem('llm_proxy_enter_to_send')")
+                        await page.evaluate(
+                            "window.localStorage.getItem('llm_proxy_ctrl_enter_to_send')"
+                        )
                         == "1"
                     )
 

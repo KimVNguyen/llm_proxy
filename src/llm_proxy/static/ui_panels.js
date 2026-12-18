@@ -7,17 +7,8 @@
   var UI = (window.LLMProxyUI = window.LLMProxyUI || {});
   var defaultBroadcastIp =
     (document.body && document.body.dataset.defaultBroadcastIp) || "192.168.1.255";
-  var ENTER_SEND_KEY = "llm_proxy_enter_to_send";
   var CTRL_ENTER_SEND_KEY = "llm_proxy_ctrl_enter_to_send";
   var FAST_WRITE_KEY = "llm_proxy_fast_write_finish";
-
-  function getEnterToSendEnabled() {
-    try {
-      return window.localStorage.getItem(ENTER_SEND_KEY) !== "0";
-    } catch (err) {
-      return true;
-    }
-  }
 
   function getCtrlEnterToSendEnabled() {
     try {
@@ -36,20 +27,12 @@
   }
 
   function syncGeneralSettingsUI() {
-    var enterEnabled = getEnterToSendEnabled();
     var ctrlEnterEnabled = getCtrlEnterToSendEnabled();
-    var cb = document.getElementById("setting-enter-to-send");
-    if (cb instanceof HTMLInputElement) cb.checked = enterEnabled;
     var ctrlCb = document.getElementById("setting-ctrl-enter-to-send");
     if (ctrlCb instanceof HTMLInputElement) ctrlCb.checked = ctrlEnterEnabled;
-    var hintText = "Use Send button to send \u00b7 Enter for new line";
-    if (enterEnabled && ctrlEnterEnabled) {
-      hintText = "Enter or Ctrl+Enter to send \u00b7 Shift+Enter for new line";
-    } else if (ctrlEnterEnabled) {
-      hintText = "Ctrl+Enter to send \u00b7 Enter for new line";
-    } else if (enterEnabled) {
-      hintText = "Enter to send \u00b7 Shift+Enter for new line";
-    }
+    var hintText = ctrlEnterEnabled
+      ? "Enter or Ctrl+Enter to send \u00b7 Shift+Enter for new line"
+      : "Enter to send \u00b7 Shift+Enter for new line";
     document.querySelectorAll(".chat-composer-hint").forEach(function (hint) {
       hint.textContent = hintText;
     });
@@ -316,15 +299,6 @@
 
   document.addEventListener("change", function (e) {
     var target = e.target;
-    if (target instanceof HTMLInputElement && target.id === "setting-enter-to-send") {
-      try {
-        window.localStorage.setItem(ENTER_SEND_KEY, target.checked ? "1" : "0");
-      } catch (err) {
-        // Ignore storage errors in private browsing modes.
-      }
-      syncGeneralSettingsUI();
-      return;
-    }
     if (target instanceof HTMLInputElement && target.id === "setting-ctrl-enter-to-send") {
       try {
         window.localStorage.setItem(CTRL_ENTER_SEND_KEY, target.checked ? "1" : "0");
@@ -466,7 +440,6 @@
     }
   }
 
-  UI.getEnterToSendEnabled = getEnterToSendEnabled;
   UI.getCtrlEnterToSendEnabled = getCtrlEnterToSendEnabled;
   UI.getFastWriteFinishEnabled = getFastWriteFinishEnabled;
   UI.syncGeneralSettingsUI = syncGeneralSettingsUI;

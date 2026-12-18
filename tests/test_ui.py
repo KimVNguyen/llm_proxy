@@ -2199,8 +2199,7 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
         assert settings_r.status_code == 200
         assert 'id="settings-panel"' in settings_r.text
         assert 'class="settings-sidebar"' in settings_r.text
-        assert 'id="setting-enter-to-send"' in settings_r.text
-        assert 'id="setting-enter-to-send" type="checkbox" checked' in settings_r.text
+        assert 'id="setting-enter-to-send"' not in settings_r.text
         assert 'id="setting-ctrl-enter-to-send" type="checkbox" checked' in settings_r.text
         assert 'id="setting-fast-write-finish"' in settings_r.text
         assert 'id="setting-fast-write-finish" type="checkbox" checked' in settings_r.text

@@ -872,7 +872,7 @@
         form.requestSubmit();
         return;
       }
-      if (!isCtrlOrMeta && !e.shiftKey && UI.getEnterToSendEnabled()) {
+      if (!isCtrlOrMeta && !e.shiftKey) {
         e.preventDefault();
         form.requestSubmit();
       }
