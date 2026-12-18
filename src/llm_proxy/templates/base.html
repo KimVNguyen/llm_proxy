@@ -117,6 +117,21 @@
                 aria-label="Search Notebooks and Chats">
           {{ search_icon(20) }}
         </button>
+        <a href="{{ mount_path }}/?tab=workspace"
+           id="activity-workspace-btn"
+           data-tab="workspace"
+           class="vscode-activity-btn sidebar-link {% if active_tab == 'workspace' %}active{% endif %}"
+           title="Coding Agent Workspace"
+           aria-label="Coding Agent Workspace"
+           {% if active_tab == 'workspace' %}aria-current="page"{% endif %}
+           hx-get="{{ mount_path }}/partials/workspace"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=workspace">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 18 22 12 16 6"></polyline>
+            <polyline points="8 6 2 12 8 18"></polyline>
+          </svg>
+        </a>
       </div>
       <div class="vscode-activity-bottom">
         <a href="{{ mount_path }}/?tab=settings"

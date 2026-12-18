@@ -1,0 +1,52 @@
+<section id="workspace-ide-panel" class="workspace-ide-panel" data-mount-path="{{ mount_path }}" aria-label="Coding Agent Workspace">
+  <header class="workspace-ide-toolbar">
+    <div class="workspace-ide-title-group">
+      <h1>Workspace IDE</h1>
+      <select id="workspace-selector" class="form-select" aria-label="Select Workspace">
+        {% for ws in workspaces %}
+          <option value="{{ ws.id }}" data-trust="{{ ws.trust_preset }}" data-notebook="{{ ws.linked_notebook_id or '' }}">{{ ws.name }}</option>
+        {% endfor %}
+      </select>
+      <label class="sr-only" for="workspace-trust-preset">Workspace Trust Preset</label>
+      <select id="workspace-trust-preset" class="form-select" aria-label="Workspace Trust Preset">
+        <option value="strict">Trust: Strict</option>
+        <option value="balanced" selected>Trust: Balanced</option>
+        <option value="autonomous">Trust: Autonomous</option>
+      </select>
+    </div>
+    <div class="workspace-ide-actions">
+      <button type="button" id="workspace-checkpoint-btn" class="btn btn-secondary">Save Checkpoint</button>
+      <button type="button" id="workspace-diagnostics-btn" class="btn btn-secondary">Run Diagnostics</button>
+      <button type="button" id="workspace-terminal-connect-btn" class="btn btn-primary">Connect Terminal</button>
+    </div>
+  </header>
+
+  <div class="workspace-ide-body">
+    <aside class="workspace-explorer" aria-label="Workspace Explorer">
+      <h2>Explorer</h2>
+      <ul id="workspace-file-tree" class="workspace-file-tree" role="tree" aria-label="Workspace files"></ul>
+    </aside>
+
+    <div class="workspace-editor-column">
+      <div class="workspace-editor-bar">
+        <span id="workspace-active-file" class="workspace-active-file">No file selected</span>
+        <button type="button" id="workspace-save-file-btn" class="btn btn-primary" disabled>Save File</button>
+      </div>
+      <textarea id="workspace-file-editor" class="workspace-file-editor" aria-label="Workspace file editor" spellcheck="false" placeholder="Select a file from Explorer to inspect or edit…"></textarea>
+
+      <div class="workspace-drawer" aria-label="Workspace Drawer">
+        <div class="workspace-drawer-tabs" role="tablist">
+          <button type="button" role="tab" id="ws-tab-terminal" aria-selected="true" class="btn btn-secondary">Terminal</button>
+          <button type="button" role="tab" id="ws-tab-problems" aria-selected="false" class="btn btn-secondary">Problems</button>
+          <button type="button" role="tab" id="ws-tab-checkpoints" aria-selected="false" class="btn btn-secondary">Checkpoints</button>
+        </div>
+        <div id="workspace-drawer-output" class="workspace-drawer-output" role="region" aria-live="polite"></div>
+        <form id="workspace-terminal-form" class="workspace-terminal-form">
+          <label class="sr-only" for="workspace-terminal-input">Terminal command</label>
+          <input id="workspace-terminal-input" type="text" class="form-input" placeholder="Send command to sandbox PTY…" autocomplete="off" />
+          <button type="submit" class="btn btn-secondary">Send</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</section>

@@ -38,7 +38,11 @@ from llm_proxy.ui.routes_notebooks import (
     build_notebooks_context,
     register_notebooks_routes,
 )
-from llm_proxy.ui.routes_workspaces import WsTicketStore, register_workspace_routes
+from llm_proxy.ui.routes_workspaces import (
+    WsTicketStore,
+    build_workspace_ws_router,
+    register_workspace_routes,
+)
 from llm_proxy.ui.sidebar import build_sidebar_context
 from llm_proxy.ui.status_cache import StatusSnapshotCache
 
@@ -319,9 +323,19 @@ def mount_ui(
         db=db,
         settings=settings,
         ticket_store=ws_ticket_store,
+        templates=templates,
+        mount_path=mount_path,
     )
 
     app.include_router(router)
+    app.include_router(
+        build_workspace_ws_router(
+            db=db,
+            settings=settings,
+            ticket_store=ws_ticket_store,
+            mount_path=mount_path,
+        )
+    )
 
 
 __all__ = [

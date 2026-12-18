@@ -1,7 +1,10 @@
-"""Workspaces, single-use WebSocket ticket auth, Git checkpoints, and diagnostics routes (Epic 5)."""
+"""Workspaces, Web IDE partial, file CRUD, single-use WS ticket PTY bridge, checkpoints, and diagnostics (Epic 5)."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import os
 import secrets
 import time
 from collections.abc import Callable
@@ -9,17 +12,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import (
+    APIRouter,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from llm_proxy.config import Settings
 from llm_proxy.protocols import DatabaseProtocol
+from llm_proxy.sandbox.daemon import _SKIP_DIRS, MAX_FILE_BYTES
 from llm_proxy.sandbox.git_checkpoints import (
     create_checkpoint,
     list_checkpoints,
     restore_checkpoint,
 )
 from llm_proxy.sandbox.lsp_bridge import collect_diagnostics
+from llm_proxy.sandbox.pty_manager import PtySessionManager
 
 
 @dataclass
@@ -87,6 +101,11 @@ class WorkspaceUpdatePayload(BaseModel):
     linked_notebook_id: int | None = None
 
 
+class WorkspaceFileWritePayload(BaseModel):
+    path: str = Field(min_length=1, max_length=400)
+    content: str
+
+
 class CheckpointRestorePayload(BaseModel):
     ref: str = Field(min_length=1, max_length=200)
 
@@ -108,14 +127,41 @@ def _resolve_workspace_dir(root_path: str, settings: Settings) -> Path:
     return candidate
 
 
+def _resolve_confined_file(ws_dir: Path, rel_path: str) -> Path:
+    cleaned = rel_path.strip()
+    if not cleaned or Path(cleaned).is_absolute():
+        raise HTTPException(status_code=400, detail="Relative file path is required.")
+    candidate = (ws_dir / cleaned).resolve()
+    try:
+        rel = candidate.relative_to(ws_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Path escapes workspace root.") from exc
+    if rel.parts and rel.parts[0] == ".git":
+        raise HTTPException(status_code=400, detail="Access to .git internals is blocked.")
+    return candidate
+
+
 def register_workspace_routes(
     router: APIRouter,
     *,
     db: DatabaseProtocol,
     settings: Settings,
     ticket_store: WsTicketStore,
+    templates: Jinja2Templates | None = None,
+    mount_path: str = "/ui",
 ) -> None:
-    """Register coding-agent workspace API endpoints on the UI router."""
+    """Register coding-agent workspace HTML partial, API endpoints, and WS terminal bridge."""
+
+    @router.get("/partials/workspace", response_class=HTMLResponse)
+    async def workspace_panel_partial(request: Request) -> HTMLResponse:
+        workspaces = await db.list_workspaces()  # type: ignore[attr-defined]
+        if templates is None:
+            return HTMLResponse('<section id="workspace-ide-panel"></section>')
+        return templates.TemplateResponse(
+            request,
+            "_workspace_panel.html",
+            {"workspaces": workspaces, "mount_path": mount_path},
+        )
 
     @router.get("/api/workspaces")
     async def api_list_workspaces() -> dict[str, Any]:
@@ -144,6 +190,61 @@ def register_workspace_routes(
         if ws is None:
             raise HTTPException(status_code=404, detail="Workspace not found.")
         return ws.model_dump(mode="json")
+
+    @router.get("/api/workspaces/{workspace_id}/files")
+    async def api_workspace_files(workspace_id: int) -> dict[str, Any]:
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        files: list[str] = []
+        for dirpath, dirnames, filenames in os.walk(ws_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+            for fname in sorted(filenames):
+                files.append((Path(dirpath) / fname).relative_to(ws_dir).as_posix())
+                if len(files) >= 500:
+                    return {"files": files, "truncated": True}
+        return {"files": files, "truncated": False}
+
+    @router.get("/api/workspaces/{workspace_id}/files/read")
+    async def api_workspace_file_read(
+        workspace_id: int, path: str = Query(..., min_length=1)
+    ) -> dict[str, Any]:
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        target = _resolve_confined_file(ws_dir, path)
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found.")
+        if target.stat().st_size > MAX_FILE_BYTES:
+            raise HTTPException(status_code=400, detail="File exceeds 1 MiB text limit.")
+        raw = target.read_bytes()
+        if b"\x00" in raw[:8192]:
+            raise HTTPException(status_code=400, detail="Binary files are not supported.")
+        return {
+            "path": target.relative_to(ws_dir).as_posix(),
+            "content": raw.decode("utf-8", errors="replace"),
+        }
+
+    @router.post("/api/workspaces/{workspace_id}/files/write")
+    async def api_workspace_file_write(
+        workspace_id: int, payload: WorkspaceFileWritePayload
+    ) -> dict[str, Any]:
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        target = _resolve_confined_file(ws_dir, payload.path)
+        raw = payload.content.encode("utf-8")
+        if len(raw) > MAX_FILE_BYTES:
+            raise HTTPException(status_code=400, detail="Content exceeds 1 MiB limit.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        return {
+            "path": target.relative_to(ws_dir).as_posix(),
+            "bytes_written": len(raw),
+        }
 
     @router.post("/api/workspaces/{workspace_id}/ws-ticket")
     async def api_issue_ws_ticket(
@@ -224,3 +325,63 @@ def register_workspace_routes(
                 for d in diags
             ]
         }
+
+
+def build_workspace_ws_router(
+    *,
+    db: DatabaseProtocol,
+    settings: Settings,
+    ticket_store: WsTicketStore,
+    mount_path: str = "/ui",
+) -> APIRouter:
+    """Create a dedicated WebSocket router authenticated via single-use ``WsTicketStore``."""
+    ws_router = APIRouter(prefix=mount_path, include_in_schema=False)
+
+    @ws_router.websocket("/api/workspaces/{workspace_id}/terminal")
+    async def ws_workspace_terminal(
+        websocket: WebSocket,
+        workspace_id: int,
+        ticket: str = Query(""),
+    ) -> None:
+        await websocket.accept()
+        actor = ticket_store.consume(ticket, workspace_id=workspace_id)
+        if actor is None:
+            await websocket.send_text("Unauthorized: invalid or expired terminal ticket.")
+            await websocket.close(code=1008)
+            return
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            await websocket.send_text("Workspace not found.")
+            await websocket.close(code=1008)
+            return
+        try:
+            ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        except HTTPException:
+            await websocket.send_text("Workspace directory unavailable.")
+            await websocket.close(code=1008)
+            return
+
+        mgr = PtySessionManager(workspace_root=ws_dir, max_sessions=1)
+        sid = mgr.create_session()
+
+        async def _pump_output() -> None:
+            while True:
+                chunk = mgr.read_available(sid)
+                if chunk:
+                    await websocket.send_text(chunk.decode("utf-8", errors="replace"))
+                await asyncio.sleep(0.03)
+
+        pump_task = asyncio.create_task(_pump_output())
+        try:
+            while True:
+                data = await websocket.receive_text()
+                mgr.write(sid, data.encode("utf-8"))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            pump_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await pump_task
+            mgr.close_all()
+
+    return ws_router

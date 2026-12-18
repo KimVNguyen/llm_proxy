@@ -1,0 +1,72 @@
+"""Unit tests for Step 2: Web IDE workspace panel HTML, file CRUD endpoints, and WS terminal auth."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from llm_proxy.config import Settings
+from llm_proxy.server import create_app
+from tests.conftest import FakeDatabase, FakePowerManager
+
+
+def test_workspace_panel_partial_and_file_endpoints(tmp_path: Path) -> None:
+    """Step 2: /ui/partials/workspace renders accessible IDE shell and file CRUD works safely."""
+    (tmp_path / "hello.py").write_text("print('hello')\n", encoding="utf-8")
+    db = FakeDatabase()
+    settings = Settings(
+        _env_file=None, ui_require_auth=False, agent_workspace_root=str(tmp_path)
+    )
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=FakePowerManager(db),
+        mount_ui_app=True,
+    )
+    client = TestClient(app)
+    csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
+
+    # Panel renders cleanly
+    panel = client.get("/ui/partials/workspace")
+    assert panel.status_code == 200
+    assert 'id="workspace-ide-panel"' in panel.text
+    assert 'aria-label="Workspace Explorer"' in panel.text
+
+    # Create workspace
+    ws = client.post(
+        "/ui/api/workspaces",
+        json={"name": "ide-repo", "root_path": str(tmp_path), "trust_preset": "balanced"},
+        headers=csrf,
+    ).json()
+    wid = ws["id"]
+
+    # List files
+    ls = client.get(f"/ui/api/workspaces/{wid}/files")
+    assert ls.status_code == 200
+    assert "hello.py" in ls.json()["files"]
+
+    # Read file
+    rd = client.get(f"/ui/api/workspaces/{wid}/files/read", params={"path": "hello.py"})
+    assert rd.status_code == 200
+    assert "print('hello')" in rd.json()["content"]
+
+    # Traversal blocked
+    bad = client.get(
+        f"/ui/api/workspaces/{wid}/files/read", params={"path": "../../etc/passwd"}
+    )
+    assert bad.status_code == 400
+
+    # Write file
+    wr = client.post(
+        f"/ui/api/workspaces/{wid}/files/write",
+        json={"path": "notes.md", "content": "# Notes\n"},
+        headers=csrf,
+    )
+    assert wr.status_code == 200
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "# Notes\n"
+
+    # WebSocket terminal rejects invalid ticket
+    with client.websocket_connect(f"/ui/api/workspaces/{wid}/terminal?ticket=invalid") as ws_conn:
+        msg = ws_conn.receive_text()
+        assert "unauthorized" in msg.lower()
