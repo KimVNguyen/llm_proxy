@@ -911,3 +911,48 @@ class QueueJobRecord(BaseModel):
     scheduled_at: datetime | None = None
     abort_requested: bool = False
     last_event_at: datetime | None = None
+
+
+class WorkspaceRecord(BaseModel):
+    """Registered coding-agent workspace with trust preset and optional linked Notebook."""
+
+    id: int
+    name: str
+    root_path: str
+    trust_preset: Literal["strict", "balanced", "autonomous"] = "balanced"
+    linked_notebook_id: int | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AgentRunRecord(BaseModel):
+    """Persisted coding-agent run with mode, plan checklist, and checkpoint ref."""
+
+    id: int
+    workspace_id: int
+    conversation_id: int
+    mode: Literal["plan", "build", "ask"] = "build"
+    status: Literal["running", "awaiting_approval", "completed", "failed", "stopped"] = (
+        "running"
+    )
+    plan_json: list[dict[str, Any]] = Field(default_factory=list)
+    checkpoint_ref: str = ""
+    error: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+
+class AgentApprovalRecord(BaseModel):
+    """Persisted tool approval request/decision for durability across server restarts."""
+
+    id: int
+    run_id: int
+    tool_name: str
+    args_json: dict[str, Any] = Field(default_factory=dict)
+    risk_level: Literal["safe", "caution", "destructive"] = "caution"
+    status: Literal["pending", "approved", "denied", "feedback", "expired"] = "pending"
+    scope: str = "once"
+    pattern: str = ""
+    feedback: str = ""
+    created_at: datetime
+    resolved_at: datetime | None = None

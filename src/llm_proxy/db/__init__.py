@@ -13,6 +13,7 @@ from llm_proxy.db.notebooks import NotebooksRepositoryMixin
 from llm_proxy.db.requests import RequestsRepositoryMixin
 from llm_proxy.db.schema import SCHEMA_SQL, normalize_node_name
 from llm_proxy.db.selector import NodeSelector, select_instance_for_model
+from llm_proxy.db.workspaces import WorkspacesRepositoryMixin
 
 
 class Database(
@@ -21,6 +22,7 @@ class Database(
     ChatRepositoryMixin,
     McpRepositoryMixin,
     NotebooksRepositoryMixin,
+    WorkspacesRepositoryMixin,
 ):
     """Async PostgreSQL repository backed by psycopg AsyncConnectionPool."""
 

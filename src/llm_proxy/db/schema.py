@@ -336,6 +336,72 @@ CREATE TABLE IF NOT EXISTS llm_notebook_notes (
 
 CREATE INDEX IF NOT EXISTS idx_llm_notebook_notes_nb_id
     ON llm_notebook_notes (notebook_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS llm_workspaces (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    root_path TEXT NOT NULL,
+    trust_preset TEXT NOT NULL DEFAULT 'balanced',
+    linked_notebook_id BIGINT REFERENCES llm_notebooks(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS llm_agent_runs (
+    id BIGSERIAL PRIMARY KEY,
+    workspace_id BIGINT NOT NULL REFERENCES llm_workspaces(id) ON DELETE CASCADE,
+    conversation_id BIGINT NOT NULL REFERENCES llm_chat_conversations(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL DEFAULT 'build',
+    status TEXT NOT NULL DEFAULT 'running',
+    plan_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    checkpoint_ref TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_agent_runs_ws_created
+    ON llm_agent_runs (workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS llm_agent_approvals (
+    id BIGSERIAL PRIMARY KEY,
+    run_id BIGINT NOT NULL REFERENCES llm_agent_runs(id) ON DELETE CASCADE,
+    tool_name TEXT NOT NULL,
+    args_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    risk_level TEXT NOT NULL DEFAULT 'caution',
+    status TEXT NOT NULL DEFAULT 'pending',
+    scope TEXT NOT NULL DEFAULT 'once',
+    pattern TEXT NOT NULL DEFAULT '',
+    feedback TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    resolved_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_agent_approvals_run_status
+    ON llm_agent_approvals (run_id, status);
+
+CREATE TABLE IF NOT EXISTS llm_workspace_chunks (
+    id BIGSERIAL PRIMARY KEY,
+    workspace_id BIGINT NOT NULL REFERENCES llm_workspaces(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL DEFAULT 0,
+    symbol_name TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL DEFAULT '',
+    start_line INTEGER NOT NULL DEFAULT 1,
+    end_line INTEGER NOT NULL DEFAULT 1,
+    search_tsv TSVECTOR GENERATED ALWAYS AS (
+        to_tsvector('english', coalesce(file_path, '') || ' ' || coalesce(symbol_name, '') || ' ' || coalesce(content, ''))
+    ) STORED,
+    embedding vector,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_workspace_chunks_ws_path
+    ON llm_workspace_chunks (workspace_id, file_path);
+
+CREATE INDEX IF NOT EXISTS idx_llm_workspace_chunks_tsv
+    ON llm_workspace_chunks USING GIN (search_tsv);
 """.strip()
 
 

@@ -4,13 +4,15 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import pytest
 
 from llm_proxy.config import Settings
 from llm_proxy.models import (
+    AgentApprovalRecord,
+    AgentRunRecord,
     AuditLogEntry,
     ChatConversation,
     ChatMessage,
@@ -37,6 +39,7 @@ from llm_proxy.models import (
     NotebookSourceRecord,
     NotebookUpsertRequest,
     RequestRecord,
+    WorkspaceRecord,
     normalize_instance_model_catalog,
     sanitize_model_name,
 )
@@ -146,6 +149,12 @@ class FakeDatabase:
         self.chat_messages: dict[int, list[ChatMessage]] = {}
         self._next_conv_id = 1
         self._next_msg_id = 1
+        self.workspaces: dict[int, WorkspaceRecord] = {}
+        self.agent_runs: dict[int, AgentRunRecord] = {}
+        self.agent_approvals: dict[int, AgentApprovalRecord] = {}
+        self._next_workspace_id = 1
+        self._next_run_id = 1
+        self._next_approval_id = 1
         self.healthy = True
         self.migrated = False
         self.opened = False
@@ -1404,6 +1413,165 @@ class FakeDatabase:
                 job.abort_requested = False
                 return True
         return False
+
+    async def create_workspace(
+        self,
+        *,
+        name: str,
+        root_path: str,
+        trust_preset: Literal["strict", "balanced", "autonomous"] = "balanced",
+        linked_notebook_id: int | None = None,
+    ) -> WorkspaceRecord:
+        now = self.now_fn()
+        wid = self._next_workspace_id
+        self._next_workspace_id += 1
+        rec = WorkspaceRecord(
+            id=wid,
+            name=name.strip(),
+            root_path=root_path.strip(),
+            trust_preset=trust_preset,
+            linked_notebook_id=linked_notebook_id,
+            created_at=now,
+            updated_at=now,
+        )
+        self.workspaces[wid] = rec
+        return rec
+
+    async def list_workspaces(self, *, limit: int = 100) -> list[WorkspaceRecord]:
+        items = sorted(
+            self.workspaces.values(), key=lambda w: (w.updated_at, w.id), reverse=True
+        )
+        return items[:limit]
+
+    async def get_workspace(self, workspace_id: int) -> WorkspaceRecord | None:
+        return self.workspaces.get(workspace_id)
+
+    async def update_workspace(
+        self,
+        workspace_id: int,
+        *,
+        trust_preset: Literal["strict", "balanced", "autonomous"] | None = None,
+        linked_notebook_id: int | None = None,
+    ) -> WorkspaceRecord | None:
+        ws = self.workspaces.get(workspace_id)
+        if ws is None:
+            return None
+        updates: dict[str, Any] = {"updated_at": self.now_fn()}
+        if trust_preset is not None:
+            updates["trust_preset"] = trust_preset
+        if linked_notebook_id is not None:
+            updates["linked_notebook_id"] = linked_notebook_id
+        updated = ws.model_copy(update=updates)
+        self.workspaces[workspace_id] = updated
+        return updated
+
+    async def create_agent_run(
+        self,
+        *,
+        workspace_id: int,
+        conversation_id: int,
+        mode: Literal["plan", "build", "ask"] = "build",
+    ) -> AgentRunRecord:
+        now = self.now_fn()
+        rid = self._next_run_id
+        self._next_run_id += 1
+        rec = AgentRunRecord(
+            id=rid,
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            mode=mode,
+            status="running",
+            created_at=now,
+            updated_at=now,
+        )
+        self.agent_runs[rid] = rec
+        return rec
+
+    async def update_agent_run(
+        self,
+        run_id: int,
+        *,
+        status: Literal[
+            "running", "awaiting_approval", "completed", "failed", "stopped"
+        ]
+        | None = None,
+        plan_json: list[dict[str, Any]] | None = None,
+        checkpoint_ref: str | None = None,
+        error: str | None = None,
+    ) -> AgentRunRecord | None:
+        run = self.agent_runs.get(run_id)
+        if run is None:
+            return None
+        updates: dict[str, Any] = {"updated_at": self.now_fn()}
+        if status is not None:
+            updates["status"] = status
+        if plan_json is not None:
+            updates["plan_json"] = plan_json
+        if checkpoint_ref is not None:
+            updates["checkpoint_ref"] = checkpoint_ref
+        if error is not None:
+            updates["error"] = error
+        updated = run.model_copy(update=updates)
+        self.agent_runs[run_id] = updated
+        return updated
+
+    async def create_agent_approval(
+        self,
+        *,
+        run_id: int,
+        tool_name: str,
+        args_json: dict[str, Any],
+        risk_level: Literal["safe", "caution", "destructive"] = "caution",
+    ) -> AgentApprovalRecord:
+        now = self.now_fn()
+        aid = self._next_approval_id
+        self._next_approval_id += 1
+        rec = AgentApprovalRecord(
+            id=aid,
+            run_id=run_id,
+            tool_name=tool_name,
+            args_json=args_json,
+            risk_level=risk_level,
+            status="pending",
+            created_at=now,
+        )
+        self.agent_approvals[aid] = rec
+        return rec
+
+    async def resolve_agent_approval(
+        self,
+        approval_id: int,
+        *,
+        status: Literal["approved", "denied", "feedback", "expired"],
+        scope: str = "once",
+        pattern: str = "",
+        feedback: str = "",
+    ) -> AgentApprovalRecord | None:
+        appr = self.agent_approvals.get(approval_id)
+        if appr is None:
+            return None
+        updated = appr.model_copy(
+            update={
+                "status": status,
+                "scope": scope,
+                "pattern": pattern,
+                "feedback": feedback,
+                "resolved_at": self.now_fn(),
+            }
+        )
+        self.agent_approvals[approval_id] = updated
+        return updated
+
+    async def prune_old_agent_runs(self, *, retention_days: int = 30) -> int:
+        cutoff = self.now_fn() - timedelta(days=max(1, retention_days))
+        stale = [
+            rid
+            for rid, r in self.agent_runs.items()
+            if r.status in {"completed", "failed", "stopped"} and r.updated_at < cutoff
+        ]
+        for rid in stale:
+            del self.agent_runs[rid]
+        return len(stale)
 
 
 class FakePowerManager:
