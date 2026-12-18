@@ -163,14 +163,20 @@ def register_workspace_routes(
     """Register coding-agent workspace HTML partial, API endpoints, and WS terminal bridge."""
 
     @router.get("/partials/workspace", response_class=HTMLResponse)
-    async def workspace_panel_partial(request: Request) -> HTMLResponse:
+    async def workspace_panel_partial(
+        request: Request, workspace_id: int | None = None
+    ) -> HTMLResponse:
         workspaces = await db.list_workspaces()  # type: ignore[attr-defined]
         if templates is None:
             return HTMLResponse('<section id="workspace-ide-panel"></section>')
         return templates.TemplateResponse(
             request,
             "_workspace_panel.html",
-            {"workspaces": workspaces, "mount_path": mount_path},
+            {
+                "workspaces": workspaces,
+                "active_workspace_id": workspace_id,
+                "mount_path": mount_path,
+            },
         )
 
     @router.get("/api/workspaces")

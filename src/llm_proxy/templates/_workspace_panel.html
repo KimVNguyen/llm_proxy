@@ -9,7 +9,10 @@
       <select id="workspace-selector" class="model-select workspace-select" aria-label="Select Workspace">
         {% if workspaces %}
           {% for ws in workspaces %}
-            <option value="{{ ws.id }}" data-trust="{{ ws.trust_preset }}" data-notebook="{{ ws.linked_notebook_id or '' }}">{{ ws.name }}</option>
+            <option value="{{ ws.id }}"
+                    data-trust="{{ ws.trust_preset }}"
+                    data-notebook="{{ ws.linked_notebook_id or '' }}"
+                    {% if active_workspace_id and ws.id == active_workspace_id %}selected{% endif %}>{{ ws.name }}</option>
           {% endfor %}
         {% else %}
           <option value="">No workspace selected</option>

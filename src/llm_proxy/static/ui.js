@@ -16,6 +16,7 @@
     var expandBtn = document.getElementById("sidebar-expand-btn");
     var activityExplorerBtn = document.getElementById("activity-explorer-btn");
     var activityChatsBtn = document.getElementById("activity-chats-btn");
+    var activityWorkspaceBtn = document.getElementById("activity-workspace-btn");
     var activitySearchBtn = document.getElementById("activity-search-btn");
     var sidebarTitleEl = document.getElementById("vscode-sidebar-title");
     var commandTriggerBtn = document.getElementById("vscode-command-trigger");
@@ -30,18 +31,30 @@
 
     function currentSidebarView() {
       var v = sidebar ? sidebar.getAttribute("data-sidebar-view") : "";
-      return v === "notebooks" ? "notebooks" : "chats";
+      if (v === "notebooks") return "notebooks";
+      if (v === "workspace") return "workspace";
+      return "chats";
     }
 
     function setSidebarView(view, persist) {
-      var normalized = view === "notebooks" ? "notebooks" : "chats";
+      var normalized =
+        view === "notebooks" ? "notebooks" : view === "workspace" ? "workspace" : "chats";
       if (sidebar) sidebar.setAttribute("data-sidebar-view", normalized);
       if (sidebarTitleEl) {
-        sidebarTitleEl.textContent = normalized === "notebooks" ? "NOTEBOOKS" : "CHATS";
+        sidebarTitleEl.textContent =
+          normalized === "notebooks"
+            ? "NOTEBOOKS"
+            : normalized === "workspace"
+              ? "PROJECTS"
+              : "CHATS";
       }
-      var activeSection = document.getElementById(
-        normalized === "notebooks" ? "sidebar-notebooks-section" : "sidebar-chats-section"
-      );
+      var activeSectionId =
+        normalized === "notebooks"
+          ? "sidebar-notebooks-section"
+          : normalized === "workspace"
+            ? "sidebar-projects-section"
+            : "sidebar-chats-section";
+      var activeSection = document.getElementById(activeSectionId);
       if (activeSection instanceof HTMLDetailsElement) {
         activeSection.open = true;
       }
@@ -72,6 +85,11 @@
         var chatsActive = !leftCollapsed && activeView === "chats";
         activityChatsBtn.setAttribute("aria-expanded", chatsActive ? "true" : "false");
         activityChatsBtn.classList.toggle("active", chatsActive);
+      }
+      if (activityWorkspaceBtn) {
+        var wsActive = !leftCollapsed && activeView === "workspace";
+        activityWorkspaceBtn.setAttribute("aria-expanded", wsActive ? "true" : "false");
+        activityWorkspaceBtn.classList.toggle("active", wsActive);
       }
       if (toggleRightBtn) {
         toggleRightBtn.setAttribute("aria-expanded", rightCollapsed ? "false" : "true");
@@ -202,6 +220,7 @@
       if (t !== lastUrlTab) {
         lastUrlTab = t;
         if (t === "notebooks") setSidebarView("notebooks", true);
+        else if (t === "workspace") setSidebarView("workspace", true);
         else if (t === "chat") setSidebarView("chats", true);
       }
     }
@@ -240,6 +259,14 @@
     if (activityExplorerBtn) {
       activityExplorerBtn.addEventListener("click", function () {
         handleActivityViewClick("notebooks");
+      });
+    }
+    if (activityWorkspaceBtn) {
+      activityWorkspaceBtn.addEventListener("click", function () {
+        setSidebarView("workspace", true);
+        if (window.innerWidth >= 900 && document.body.classList.contains("sidebar-collapsed")) {
+          setDesktopCollapsed(false);
+        }
       });
     }
     if (activityChatsBtn) {

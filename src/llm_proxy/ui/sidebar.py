@@ -70,6 +70,9 @@ async def build_sidebar_context(
     ]
     if all_notebooks is None:
         coros.append(db.list_notebooks())
+    has_list_workspaces = hasattr(db, "list_workspaces")
+    if has_list_workspaces:
+        coros.append(db.list_workspaces())  # type: ignore[attr-defined]
     if need_nb_convs:
         assert active_notebook is not None
         coros.append(
@@ -94,6 +97,11 @@ async def build_sidebar_context(
         idx += 1
     else:
         fetched_notebooks = all_notebooks
+    if has_list_workspaces:
+        fetched_workspaces = results[idx]
+        idx += 1
+    else:
+        fetched_workspaces = []
     if need_nb_convs:
         resolved_nb_convs = results[idx]
         idx += 1
@@ -127,8 +135,10 @@ async def build_sidebar_context(
     if cleaned_q:
         q_lower = cleaned_q.lower()
         notebooks = [nb for nb in fetched_notebooks if q_lower in nb.title.lower()]
+        workspaces = [ws for ws in fetched_workspaces if q_lower in ws.name.lower()]
     else:
         notebooks = fetched_notebooks
+        workspaces = fetched_workspaces
 
     return {
         "conversations": conversations,
@@ -137,6 +147,7 @@ async def build_sidebar_context(
         "chat_query": cleaned_q,
         "chat_has_more": chat_has_more,
         "notebooks": notebooks,
+        "workspaces": workspaces,
         "notebook_conversations": resolved_nb_convs,
         "notebook_sources": resolved_nb_sources,
         "notebook_notes": resolved_nb_notes,

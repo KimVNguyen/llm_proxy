@@ -362,6 +362,12 @@
         }
         createForm.hidden = true;
         if (newWsBtn) newWsBtn.setAttribute("aria-expanded", "false");
+        if (window.htmx && typeof window.htmx.ajax === "function") {
+          window.htmx.ajax("GET", `${mount}/partials/chat/sidebar`, {
+            target: "#sidebar-chats",
+            swap: "outerHTML",
+          });
+        }
         await loadFiles();
       });
     }

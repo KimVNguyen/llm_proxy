@@ -3860,7 +3860,8 @@ details[open] > summary .vscode-chevron {
   overflow: visible;
 }
 
-#app-sidebar[data-sidebar-view="notebooks"] #sidebar-chats-section {
+#app-sidebar[data-sidebar-view="notebooks"] #sidebar-chats-section,
+#app-sidebar[data-sidebar-view="notebooks"] #sidebar-projects-section {
   display: none;
 }
 
@@ -3871,8 +3872,42 @@ details[open] > summary .vscode-chevron {
   min-height: 0;
 }
 
-#app-sidebar[data-sidebar-view="chats"] #sidebar-notebooks-section {
+#app-sidebar[data-sidebar-view="chats"] #sidebar-notebooks-section,
+#app-sidebar[data-sidebar-view="chats"] #sidebar-projects-section {
   display: none;
+}
+
+#app-sidebar[data-sidebar-view="workspace"] #sidebar-projects-section {
+  display: flex;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+#app-sidebar[data-sidebar-view="workspace"] #sidebar-projects-section > .vscode-accordion-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+#app-sidebar[data-sidebar-view="workspace"] #sidebar-notebooks-section,
+#app-sidebar[data-sidebar-view="workspace"] #sidebar-chats-section {
+  display: none;
+}
+
+.sidebar-project-trust {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.68rem;
+  text-transform: capitalize;
+  flex-shrink: 0;
 }
 
 .sidebar-chat-group-label {

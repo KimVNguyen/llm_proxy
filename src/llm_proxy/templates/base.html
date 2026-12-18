@@ -86,7 +86,7 @@
 
   <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
-  {% set initial_sidebar_view = 'notebooks' if (active_tab == 'notebooks' or active_notebook is not none) else 'chats' %}
+  {% set initial_sidebar_view = 'workspace' if active_tab == 'workspace' else ('notebooks' if (active_tab == 'notebooks' or active_notebook is not none) else 'chats') %}
   <div class="app-layout vscode-body">
     <nav id="vscode-activity-bar" class="vscode-activity-bar" aria-label="Activity Bar">
       <div class="vscode-activity-top">
@@ -120,9 +120,12 @@
         <a href="{{ mount_path }}/?tab=workspace"
            id="activity-workspace-btn"
            data-tab="workspace"
-           class="vscode-activity-btn sidebar-link {% if active_tab == 'workspace' %}active{% endif %}"
+           data-sidebar-view="workspace"
+           class="vscode-activity-btn sidebar-link {% if active_tab not in ('settings', 'nodes', 'requests', 'batch', 'mcp') and initial_sidebar_view == 'workspace' %}active{% endif %}"
            title="Coding Agent Workspace"
            aria-label="Coding Agent Workspace"
+           aria-controls="app-sidebar"
+           aria-expanded="{{ 'true' if initial_sidebar_view == 'workspace' else 'false' }}"
            {% if active_tab == 'workspace' %}aria-current="page"{% endif %}
            hx-get="{{ mount_path }}/partials/workspace"
            hx-target="#tab-content"
@@ -151,7 +154,7 @@
 
     <aside id="app-sidebar" class="sidebar vscode-sidebar" data-sidebar-view="{{ initial_sidebar_view }}" aria-label="Navigation">
       <div class="sidebar-header vscode-sidebar-header">
-        <span id="vscode-sidebar-title" class="vscode-sidebar-title">{{ 'NOTEBOOKS' if initial_sidebar_view == 'notebooks' else 'CHATS' }}</span>
+        <span id="vscode-sidebar-title" class="vscode-sidebar-title">{{ 'PROJECTS' if initial_sidebar_view == 'workspace' else ('NOTEBOOKS' if initial_sidebar_view == 'notebooks' else 'CHATS') }}</span>
         <div class="sidebar-header-actions">
           <button type="button"
                   id="sidebar-close"

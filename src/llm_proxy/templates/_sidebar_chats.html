@@ -406,4 +406,49 @@
       {% endif %}
     </div>
   </details>
+
+  <details id="sidebar-projects-section" class="vscode-accordion" open>
+    <summary class="vscode-accordion-header">
+      <span class="vscode-accordion-title">
+        {{ chevron_icon(12) }}
+        <span>Projects</span>
+        {% if workspaces %}<span class="vscode-accordion-count">{{ workspaces | length }}</span>{% endif %}
+      </span>
+      <span class="vscode-accordion-actions">
+        <a href="{{ mount_path }}/?tab=workspace"
+           class="vscode-icon-btn"
+           title="New Project"
+           aria-label="Open Workspace IDE"
+           hx-get="{{ mount_path }}/partials/workspace"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=workspace">{{ plus_icon(14) }}</a>
+      </span>
+    </summary>
+    <div class="vscode-accordion-body">
+      {% if workspaces %}
+        <div class="sidebar-chat-list vscode-tree-list" role="list" aria-label="Workspace projects">
+          {% for ws in workspaces %}
+            {% set is_active_ws = active_workspace_id is defined and active_workspace_id and ws.id == active_workspace_id %}
+            <div class="sidebar-chat-item vscode-tree-row {% if is_active_ws %}active{% endif %}" role="listitem">
+              <a href="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}"
+                 class="sidebar-chat-link vscode-tree-link"
+                 {% if is_active_ws %}aria-current="page"{% endif %}
+                 hx-get="{{ mount_path }}/partials/workspace?workspace_id={{ ws.id }}"
+                 hx-target="#tab-content"
+                 hx-push-url="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="16 18 22 12 16 6"></polyline>
+                  <polyline points="8 6 2 12 8 18"></polyline>
+                </svg>
+                <span class="vscode-tree-label">{{ ws.name }}</span>
+                <span class="sidebar-project-trust">{{ ws.trust_preset }}</span>
+              </a>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="vscode-empty-hint">No projects yet. Create one in Workspace IDE.</p>
+      {% endif %}
+    </div>
+  </details>
 </div>

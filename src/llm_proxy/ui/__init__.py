@@ -184,6 +184,7 @@ def mount_ui(
         section: str = "general",
         conversation_id: int | None = None,
         notebook_id: int | None = None,
+        workspace_id: int | None = None,
         view: str = "chat",
     ) -> HTMLResponse:
         active_tab = (
@@ -228,6 +229,7 @@ def mount_ui(
             "batch_jobs": [],
             "batch_model_options": [],
             "workspaces": [],
+            "active_workspace_id": workspace_id,
             "default_batch_model": "",
             "batch_form": None,
             "batch_error": None,

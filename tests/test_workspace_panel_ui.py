@@ -34,10 +34,12 @@ def test_workspace_panel_partial_and_file_endpoints(tmp_path: Path) -> None:
     assert 'aria-label="Workspace Explorer"' in panel.text
     assert 'id="workspace-create-form"' in panel.text
 
-    # Full-page reload with ?tab=workspace renders the Workspace IDE shell
+    # Full-page reload with ?tab=workspace renders the Workspace IDE shell and Projects sidebar
     full_page = client.get("/ui/?tab=workspace")
     assert full_page.status_code == 200
     assert 'id="workspace-ide-panel"' in full_page.text
+    assert 'data-sidebar-view="workspace"' in full_page.text
+    assert 'id="sidebar-projects-section"' in full_page.text
 
     # Create workspace
     ws = client.post(
@@ -46,6 +48,11 @@ def test_workspace_panel_partial_and_file_endpoints(tmp_path: Path) -> None:
         headers=csrf,
     ).json()
     wid = ws["id"]
+
+    # Sidebar and ?workspace_id= selection reflect the created project
+    full_with_project = client.get(f"/ui/?tab=workspace&workspace_id={wid}")
+    assert full_with_project.status_code == 200
+    assert "ide-repo" in full_with_project.text
 
     # List files
     ls = client.get(f"/ui/api/workspaces/{wid}/files")
