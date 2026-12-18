@@ -151,9 +151,16 @@
                     {% endif %}
                   </div>
                 </details>
+                {% set has_indexing_sources = (notebook_sources | selectattr("indexing_status", "in", ["pending", "indexing"]) | list | length) > 0 if notebook_sources is defined else false %}
                 <details id="sidebar-notebook-sources-menu"
                          class="sidebar-notebook-chats-group"
-                         open>
+                         open
+                         {% if has_indexing_sources %}
+                         hx-get="{{ mount_path }}/partials/chat/sidebar?active_notebook_id={{ nb.id }}"
+                         hx-trigger="every 4s"
+                         hx-target="#sidebar-chats"
+                         hx-swap="outerHTML"
+                         {% endif %}>
                   <summary class="sidebar-notebook-chats-summary sidebar-tree-folder-summary"
                            aria-label="Toggle {{ nb.title }} sources">
                     <span class="sidebar-tree-folder-label">
@@ -203,9 +210,11 @@
                             {{ file_icon(src.source_type, 13) }}
                             <span class="vscode-tree-label">{{ src.title }}</span>
                             {% if idx_status in ('pending', 'indexing') %}
-                              <span class="sidebar-tree-status badge-waking" title="Smart indexing in progress">&bull;</span>
+                              <span class="sidebar-tree-status status-indexing badge-waking" title="Smart indexing in progress…">&bull;</span>
                             {% elif idx_status == 'failed' %}
-                              <span class="sidebar-tree-status badge-sleeping" title="Fallback structural chunks">!</span>
+                              <span class="sidebar-tree-status status-fallback badge-sleeping" title="Fallback structural chunks (click ↻ to retry)">!</span>
+                            {% else %}
+                              <span class="sidebar-tree-status status-indexed" title="Indexed ({{ src.chunk_count }} chunks)">&#10003;</span>
                             {% endif %}
                           </button>
                           <button type="button"

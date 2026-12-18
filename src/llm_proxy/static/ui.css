@@ -4356,8 +4356,29 @@ body.vscode-workbench #notebook-right-toggle {
   font-size: 0.72rem;
   font-weight: 700;
   line-height: 1;
-  padding: 1px 4px;
+  padding: 2px 4px;
   border-radius: 999px;
+}
+
+.sidebar-tree-status.status-indexed {
+  color: #4ec9b0;
+  background: rgba(78, 201, 176, 0.14);
+}
+
+.sidebar-tree-status.status-indexing {
+  color: #cca700;
+  background: rgba(204, 167, 0, 0.18);
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
+
+.sidebar-tree-status.status-fallback {
+  color: #f48771;
+  background: rgba(244, 135, 113, 0.16);
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
 }
 
 .sidebar-tree-reindex {

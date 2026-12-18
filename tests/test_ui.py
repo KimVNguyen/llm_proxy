@@ -3440,6 +3440,55 @@ async def test_readyz_endpoint_reports_db_readiness(
         assert fail_r.json() == {"status": "not_ready", "database": "unreachable"}
 
 
+async def test_explorer_sources_show_all_indexing_status_indicators(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Explorer tree shows visible status indicators for ready, indexing, and failed sources."""
+    from llm_proxy.models import NotebookSourceCreateRequest, NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Index Indicator NB")
+    )
+    s_ready = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="ready.md", content="Indexed content.", source_type="markdown"
+        ),
+    )
+    s_idx = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="indexing.md", content="Indexing content.", source_type="markdown"
+        ),
+    )
+    s_fail = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="fallback.md", content="Fallback content.", source_type="markdown"
+        ),
+    )
+    await fake_db.set_notebook_source_indexing_status(nb.id, s_ready.id, "ready")
+    await fake_db.set_notebook_source_indexing_status(nb.id, s_idx.id, "indexing")
+    await fake_db.set_notebook_source_indexing_status(nb.id, s_fail.id, "failed")
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        r = await client.get(f"/ui/?tab=notebooks&notebook_id={nb.id}")
+        assert r.status_code == 200
+        assert "status-indexed" in r.text
+        assert "status-indexing" in r.text
+        assert "status-fallback" in r.text
+        assert 'hx-trigger="every 4s"' in r.text
+
+
 async def test_notebook_source_viewer_renders_index_status_card_and_embedding_counts(
     test_settings: Settings,
     fake_db: FakeDatabase,
