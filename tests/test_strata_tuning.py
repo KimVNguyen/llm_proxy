@@ -182,3 +182,98 @@ def test_think_tag_splitter_separates_inline_think_blocks_across_chunks() -> Non
         reasoning_out.append(r_tail)
     assert "".join(reasoning_out) == "let me check"
     assert "".join(content_out) == "Final answer."
+
+
+@pytest.mark.asyncio
+async def test_compaction_offload_uses_configured_local_model_when_online() -> None:
+    """S1.8: _resolve_compaction_target routes compaction to agent_compaction_model when online."""
+    from llm_proxy.db import NodeSelector
+    from llm_proxy.models import InstanceUpsertRequest, NodeUpsertRequest
+    from llm_proxy.ui.chat_runner import ChatTurnRunner
+    from llm_proxy.ui.chat_service import ChatStreamManager
+    from llm_proxy.upstream import UpstreamTarget
+    from tests.conftest import FakeDatabase, FakePowerManager
+
+    db = FakeDatabase()
+    await db.upsert_node(
+        "bosgame-local",
+        NodeUpsertRequest(
+            host="127.0.0.1",
+            llm_base_url="http://127.0.0.1:8089",
+            power_mode="always_on",
+        ),
+        "02:00:00:00:00:01",
+    )
+    db.nodes["bosgame-local"] = db.nodes["bosgame-local"].model_copy(
+        update={"state": "online"}
+    )
+    await db.upsert_instance(
+        "llama-chunker",
+        InstanceUpsertRequest(
+            node_name="bosgame-local",
+            llm_base_url="http://127.0.0.1:8089",
+            model_name="gemma-4-e2b-it",
+            models=["gemma-4-e2b-it"],
+        ),
+    )
+    settings = Settings(
+        _env_file=None,
+        agent_compaction_model="gemma-4-e2b-it",
+        allow_loopback_upstreams=True,
+    )
+    runner = ChatTurnRunner(
+        db=db,
+        power_manager=FakePowerManager(db),
+        selector=NodeSelector(db),
+        settings=settings,
+        chat_manager=ChatStreamManager(),
+        app_state=type("S", (), {})(),
+        http_client=None,
+    )
+    fallback = UpstreamTarget(
+        target_url="http://192.168.1.50:8080/v1/chat/completions",
+        auth_header="Bearer main-key",
+        clean_model="qwen4-35b",
+        upstream_model="qwen4-35b",
+    )
+    url, hdrs, model = await runner._resolve_compaction_target(
+        fallback_target=fallback,
+        fallback_headers={"Content-Type": "application/json", "Authorization": "Bearer main-key"},
+    )
+    assert url == "http://127.0.0.1:8089/v1/chat/completions"
+    assert model == "gemma-4-e2b-it"
+    assert hdrs["Content-Type"] == "application/json"
+
+
+@pytest.mark.asyncio
+async def test_compaction_offload_falls_back_when_unset_or_offline() -> None:
+    """S1.8: _resolve_compaction_target falls back to main target when agent_compaction_model is empty."""
+    from llm_proxy.db import NodeSelector
+    from llm_proxy.ui.chat_runner import ChatTurnRunner
+    from llm_proxy.ui.chat_service import ChatStreamManager
+    from llm_proxy.upstream import UpstreamTarget
+    from tests.conftest import FakeDatabase, FakePowerManager
+
+    db = FakeDatabase()
+    settings = Settings(_env_file=None, agent_compaction_model="")
+    runner = ChatTurnRunner(
+        db=db,
+        power_manager=FakePowerManager(db),
+        selector=NodeSelector(db),
+        settings=settings,
+        chat_manager=ChatStreamManager(),
+        app_state=type("S", (), {})(),
+        http_client=None,
+    )
+    fallback = UpstreamTarget(
+        target_url="http://192.168.1.50:8080/v1/chat/completions",
+        auth_header=None,
+        clean_model="qwen4-35b",
+        upstream_model="qwen4-35b",
+    )
+    url, _hdrs, model = await runner._resolve_compaction_target(
+        fallback_target=fallback,
+        fallback_headers={"Content-Type": "application/json"},
+    )
+    assert url == fallback.target_url
+    assert model == "qwen4-35b"

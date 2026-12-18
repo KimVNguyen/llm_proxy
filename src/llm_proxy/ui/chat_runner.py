@@ -67,7 +67,11 @@ from llm_proxy.ui.notebook_tools import (
     prepare_notebook_source_diff_meta,
     prepare_notebook_source_patch_with_meta,
 )
-from llm_proxy.upstream import UpstreamTarget, parse_sse_data_line
+from llm_proxy.upstream import (
+    UpstreamTarget,
+    parse_sse_data_line,
+    resolve_upstream_target,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -748,6 +752,56 @@ class ChatTurnRunner:
         finally:
             await stack.aclose()
 
+    async def _resolve_compaction_target(
+        self,
+        *,
+        fallback_target: UpstreamTarget,
+        fallback_headers: dict[str, str],
+    ) -> tuple[str, dict[str, str], str]:
+        """Resolve an optional lightweight local model for context compaction.
+
+        Only offloads when ``agent_compaction_model`` is configured and its hosting node
+        is already online or always-on (never waking a sleeping GPU node for compaction).
+        """
+        compaction_model = self.settings.agent_compaction_model.strip()
+        if not compaction_model:
+            return (
+                fallback_target.target_url,
+                fallback_headers,
+                fallback_target.upstream_model,
+            )
+        try:
+            selector = NodeSelector(self.db)
+            comp_node, comp_instance = await selector.select_target(
+                model=compaction_model
+            )
+            if (
+                comp_node.state != "online"
+                and getattr(comp_node, "power_type", "") != "always_on"
+            ):
+                return (
+                    fallback_target.target_url,
+                    fallback_headers,
+                    fallback_target.upstream_model,
+                )
+            comp_target = await resolve_upstream_target(
+                self.db,
+                comp_node,
+                comp_instance,
+                "/v1/chat/completions",
+                model=compaction_model,
+            )
+            comp_headers: dict[str, str] = {"Content-Type": "application/json"}
+            if comp_target.auth_header:
+                comp_headers["Authorization"] = comp_target.auth_header
+            return comp_target.target_url, comp_headers, comp_target.upstream_model
+        except (LLMProxyError, ValueError, RuntimeError):
+            return (
+                fallback_target.target_url,
+                fallback_headers,
+                fallback_target.upstream_model,
+            )
+
     async def _build_api_messages(
         self,
         *,
@@ -823,11 +877,15 @@ class ChatTurnRunner:
                 "status",
                 {"text": f"Compacting context ({len(unsummarized)} turns)…"},
             )
+            comp_url, comp_headers, comp_model = await self._resolve_compaction_target(
+                fallback_target=target,
+                fallback_headers=headers,
+            )
             new_summary = await _summarize_dropped_turns(
                 client=client,
-                target_url=target.target_url,
-                headers=headers,
-                model=target.upstream_model,
+                target_url=comp_url,
+                headers=comp_headers,
+                model=comp_model,
                 previous_summary=active_summary,
                 dropped_messages=unsummarized,
                 context_length=context_length,
@@ -1057,7 +1115,10 @@ class ChatTurnRunner:
             },
         )
         try:
-            await asyncio.wait_for(entry.event.wait(), timeout=600.0)
+            await asyncio.wait_for(
+                entry.event.wait(),
+                timeout=float(self.settings.agent_approval_idle_timeout_seconds),
+            )
             approval_seg["feedback"] = entry.feedback
             if entry.approved:
                 approval_seg["status"] = "approved"
