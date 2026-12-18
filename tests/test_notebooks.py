@@ -1506,3 +1506,77 @@ async def test_index_notebook_source_job_resolves_synced_instance_model_and_stri
     assert updated is not None
     assert updated.indexing_status == "ready_smart"
     assert updated.chunking_mode == "llm_logical"
+
+
+async def test_sweep_failed_notebook_sources_retries_bounded_batch(
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    test_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """sweep_failed_notebook_sources retries up to limit failed sources and ignores ready ones."""
+    from llm_proxy import notebooks_rag
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Sweep NB"))
+    s_ready = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="ready.md", content="Already ready.", source_type="markdown"
+        ),
+    )
+    s_fail1 = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="fail1.md", content="Needs retry 1.", source_type="markdown"
+        ),
+    )
+    s_fail2 = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="fail2.md", content="Needs retry 2.", source_type="markdown"
+        ),
+    )
+    await fake_db.set_notebook_source_indexing_status(nb.id, s_ready.id, "ready_smart")
+    await fake_db.set_notebook_source_indexing_status(nb.id, s_fail1.id, "failed")
+    await fake_db.set_notebook_source_indexing_status(nb.id, s_fail2.id, "failed")
+
+    retried: list[tuple[int, int]] = []
+
+    async def _fake_job(
+        notebook_id: int,
+        source_id: int,
+        *,
+        db: object,
+        power_manager: object,
+        http_client: object,
+        settings: object,
+    ) -> str:
+        retried.append((notebook_id, source_id))
+        await fake_db.set_notebook_source_indexing_status(
+            notebook_id, source_id, "ready_smart"
+        )
+        return "ready_smart"
+
+    monkeypatch.setattr(notebooks_rag, "index_notebook_source_job", _fake_job)
+
+    async with httpx.AsyncClient() as http_client:
+        processed = await notebooks_rag.sweep_failed_notebook_sources(
+            db=fake_db,
+            power_manager=fake_power_manager,
+            http_client=http_client,
+            settings=test_settings,
+            limit=1,
+        )
+        assert processed == 1
+        assert len(retried) == 1
+        assert retried[0][1] in {s_fail1.id, s_fail2.id}
+
+        processed_rest = await notebooks_rag.sweep_failed_notebook_sources(
+            db=fake_db,
+            power_manager=fake_power_manager,
+            http_client=http_client,
+            settings=test_settings,
+            limit=10,
+        )
+        assert processed_rest == 1
+        assert {sid for _, sid in retried} == {s_fail1.id, s_fail2.id}

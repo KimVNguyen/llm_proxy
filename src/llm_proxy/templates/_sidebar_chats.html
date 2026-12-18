@@ -152,6 +152,7 @@
                   </div>
                 </details>
                 {% set has_indexing_sources = (notebook_sources | selectattr("indexing_status", "in", ["pending", "indexing"]) | list | length) > 0 if notebook_sources is defined else false %}
+                {% set failed_sources_count = (notebook_sources | selectattr("indexing_status", "equalto", "failed") | list | length) if notebook_sources is defined else 0 %}
                 <details id="sidebar-notebook-sources-menu"
                          class="sidebar-notebook-chats-group"
                          open
@@ -168,11 +169,22 @@
                       {{ file_icon("text", 13) }}
                       <span>Sources ({{ notebook_sources | length if notebook_sources is defined else nb.source_count }})</span>
                     </span>
-                    <button type="button"
-                            class="vscode-icon-btn sidebar-tree-quick-add"
-                            data-quick-new-source="{{ nb.id }}"
-                            title="New Markdown Source"
-                            aria-label="Create new Markdown source">{{ plus_icon(13) }}</button>
+                    <span class="sidebar-tree-folder-actions">
+                      {% if failed_sources_count > 0 %}
+                        <button type="button"
+                                class="vscode-icon-btn sidebar-tree-quick-add"
+                                title="Retry {{ failed_sources_count }} failed source{{ 's' if failed_sources_count != 1 else '' }}"
+                                aria-label="Reindex failed sources"
+                                hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/sources/reindex-failed"
+                                hx-target="#notebook-right-sidebar"
+                                hx-swap="outerHTML">&#8635;</button>
+                      {% endif %}
+                      <button type="button"
+                              class="vscode-icon-btn sidebar-tree-quick-add"
+                              data-quick-new-source="{{ nb.id }}"
+                              title="New Markdown Source"
+                              aria-label="Create new Markdown source">{{ plus_icon(13) }}</button>
+                    </span>
                   </summary>
                   <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources"
                      class="sr-only sidebar-notebook-child"

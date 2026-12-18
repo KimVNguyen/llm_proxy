@@ -406,6 +406,26 @@ class NotebooksRepositoryMixin:
             await self.get_notebook_source(notebook_id, source_id) if updated else None
         )
 
+    async def list_failed_notebook_sources(
+        self, *, limit: int = 20
+    ) -> list[tuple[int, int]]:
+        """Return bounded (notebook_id, source_id) pairs whose indexing landed in failed/fallback."""
+        pool = self._require_pool()
+        bounded = max(1, min(100, limit))
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT notebook_id, id
+                FROM llm_notebook_sources
+                WHERE indexing_status = 'failed'
+                ORDER BY id ASC
+                LIMIT %s
+                """,
+                (bounded,),
+            )
+            rows = await cur.fetchall()
+        return [(int(row[0]), int(row[1])) for row in rows]
+
     async def update_notebook_source(
         self,
         notebook_id: int,

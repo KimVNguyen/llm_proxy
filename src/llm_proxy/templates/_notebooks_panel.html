@@ -182,6 +182,14 @@
       </div>
       {% include "_chat_queue_tray.html" %}
       <div class="chat-composer-pill chat-composer-card">
+        <div id="composer-active-file-chip" class="composer-active-file-chip" hidden>
+          <span class="composer-active-file-label">Context: <strong id="composer-active-file-name"></strong></span>
+          <button type="button"
+                  id="composer-active-file-clear"
+                  class="composer-active-file-clear"
+                  title="Exclude active file from prompt focus"
+                  aria-label="Exclude active file">&times;</button>
+        </div>
         <textarea id="chat_input"
                   name="message"
                   rows="1"

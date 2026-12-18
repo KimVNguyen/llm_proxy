@@ -260,8 +260,141 @@
       acc.classList.toggle("is-open", willOpen);
       toggleBtnEl.setAttribute("aria-expanded", willOpen ? "true" : "false");
     });
-    if (activitySearchBtn) activitySearchBtn.addEventListener("click", focusSidebarSearch);
-    if (commandTriggerBtn) commandTriggerBtn.addEventListener("click", focusSidebarSearch);
+    if (activitySearchBtn) activitySearchBtn.addEventListener("click", openQuickOpen);
+    if (commandTriggerBtn) commandTriggerBtn.addEventListener("click", openQuickOpen);
+
+    /* ---- Quick Open Palette (Ctrl+K / Cmd+K) ---- */
+    var quickOpenDlg = document.getElementById("vscode-quick-open");
+    var quickOpenInput = document.getElementById("vscode-quick-open-input");
+    var quickOpenList = document.getElementById("vscode-quick-open-list");
+    var quickOpenItems = [];
+    var quickOpenSelectedIdx = 0;
+
+    function collectQuickOpenItems() {
+      var items = [];
+      document.querySelectorAll(".sidebar-notebook-link").forEach(function (el) {
+        var label = el.textContent ? el.textContent.trim() : "";
+        if (label) items.push({ kind: "Notebook", label: label, el: el });
+      });
+      document.querySelectorAll("[data-open-source]").forEach(function (el) {
+        var labelEl = el.querySelector(".vscode-tree-label");
+        var label = labelEl ? labelEl.textContent.trim() : "";
+        if (label) items.push({ kind: "Source", label: label, el: el });
+      });
+      document.querySelectorAll("[data-open-note]").forEach(function (el) {
+        var labelEl = el.querySelector(".vscode-tree-label");
+        var label = labelEl ? labelEl.textContent.trim() : "";
+        if (label) items.push({ kind: "Note", label: label, el: el });
+      });
+      document.querySelectorAll("#sidebar-chats-section .sidebar-chat-link").forEach(function (el) {
+        var label = el.textContent ? el.textContent.trim() : "";
+        if (label) items.push({ kind: "Chat", label: label, el: el });
+      });
+      var newChatBtn = document.querySelector(".vscode-inline-new-chat");
+      if (newChatBtn) items.push({ kind: "Action", label: "New Chat", el: newChatBtn });
+      var newNbBtn = document.querySelector(".vscode-inline-new-nb");
+      if (newNbBtn) items.push({ kind: "Action", label: "New Notebook", el: newNbBtn });
+      var newSrcBtn = document.querySelector("[data-quick-new-source]");
+      if (newSrcBtn) items.push({ kind: "Action", label: "New Markdown Source", el: newSrcBtn });
+      var newNoteBtn = document.querySelector("[data-quick-new-note]");
+      if (newNoteBtn) items.push({ kind: "Action", label: "New Note", el: newNoteBtn });
+      var settingsEl = document.getElementById("sidebar-settings-link");
+      if (settingsEl) items.push({ kind: "Action", label: "Open Settings", el: settingsEl });
+      return items;
+    }
+
+    function renderQuickOpenList(query) {
+      if (!quickOpenList) return;
+      var q = (query || "").trim().toLowerCase();
+      var all = collectQuickOpenItems();
+      quickOpenItems = q
+        ? all.filter(function (it) {
+            return (it.label + " " + it.kind).toLowerCase().indexOf(q) !== -1;
+          })
+        : all;
+      quickOpenItems = quickOpenItems.slice(0, 30);
+      if (quickOpenSelectedIdx >= quickOpenItems.length) quickOpenSelectedIdx = 0;
+      quickOpenList.textContent = "";
+      if (!quickOpenItems.length) {
+        var empty = document.createElement("div");
+        empty.className = "vscode-empty-hint";
+        empty.textContent = "No matching items.";
+        quickOpenList.appendChild(empty);
+        return;
+      }
+      quickOpenItems.forEach(function (it, idx) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "vscode-quick-open-item" + (idx === quickOpenSelectedIdx ? " active" : "");
+        btn.setAttribute("role", "option");
+        var lbl = document.createElement("span");
+        lbl.textContent = it.label;
+        var kind = document.createElement("span");
+        kind.className = "vscode-quick-open-kind";
+        kind.textContent = it.kind;
+        btn.appendChild(lbl);
+        btn.appendChild(kind);
+        btn.addEventListener("click", function () {
+          activateQuickOpenItem(idx);
+        });
+        quickOpenList.appendChild(btn);
+      });
+    }
+
+    function activateQuickOpenItem(idx) {
+      var item = quickOpenItems[idx];
+      if (!item || !item.el) return;
+      if (quickOpenDlg && quickOpenDlg.open) quickOpenDlg.close();
+      item.el.click();
+    }
+
+    function openQuickOpen() {
+      if (!quickOpenDlg || !quickOpenInput) {
+        focusSidebarSearch();
+        return;
+      }
+      quickOpenSelectedIdx = 0;
+      quickOpenInput.value = "";
+      renderQuickOpenList("");
+      if (!quickOpenDlg.open) quickOpenDlg.showModal();
+      quickOpenInput.focus();
+    }
+
+    if (quickOpenDlg && quickOpenInput) {
+      quickOpenInput.addEventListener("input", function () {
+        quickOpenSelectedIdx = 0;
+        renderQuickOpenList(quickOpenInput.value);
+      });
+      quickOpenInput.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (quickOpenItems.length) {
+            quickOpenSelectedIdx = (quickOpenSelectedIdx + 1) % quickOpenItems.length;
+            renderQuickOpenList(quickOpenInput.value);
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (quickOpenItems.length) {
+            quickOpenSelectedIdx =
+              (quickOpenSelectedIdx - 1 + quickOpenItems.length) % quickOpenItems.length;
+            renderQuickOpenList(quickOpenInput.value);
+          }
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          activateQuickOpenItem(quickOpenSelectedIdx);
+        }
+      });
+      quickOpenDlg.addEventListener("click", function (e) {
+        if (e.target === quickOpenDlg) quickOpenDlg.close();
+      });
+    }
+
+    document.addEventListener("keydown", function (e) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openQuickOpen();
+      }
+    });
     if (toggleRightBtn) {
       toggleRightBtn.addEventListener("click", function () {
         setRightChatCollapsed(!document.body.classList.contains("chat-pane-collapsed"));

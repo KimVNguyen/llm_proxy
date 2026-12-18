@@ -108,6 +108,24 @@ def create_procrastinate_app(
             settings=resolved_settings,
         )
 
+    @proc_app.periodic(cron="*/15 * * * *")
+    @proc_app.task(
+        name="llm_proxy.sweep_failed_notebook_sources", queue="llm_notebooks"
+    )
+    async def _sweep_failed_notebook_sources_task(timestamp: int) -> int:
+        from llm_proxy.notebooks_rag import sweep_failed_notebook_sources
+
+        if runtime is None:
+            raise RuntimeError("Worker runtime is not initialized")
+        resolved_settings = settings if settings is not None else load_settings()
+        return await sweep_failed_notebook_sources(
+            db=runtime.db,
+            power_manager=runtime.power_manager,
+            http_client=runtime.http_client,
+            settings=resolved_settings,
+            limit=10,
+        )
+
     return proc_app
 
 

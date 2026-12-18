@@ -167,9 +167,21 @@
 
   function syncActiveInputs() {
     var activeInput = document.getElementById("chat_active_source_id");
+    var activeTab = state.activeId ? state.tabs.get(state.activeId) : null;
+    var isSource = Boolean(activeTab && !activeTab.isNote);
+    var excluded = Boolean(isSource && state.excludedActiveFileId === String(state.activeId));
     if (activeInput) {
-      var activeTab = state.activeId ? state.tabs.get(state.activeId) : null;
-      activeInput.value = activeTab && !activeTab.isNote ? String(state.activeId) : "";
+      activeInput.value = isSource && !excluded ? String(state.activeId) : "";
+    }
+    var chip = document.getElementById("composer-active-file-chip");
+    var chipName = document.getElementById("composer-active-file-name");
+    if (chip && chipName) {
+      if (isSource && !excluded) {
+        chipName.textContent = activeTab.title || "Source";
+        chip.hidden = false;
+      } else {
+        chip.hidden = true;
+      }
     }
     document.querySelectorAll(".notebook-explorer-row").forEach(function (row) {
       var sid = row.getAttribute("data-source-row-id");
@@ -1143,6 +1155,17 @@
       });
     }
 
+    var clearChipBtn = document.getElementById("composer-active-file-clear");
+    if (clearChipBtn && !clearChipBtn.dataset.boundChip) {
+      clearChipBtn.dataset.boundChip = "1";
+      clearChipBtn.addEventListener("click", function () {
+        if (state.activeId) {
+          state.excludedActiveFileId = String(state.activeId);
+          syncActiveInputs();
+        }
+      });
+    }
+
     // Restore previously open tabs for this notebook if their sources still exist
     var saved = loadTabLayout(nbId);
     if (saved && saved.order && saved.order.length) {
@@ -1163,6 +1186,50 @@
     }
   }
 
+  function openInlineTreeInput(menuId, placeholder, defaultValue, onCommit) {
+    var menu = document.getElementById(menuId);
+    if (!menu) return;
+    if (menu instanceof HTMLDetailsElement) menu.open = true;
+    var sublist = menu.querySelector(".sidebar-tree-sublist");
+    if (!sublist) return;
+    var existing = sublist.querySelector(".sidebar-inline-create-row");
+    if (existing) existing.remove();
+
+    var row = document.createElement("div");
+    row.className = "sidebar-inline-create-row";
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "sidebar-inline-create-input";
+    input.placeholder = placeholder;
+    input.value = defaultValue || "";
+    input.setAttribute("aria-label", placeholder);
+    row.appendChild(input);
+    sublist.insertBefore(row, sublist.firstChild);
+
+    var finished = false;
+    function cleanup() {
+      if (finished) return;
+      finished = true;
+      row.remove();
+    }
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        var val = input.value.trim();
+        cleanup();
+        if (val) onCommit(val);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        cleanup();
+      }
+    });
+    input.addEventListener("blur", function () {
+      window.setTimeout(cleanup, 120);
+    });
+    input.focus();
+    input.select();
+  }
+
   document.addEventListener("click", function (e) {
     var target = e.target;
     if (!(target instanceof Element)) return;
@@ -1172,26 +1239,30 @@
       e.stopPropagation();
       var qNbId = quickBtn.getAttribute("data-quick-new-source");
       if (!qNbId) return;
-      var quickTitle = window.prompt("New source filename:", "notes.md");
-      if (quickTitle === null) return;
-      var cleaned = quickTitle.trim() || "untitled.md";
-      window
-        .fetch(getMountPath() + "/notebooks/" + encodeURIComponent(qNbId) + "/sources/quick", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "HX-Request": "true" },
-          body: JSON.stringify({ title: cleaned }),
-        })
-        .then(function (r) {
-          if (!r.ok) throw new Error("Failed to create source");
-          return r.json();
-        })
-        .then(function (created) {
-          refreshNotebookSidebar(qNbId);
-          if (created && created.id) {
-            openSourceTab(created.id);
-          }
-        })
-        .catch(function () {});
+      openInlineTreeInput(
+        "sidebar-notebook-sources-menu",
+        "New source filename (e.g. notes.md)",
+        "notes.md",
+        function (cleaned) {
+          window
+            .fetch(getMountPath() + "/notebooks/" + encodeURIComponent(qNbId) + "/sources/quick", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "HX-Request": "true" },
+              body: JSON.stringify({ title: cleaned }),
+            })
+            .then(function (r) {
+              if (!r.ok) throw new Error("Failed to create source");
+              return r.json();
+            })
+            .then(function (created) {
+              refreshNotebookSidebar(qNbId);
+              if (created && created.id) {
+                openSourceTab(created.id);
+              }
+            })
+            .catch(function () {});
+        }
+      );
       return;
     }
     var quickNoteBtn = target.closest("[data-quick-new-note]");
@@ -1200,26 +1271,30 @@
       e.stopPropagation();
       var qnNbId = quickNoteBtn.getAttribute("data-quick-new-note");
       if (!qnNbId) return;
-      var quickNoteTitle = window.prompt("New note title:", "Untitled Note");
-      if (quickNoteTitle === null) return;
-      var cleanedNoteTitle = quickNoteTitle.trim() || "Untitled Note";
-      window
-        .fetch(getMountPath() + "/notebooks/" + encodeURIComponent(qnNbId) + "/notes/quick", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "HX-Request": "true" },
-          body: JSON.stringify({ title: cleanedNoteTitle }),
-        })
-        .then(function (r) {
-          if (!r.ok) throw new Error("Failed to create note");
-          return r.json();
-        })
-        .then(function (created) {
-          refreshNotebookSidebar(qnNbId);
-          if (created && created.id) {
-            openNoteTab(created.id, created.title || cleanedNoteTitle, created.content || "");
-          }
-        })
-        .catch(function () {});
+      openInlineTreeInput(
+        "sidebar-notebook-notes-menu",
+        "New note title",
+        "Untitled Note",
+        function (cleanedNoteTitle) {
+          window
+            .fetch(getMountPath() + "/notebooks/" + encodeURIComponent(qnNbId) + "/notes/quick", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "HX-Request": "true" },
+              body: JSON.stringify({ title: cleanedNoteTitle }),
+            })
+            .then(function (r) {
+              if (!r.ok) throw new Error("Failed to create note");
+              return r.json();
+            })
+            .then(function (created) {
+              refreshNotebookSidebar(qnNbId);
+              if (created && created.id) {
+                openNoteTab(created.id, created.title || cleanedNoteTitle, created.content || "");
+              }
+            })
+            .catch(function () {});
+        }
+      );
       return;
     }
     var openBtn = target.closest("[data-open-source]");
@@ -1239,6 +1314,58 @@
         );
       }
     }
+  });
+
+  /* ---- Drag-and-drop file upload onto Explorer Sources tree ---- */
+  document.addEventListener("dragover", function (e) {
+    var target = e.target;
+    if (!(target instanceof Element)) return;
+    var sourcesMenu = target.closest("#sidebar-notebook-sources-menu");
+    if (!sourcesMenu) return;
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf("Files") !== -1) {
+      e.preventDefault();
+      sourcesMenu.classList.add("drag-over");
+    }
+  });
+
+  document.addEventListener("dragleave", function (e) {
+    var target = e.target;
+    if (!(target instanceof Element)) return;
+    var sourcesMenu = target.closest("#sidebar-notebook-sources-menu");
+    if (!sourcesMenu) return;
+    if (!sourcesMenu.contains(e.relatedTarget)) {
+      sourcesMenu.classList.remove("drag-over");
+    }
+  });
+
+  document.addEventListener("drop", function (e) {
+    var target = e.target;
+    if (!(target instanceof Element)) return;
+    var sourcesMenu = target.closest("#sidebar-notebook-sources-menu");
+    if (!sourcesMenu) return;
+    sourcesMenu.classList.remove("drag-over");
+    var files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (!files.length) return;
+    e.preventDefault();
+    var panel = document.getElementById("notebooks-panel");
+    var nbId = panel ? panel.dataset.notebookId : "";
+    if (!nbId) return;
+    var uploadUrl = getMountPath() + "/partials/notebooks/" + encodeURIComponent(nbId) + "/sources";
+    Promise.all(
+      files.map(function (file) {
+        var fd = new FormData();
+        fd.append("file", file, file.name);
+        return window.fetch(uploadUrl, {
+          method: "POST",
+          headers: { "HX-Request": "true" },
+          body: fd,
+        });
+      })
+    )
+      .then(function () {
+        refreshNotebookSidebar(nbId);
+      })
+      .catch(function () {});
   });
 
   document.addEventListener("htmx:beforeSwap", function (e) {

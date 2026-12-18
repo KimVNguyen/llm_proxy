@@ -127,6 +127,9 @@ class DatabaseProtocol(Protocol):
         source_id: int,
         indexing_status: NotebookIndexingStatus,
     ) -> NotebookSourceRecord | None: ...
+    async def list_failed_notebook_sources(
+        self, *, limit: int = 20
+    ) -> list[tuple[int, int]]: ...
     async def delete_notebook_source(
         self, notebook_id: int, source_id: int
     ) -> bool: ...

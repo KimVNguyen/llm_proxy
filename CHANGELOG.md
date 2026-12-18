@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Streamlined Workbench, Quick Open, Inline Creation & Auto-Retry (`worker.py`, `notebooks_rag.py`, `routes_notebooks_notes.py`, `ui.js`, `ui_monaco.js`, `ui_chat_cards.js`):**
+  - Added Procrastinate periodic failed-source retry sweep (`llm_proxy.sweep_failed_notebook_sources` every 15m via `sweep_failed_notebook_sources`) and one-click **Retry failed sources** (`POST /ui/partials/notebooks/{notebook_id}/sources/reindex-failed`) in the Explorer Sources header.
+  - Replaced `window.prompt()` source/note creation with VS Code-style inline tree inputs (`openInlineTreeInput`), added drag-and-drop file upload onto `#sidebar-notebook-sources-menu`, and made Explorer row actions hover/focus-only.
+  - Added keyboard **Quick Open** palette (`Ctrl+K` / `Cmd+K`, `#vscode-quick-open`) to jump to any Notebook, Source, Note, Chat, or quick action.
+  - Added an **Active-File Context Chip** (`#composer-active-file-chip`) above the Notebook chat composer and dynamic `Keep All` / `Undo All` batch labels in `#copilot-review-tray`.
+  - Extracted Notebook Notes & Studio routes into `src/llm_proxy/ui/routes_notebooks_notes.py`.
 - **Readiness Probe (`server.py`, `protocols.py`):**
   - Added `GET /readyz` verifying live PostgreSQL connectivity via `Database.check_health()` (returns `200 {"status": "ready", "database": "ok"}` or `503 {"status": "not_ready", "database": "unreachable"}`).
 

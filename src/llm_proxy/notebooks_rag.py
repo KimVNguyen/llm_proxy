@@ -945,3 +945,34 @@ async def save_notebook_source_and_reindex(
         content_changed=content_changed,
         reindexed=reindexed,
     )
+
+
+async def sweep_failed_notebook_sources(
+    *,
+    db: DatabaseProtocol,
+    power_manager: PowerManagerProtocol,
+    http_client: httpx.AsyncClient,
+    settings: Settings,
+    limit: int = 20,
+) -> int:
+    """Retry bounded batch of failed notebook sources in background worker sweeps."""
+    failed_pairs = await db.list_failed_notebook_sources(limit=limit)
+    processed = 0
+    for notebook_id, source_id in failed_pairs:
+        try:
+            await index_notebook_source_job(
+                notebook_id,
+                source_id,
+                db=db,
+                power_manager=power_manager,
+                http_client=http_client,
+                settings=settings,
+            )
+            processed += 1
+        except Exception:  # pragma: no cover - defensive worker guard
+            logger.exception(
+                "Periodic retry failed for notebook_id=%s source_id=%s",
+                notebook_id,
+                source_id,
+            )
+    return processed

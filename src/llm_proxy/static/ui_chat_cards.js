@@ -140,22 +140,28 @@
     }
 
     var keepAllBtn = document.getElementById("copilot-tray-keep-btn");
-    if (keepAllBtn && !keepAllBtn.dataset.boundCopilot) {
-      keepAllBtn.dataset.boundCopilot = "1";
-      keepAllBtn.addEventListener("click", function () {
-        Array.from(pendingSourceApprovals.values()).forEach(function (item) {
-          if (typeof item.onDecision === "function") item.onDecision(true);
+    if (keepAllBtn) {
+      keepAllBtn.textContent = entries.length > 1 ? "Keep All" : "Keep";
+      if (!keepAllBtn.dataset.boundCopilot) {
+        keepAllBtn.dataset.boundCopilot = "1";
+        keepAllBtn.addEventListener("click", function () {
+          Array.from(pendingSourceApprovals.values()).forEach(function (item) {
+            if (typeof item.onDecision === "function") item.onDecision(true);
+          });
         });
-      });
+      }
     }
     var undoAllBtn = document.getElementById("copilot-tray-undo-btn");
-    if (undoAllBtn && !undoAllBtn.dataset.boundCopilot) {
-      undoAllBtn.dataset.boundCopilot = "1";
-      undoAllBtn.addEventListener("click", function () {
-        Array.from(pendingSourceApprovals.values()).forEach(function (item) {
-          if (typeof item.onDecision === "function") item.onDecision(false);
+    if (undoAllBtn) {
+      undoAllBtn.textContent = entries.length > 1 ? "Undo All" : "Undo";
+      if (!undoAllBtn.dataset.boundCopilot) {
+        undoAllBtn.dataset.boundCopilot = "1";
+        undoAllBtn.addEventListener("click", function () {
+          Array.from(pendingSourceApprovals.values()).forEach(function (item) {
+            if (typeof item.onDecision === "function") item.onDecision(false);
+          });
         });
-      });
+      }
     }
   }
 

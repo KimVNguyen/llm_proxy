@@ -3541,3 +3541,121 @@ async def test_notebook_source_viewer_renders_index_status_card_and_embedding_co
         r2 = await client.get(f"/ui/partials/notebooks/{nb.id}/sources/{src.id}")
         assert r2.status_code == 200
         assert 'hx-trigger="every 3s"' in r2.text
+
+
+async def test_reindex_failed_sources_button_and_endpoint(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Sources header shows Reindex Failed when any source failed, and endpoint queues only failed ones."""
+    from llm_proxy.models import NotebookSourceCreateRequest, NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Retry Failed NB"))
+    s_ok = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="ok.md", content="Good source.", source_type="markdown"
+        ),
+    )
+    s_bad = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="bad.md", content="Failed source.", source_type="markdown"
+        ),
+    )
+    await fake_db.set_notebook_source_indexing_status(nb.id, s_ok.id, "ready_smart")
+    await fake_db.set_notebook_source_indexing_status(nb.id, s_bad.id, "failed")
+
+    enqueued: list[tuple[int, int]] = []
+
+    async def _fake_nb_enqueue(notebook_id: int, source_id: int) -> int:
+        enqueued.append((notebook_id, source_id))
+        return 1
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    app.state.notebook_index_enqueue_fn = _fake_nb_enqueue
+    async with app.router.lifespan_context(app), client:
+        page = await client.get(f"/ui/?tab=notebooks&notebook_id={nb.id}")
+        assert page.status_code == 200
+        assert f"/ui/partials/notebooks/{nb.id}/sources/reindex-failed" in page.text
+
+        resp = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources/reindex-failed"
+        )
+        assert resp.status_code == 200
+        assert enqueued == [(nb.id, s_bad.id)]
+        assert "Queued smart indexing for 1 failed source" in resp.text
+
+
+async def test_explorer_inline_create_drag_drop_and_hover_actions(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Explorer uses inline tree inputs (no window.prompt), drag-drop upload, and hover-only row actions."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        monaco_js = await client.get("/ui/static/ui_monaco.js")
+        assert monaco_js.status_code == 200
+        assert "window.prompt" not in monaco_js.text
+        assert "openInlineTreeInput" in monaco_js.text
+        assert "dragover" in monaco_js.text
+        assert "drop" in monaco_js.text
+
+        css_r = await client.get("/ui/static/ui.css")
+        assert css_r.status_code == 200
+        assert ".sidebar-inline-create-input" in css_r.text
+        assert ".sidebar-tree-source-row:hover .sidebar-chat-del" in css_r.text
+        assert "#sidebar-notebook-sources-menu.drag-over" in css_r.text
+
+
+async def test_quick_open_palette_and_active_file_composer_chip(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Workbench provides Ctrl+K Quick Open dialog, active-file composer chip, and Keep/Undo All labels."""
+    from llm_proxy.models import NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Quick Open NB"))
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        r = await client.get(f"/ui/?tab=notebooks&notebook_id={nb.id}")
+        assert r.status_code == 200
+        for token in (
+            'id="vscode-quick-open"',
+            'id="vscode-quick-open-input"',
+            'id="vscode-quick-open-list"',
+            'id="composer-active-file-chip"',
+            'id="composer-active-file-name"',
+            'id="composer-active-file-clear"',
+        ):
+            assert token in r.text, token
+
+        ui_js = await client.get("/ui/static/ui.js")
+        assert ui_js.status_code == 200
+        assert "vscode-quick-open" in ui_js.text
+
+        cards_js = await client.get("/ui/static/ui_chat_cards.js")
+        assert cards_js.status_code == 200
+        assert "Keep All" in cards_js.text
+        assert "Undo All" in cards_js.text

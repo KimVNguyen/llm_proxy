@@ -1067,6 +1067,18 @@ class FakeDatabase:
                 return updated
         return None
 
+    async def list_failed_notebook_sources(
+        self, *, limit: int = 20
+    ) -> list[tuple[int, int]]:
+        pairs: list[tuple[int, int]] = []
+        for nb_id in sorted(self.notebook_sources):
+            for src in self.notebook_sources[nb_id]:
+                if src.indexing_status == "failed":
+                    pairs.append((nb_id, src.id))
+                    if len(pairs) >= max(1, limit):
+                        return pairs
+        return pairs
+
     async def update_notebook_source(
         self,
         notebook_id: int,

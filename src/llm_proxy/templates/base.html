@@ -6,13 +6,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="htmx-config" content='{"allowEval":false}'>
   <title>LLM Proxy</title>
-  <link rel="stylesheet" href="{{ mount_path }}/static/ui.css?v=31">
+  <link rel="stylesheet" href="{{ mount_path }}/static/ui.css?v=32">
   <script src="{{ mount_path }}/static/htmx.min.js" defer></script>
   <script src="{{ mount_path }}/static/ui_markdown.js?v=24" defer></script>
   <script src="{{ mount_path }}/static/ui_panels.js?v=29" defer></script>
-  <script src="{{ mount_path }}/static/ui_chat_cards.js?v=26" defer></script>
-  <script src="{{ mount_path }}/static/ui_monaco.js?v=30" defer></script>
-  <script src="{{ mount_path }}/static/ui.js?v=29" defer></script>
+  <script src="{{ mount_path }}/static/ui_chat_cards.js?v=27" defer></script>
+  <script src="{{ mount_path }}/static/ui_monaco.js?v=31" defer></script>
+  <script src="{{ mount_path }}/static/ui.js?v=30" defer></script>
 </head>
 <body class="vscode-workbench" data-mount-path="{{ mount_path }}" data-default-broadcast-ip="{{ default_broadcast_ip }}">
   <a href="#tab-content" class="skip-link">Skip to main content</a>
@@ -204,5 +204,17 @@
       <span id="statusbar-editor" class="vscode-status-item"></span>
     </div>
   </footer>
+
+  <dialog id="vscode-quick-open" class="vscode-quick-open" aria-label="Quick Open">
+    <div class="vscode-quick-open-box">
+      <input type="search"
+             id="vscode-quick-open-input"
+             class="vscode-quick-open-input"
+             placeholder="Jump to notebook, source, note, chat, or action…"
+             aria-label="Quick Open search"
+             autocomplete="off">
+      <div id="vscode-quick-open-list" class="vscode-quick-open-list" role="listbox"></div>
+    </div>
+  </dialog>
 </body>
 </html>
