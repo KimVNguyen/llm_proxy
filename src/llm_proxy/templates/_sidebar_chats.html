@@ -59,12 +59,12 @@
     <div class="sidebar-notebook-list">
       {% for nb in notebooks %}
         <div class="sidebar-chat-item sidebar-notebook-item {% if is_notebook_view and active_notebook and nb.id == active_notebook.id %}active{% endif %}">
-          <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}"
+          <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources"
              class="sidebar-chat-link sidebar-notebook-link"
              {% if is_notebook_view and active_notebook and nb.id == active_notebook.id %}aria-current="true"{% endif %}
-             hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}"
+             hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=sources"
              hx-target="#tab-content"
-             hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}">{{ nb.title }}</a>
+             hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources">{{ nb.title }}</a>
           <button type="button"
                   class="sidebar-chat-rename sidebar-notebook-rename"
                   title="Rename notebook"
