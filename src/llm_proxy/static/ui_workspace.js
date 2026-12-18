@@ -83,6 +83,7 @@
     const newFileBtn = document.getElementById("workspace-new-file-btn");
     const activeFileEl = document.getElementById("workspace-active-file");
     const dirtyEl = document.getElementById("workspace-dirty-indicator");
+    const gutterEl = document.getElementById("workspace-editor-gutter");
     const editorEl = document.getElementById("workspace-file-editor");
     const saveBtn = document.getElementById("workspace-save-file-btn");
     const drawerOut = document.getElementById("workspace-drawer-output");
@@ -132,6 +133,17 @@
     function setDirty(dirty) {
       if (dirtyEl) dirtyEl.hidden = !dirty;
       if (saveBtn) saveBtn.disabled = !activePath;
+    }
+
+    function updateLineNumbers() {
+      if (!gutterEl || !editorEl) return;
+      const lineCount = Math.max(1, editorEl.value.split("\n").length);
+      const lines = new Array(lineCount);
+      for (let i = 0; i < lineCount; i++) {
+        lines[i] = String(i + 1);
+      }
+      gutterEl.textContent = lines.join("\n");
+      gutterEl.scrollTop = editorEl.scrollTop;
     }
 
     function setDrawerTab(tabName) {
@@ -243,6 +255,7 @@
       savedContent = data.content || "";
       if (activeFileEl) activeFileEl.textContent = activePath;
       if (editorEl) editorEl.value = savedContent;
+      updateLineNumbers();
       setDirty(false);
       renderFileTree();
     }
@@ -271,8 +284,12 @@
 
     if (editorEl) {
       editorEl.addEventListener("input", () => {
+        updateLineNumbers();
         if (!activePath) return;
         setDirty(editorEl.value !== savedContent);
+      });
+      editorEl.addEventListener("scroll", () => {
+        if (gutterEl) gutterEl.scrollTop = editorEl.scrollTop;
       });
       editorEl.addEventListener("keydown", (evt) => {
         if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === "s") {
@@ -309,6 +326,7 @@
           editorEl.value = "";
           editorEl.focus();
         }
+        updateLineNumbers();
         setDirty(true);
       });
     }
@@ -453,7 +471,8 @@
         const wid = currentWsId();
         if (!wid) return;
         clearError();
-        setDrawerTab("terminal");
+        updateLineNumbers();
+    setDrawerTab("terminal");
         if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
           wsSocket.close();
           return;
@@ -502,6 +521,7 @@
       });
     }
 
+    updateLineNumbers();
     setDrawerTab("terminal");
     if (selector) {
       selector.addEventListener("change", loadFiles);

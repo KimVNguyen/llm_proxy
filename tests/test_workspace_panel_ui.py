@@ -31,6 +31,7 @@ def test_workspace_panel_partial_and_file_endpoints(tmp_path: Path) -> None:
     panel = client.get("/ui/partials/workspace")
     assert panel.status_code == 200
     assert 'id="workspace-ide-panel"' in panel.text
+    assert 'id="workspace-editor-gutter"' in panel.text
     assert 'aria-label="Workspace Explorer"' in panel.text
     assert 'id="workspace-create-form"' in panel.text
 

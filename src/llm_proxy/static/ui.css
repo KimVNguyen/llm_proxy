@@ -4889,8 +4889,33 @@ body.vscode-workbench #notebook-right-toggle {
   background: var(--surface);
 }
 
+.workspace-editor-wrap {
+  flex: 1 1 auto;
+  min-height: 160px;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.workspace-editor-gutter {
+  flex: 0 0 auto;
+  min-width: 46px;
+  margin: 0;
+  padding: 14px 10px 14px 8px;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  text-align: right;
+  user-select: none;
+  overflow: hidden;
+}
+
 .workspace-file-editor {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 160px;
   width: 100%;
   margin: 0;
@@ -4904,6 +4929,8 @@ body.vscode-workbench #notebook-right-toggle {
   line-height: 1.55;
   tab-size: 2;
   outline: none;
+  white-space: pre;
+  overflow: auto;
 }
 
 .workspace-file-editor:focus-visible {

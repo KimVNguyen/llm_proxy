@@ -107,11 +107,14 @@
           <button type="button" id="workspace-save-file-btn" class="btn btn-primary btn-sm" disabled>Save File</button>
         </div>
       </div>
-      <textarea id="workspace-file-editor"
-                class="workspace-file-editor"
-                aria-label="Workspace file editor"
-                spellcheck="false"
-                placeholder="Select a file from Explorer to inspect or edit…"></textarea>
+      <div class="workspace-editor-wrap">
+        <pre id="workspace-editor-gutter" class="workspace-editor-gutter" aria-hidden="true">1</pre>
+        <textarea id="workspace-file-editor"
+                  class="workspace-file-editor"
+                  aria-label="Workspace file editor"
+                  spellcheck="false"
+                  placeholder="Select a file from Explorer to inspect or edit…"></textarea>
+      </div>
 
       <div class="workspace-drawer" aria-label="Workspace Drawer">
         <div class="workspace-drawer-header">
