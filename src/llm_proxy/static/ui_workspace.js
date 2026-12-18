@@ -83,6 +83,7 @@
     const newFileBtn = document.getElementById("workspace-new-file-btn");
     const activeFileEl = document.getElementById("workspace-active-file");
     const dirtyEl = document.getElementById("workspace-dirty-indicator");
+    const monacoHost = document.getElementById("workspace-monaco-host");
     const gutterEl = document.getElementById("workspace-editor-gutter");
     const editorEl = document.getElementById("workspace-file-editor");
     const saveBtn = document.getElementById("workspace-save-file-btn");
@@ -98,6 +99,10 @@
     let allFiles = [];
     let activePath = "";
     let savedContent = "";
+    let monacoApi = null;
+    let monacoEditor = null;
+    let monacoModel = null;
+    let syncingMonaco = false;
     let wsSocket = null;
     let activeDrawerTab = "terminal";
     const drawerBuffers = {
@@ -133,6 +138,120 @@
     function setDirty(dirty) {
       if (dirtyEl) dirtyEl.hidden = !dirty;
       if (saveBtn) saveBtn.disabled = !activePath;
+    }
+
+    function detectLanguage(filePath) {
+      const lower = String(filePath || "").toLowerCase();
+      const base = lower.split("/").pop() || "";
+      if (base === "dockerfile" || base.startsWith("dockerfile.")) return "dockerfile";
+      const ext = base.includes(".") ? base.split(".").pop() : "";
+      const map = {
+        py: "python",
+        js: "javascript",
+        mjs: "javascript",
+        cjs: "javascript",
+        jsx: "javascript",
+        ts: "typescript",
+        tsx: "typescript",
+        json: "json",
+        html: "html",
+        htm: "html",
+        css: "css",
+        scss: "scss",
+        md: "markdown",
+        markdown: "markdown",
+        yml: "yaml",
+        yaml: "yaml",
+        sh: "shell",
+        bash: "shell",
+        zsh: "shell",
+        sql: "sql",
+        toml: "ini",
+        ini: "ini",
+        cfg: "ini",
+        xml: "xml",
+        svg: "xml",
+        rs: "rust",
+        go: "go",
+        java: "java",
+        c: "c",
+        h: "c",
+        cpp: "cpp",
+        hpp: "cpp",
+        rb: "ruby",
+        php: "php",
+      };
+      return map[ext] || "plaintext";
+    }
+
+    function getEditorValue() {
+      if (monacoEditor) return monacoEditor.getValue();
+      return editorEl ? editorEl.value : "";
+    }
+
+    function setEditorContent(filePath, content) {
+      if (editorEl) editorEl.value = content;
+      updateLineNumbers();
+      if (monacoApi && monacoEditor) {
+        syncingMonaco = true;
+        try {
+          if (monacoModel) {
+            monacoModel.dispose();
+            monacoModel = null;
+          }
+          const lang = detectLanguage(filePath);
+          monacoModel = monacoApi.editor.createModel(content, lang);
+          monacoEditor.setModel(monacoModel);
+        } finally {
+          syncingMonaco = false;
+        }
+      }
+    }
+
+    function mountMonacoIfAvailable() {
+      if (!monacoHost || typeof UI.ensureMonacoLoaded !== "function") return;
+      UI.ensureMonacoLoaded()
+        .then((monaco) => {
+          if (!document.body.contains(panel) || monacoEditor) return;
+          monacoApi = monaco;
+          monacoHost.hidden = false;
+          if (gutterEl) gutterEl.hidden = true;
+          if (editorEl) editorEl.hidden = true;
+          monacoEditor = monaco.editor.create(monacoHost, {
+            value: editorEl ? editorEl.value : "",
+            language: detectLanguage(activePath),
+            theme: "llm-proxy-vs-dark",
+            automaticLayout: true,
+            minimap: { enabled: false },
+            fontSize: 13.5,
+            lineHeight: 21,
+            lineNumbers: "on",
+            scrollBeyondLastLine: false,
+            renderLineHighlight: "line",
+            tabSize: 2,
+            insertSpaces: true,
+          });
+          monacoModel = monacoEditor.getModel();
+          monacoEditor.onDidChangeModelContent(() => {
+            if (syncingMonaco) return;
+            const val = monacoEditor.getValue();
+            if (editorEl) editorEl.value = val;
+            if (activePath) setDirty(val !== savedContent);
+          });
+          if (monaco.KeyMod && monaco.KeyCode) {
+            monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+              saveActiveFile();
+            });
+          }
+          if (activePath) {
+            setEditorContent(activePath, editorEl ? editorEl.value : savedContent);
+          }
+        })
+        .catch(() => {
+          if (monacoHost) monacoHost.hidden = true;
+          if (gutterEl) gutterEl.hidden = false;
+          if (editorEl) editorEl.hidden = false;
+        });
     }
 
     function updateLineNumbers() {
@@ -254,27 +373,27 @@
       activePath = data.path;
       savedContent = data.content || "";
       if (activeFileEl) activeFileEl.textContent = activePath;
-      if (editorEl) editorEl.value = savedContent;
-      updateLineNumbers();
+      setEditorContent(activePath, savedContent);
       setDirty(false);
       renderFileTree();
     }
 
     async function saveActiveFile() {
       const wid = currentWsId();
-      if (!wid || !activePath || !editorEl) return;
+      if (!wid || !activePath) return;
+      const contentToSave = getEditorValue();
       clearError();
       setStatus("Saving…", "badge-checking");
       const resp = await fetch(`${mount}/api/workspaces/${wid}/files/write`, {
         method: "POST",
         headers: csrfHeaders,
-        body: JSON.stringify({ path: activePath, content: editorEl.value }),
+        body: JSON.stringify({ path: activePath, content: contentToSave }),
       });
       if (!resp.ok) {
         showError(await readJsonError(resp, `Failed to save ${activePath}.`));
         return;
       }
-      savedContent = editorEl.value;
+      savedContent = contentToSave;
       setDirty(false);
       setStatus("Saved", "badge-healthy");
       if (!allFiles.includes(activePath)) {
@@ -322,11 +441,9 @@
         activePath = rel.trim();
         savedContent = "";
         if (activeFileEl) activeFileEl.textContent = activePath;
-        if (editorEl) {
-          editorEl.value = "";
-          editorEl.focus();
-        }
-        updateLineNumbers();
+        setEditorContent(activePath, "");
+        if (monacoEditor) monacoEditor.focus();
+        else if (editorEl) editorEl.focus();
         setDirty(true);
       });
     }
@@ -522,11 +639,30 @@
     }
 
     updateLineNumbers();
+    mountMonacoIfAvailable();
     setDrawerTab("terminal");
     if (selector) {
       selector.addEventListener("change", loadFiles);
       loadFiles();
     }
+
+    document.addEventListener("htmx:beforeSwap", (evt) => {
+      const target = evt && evt.detail ? evt.detail.target : null;
+      if (target && target.id === "tab-content" && document.body.contains(panel)) {
+        if (monacoModel) {
+          monacoModel.dispose();
+          monacoModel = null;
+        }
+        if (monacoEditor) {
+          monacoEditor.dispose();
+          monacoEditor = null;
+        }
+        if (wsSocket) {
+          wsSocket.close();
+          wsSocket = null;
+        }
+      }
+    });
   }
 
   document.addEventListener("DOMContentLoaded", initWorkspacePanel);
