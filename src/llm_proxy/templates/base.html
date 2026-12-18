@@ -6,13 +6,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="htmx-config" content='{"allowEval":false}'>
   <title>LLM Proxy</title>
-  <link rel="stylesheet" href="{{ mount_path }}/static/ui.css?v=34">
-  <script src="{{ mount_path }}/static/htmx.min.js" defer></script>
-  <script src="{{ mount_path }}/static/ui_markdown.js?v=24" defer></script>
-  <script src="{{ mount_path }}/static/ui_panels.js?v=29" defer></script>
-  <script src="{{ mount_path }}/static/ui_chat_cards.js?v=27" defer></script>
-  <script src="{{ mount_path }}/static/ui_monaco.js?v=32" defer></script>
-  <script src="{{ mount_path }}/static/ui.js?v=30" defer></script>
+  <link rel="stylesheet" href="{{ static_url('ui.css') }}">
+  <script src="{{ static_url('htmx.min.js') }}" defer></script>
+  <script src="{{ static_url('ui_markdown.js') }}" defer></script>
+  <script src="{{ static_url('ui_panels.js') }}" defer></script>
+  <script src="{{ static_url('ui_chat_cards.js') }}" defer></script>
+  <script src="{{ static_url('ui_monaco.js') }}" defer></script>
+  <script src="{{ static_url('ui.js') }}" defer></script>
 </head>
 <body class="vscode-workbench" data-mount-path="{{ mount_path }}" data-default-broadcast-ip="{{ default_broadcast_ip }}">
   <a href="#tab-content" class="skip-link">Skip to main content</a>

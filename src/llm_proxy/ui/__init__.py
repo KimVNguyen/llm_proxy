@@ -1,6 +1,7 @@
 """Stateless FastAPI + Jinja2 + HTMX dashboard package entrypoint."""
 
 import asyncio
+import hashlib
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,43 @@ TEMPLATES_DIR = _UI_ROOT_DIR / "templates"
 STATIC_DIR = _UI_ROOT_DIR / "static"
 
 
+def build_static_asset_hashes(static_dir: Path = STATIC_DIR) -> dict[str, str]:
+    """Compute 8-char SHA-256 cache-busting tokens for top-level files in static_dir."""
+    hashes: dict[str, str] = {}
+    if not static_dir.is_dir():
+        return hashes
+    root = static_dir.resolve()
+    for entry in sorted(static_dir.iterdir()):
+        if not entry.is_file():
+            continue
+        try:
+            resolved = entry.resolve()
+            if not resolved.is_relative_to(root):
+                continue
+            digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:8]
+        except OSError:
+            continue
+        hashes[entry.name] = digest
+    return hashes
+
+
+def make_static_url_helper(
+    mount_path: str,
+    hashes: dict[str, str],
+) -> Callable[[str], str]:
+    """Return a Jinja2 helper mapping a static filename to its hashed URL."""
+    prefix = mount_path.rstrip("/")
+
+    def _static_url(filename: str) -> str:
+        clean = filename.lstrip("/")
+        digest = hashes.get(clean)
+        if digest:
+            return f"{prefix}/static/{clean}?v={digest}"
+        return f"{prefix}/static/{clean}"
+
+    return _static_url
+
+
 def mount_ui(
     app: FastAPI,
     *,
@@ -79,6 +117,9 @@ def mount_ui(
         mount_path = "/ui"
 
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    templates.env.globals["static_url"] = make_static_url_helper(
+        mount_path, build_static_asset_hashes(STATIC_DIR)
+    )
     app.mount(
         f"{mount_path}/static", StaticFiles(directory=str(STATIC_DIR)), name="ui-static"
     )
@@ -278,8 +319,10 @@ __all__ = [
     "ChatStreamManager",
     "StatusSnapshotCache",
     "UIController",
+    "build_static_asset_hashes",
     "estimate_tokens",
     "format_idle_countdown",
+    "make_static_url_helper",
     "mount_ui",
     "select_context_window",
     "summarize_request_row",
