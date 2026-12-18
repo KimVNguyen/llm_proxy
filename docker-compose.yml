@@ -246,6 +246,31 @@ services:
       retries: 5
       start_period: 10s
 
+  browser-sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+    container_name: llm-proxy-browser-sandbox
+    profiles: ["browser"]
+    restart: unless-stopped
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    pids_limit: 256
+    ports:
+      - "127.0.0.1:${BROWSER_SANDBOX_PORT:-8092}:8092"
+    environment:
+      BROWSER_SANDBOX_AUTH_SECRET: ${BROWSER_SANDBOX_AUTH_SECRET:-dev-browser-secret}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   test:
     build:
       context: .
