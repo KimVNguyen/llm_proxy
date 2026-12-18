@@ -1,0 +1,54 @@
+{% macro render_source_row(active_notebook, src, mount_path) %}
+<li class="notebook-source-item notebook-explorer-row" data-source-row-id="{{ src.id }}">
+  <div class="notebook-explorer-main">
+    <input type="checkbox"
+           aria-label="Enable source {{ src.title }} in chat"
+           {% if src.enabled %}checked{% endif %}
+           hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/toggle"
+           hx-target="#notebook-right-sidebar"
+           hx-swap="outerHTML">
+    <button type="button"
+            class="notebook-explorer-open-btn"
+            data-open-source="{{ src.id }}"
+            data-source-title="{{ src.title }}"
+            data-source-type="{{ src.source_type }}"
+            title="Open {{ src.title }} in editor">
+      <span class="notebook-explorer-title">{{ src.title }}</span>
+      <span class="notebook-explorer-meta">
+        <span class="badge">{{ src.source_type }}</span>
+        {% if src.indexing_status == "ready_smart" %}
+          <span class="badge badge-healthy">Smart</span>
+        {% elif src.indexing_status == "refining" %}
+          <span class="badge badge-waking">Refining&hellip;</span>
+        {% elif src.indexing_status == "failed" %}
+          <span class="badge badge-sleeping">Fallback</span>
+        {% else %}
+          <span class="badge">Fast</span>
+        {% endif %}
+        <span class="muted">{{ src.chunk_count }}c</span>
+      </span>
+    </button>
+  </div>
+  <div class="inline-form notebook-explorer-actions">
+    <button type="button"
+            class="btn btn-secondary btn-sm"
+            aria-label="View source {{ src.title }}"
+            hx-get="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}"
+            hx-target="#notebook-source-viewer"
+            hx-swap="outerHTML">View</button>
+    <button type="button"
+            class="btn btn-secondary btn-sm"
+            aria-label="Smart index source {{ src.title }}"
+            hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/reindex"
+            hx-target="#notebook-right-sidebar"
+            hx-swap="outerHTML">Index</button>
+    <button type="button"
+            class="btn btn-danger btn-sm"
+            aria-label="Remove source {{ src.title }}"
+            hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/delete"
+            hx-target="#notebook-right-sidebar"
+            hx-swap="outerHTML"
+            hx-confirm="Delete source {{ src.title }} and its indexed chunks?">&times;</button>
+  </div>
+</li>
+{% endmacro %}

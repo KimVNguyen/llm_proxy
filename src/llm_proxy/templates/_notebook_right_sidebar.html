@@ -1,4 +1,5 @@
 {% from "_alert.html" import alert_box %}
+{% from "_notebook_source_row.html" import render_source_row %}
 {% set cur_open = right_open if right_open is defined else true %}
 {% set cur_tab = right_tab if right_tab is defined else 'sources' %}
 <aside id="notebook-right-sidebar"
@@ -50,78 +51,40 @@
              aria-labelledby="notebook-right-tab-sources"
              class="stack notebook-pane notebook-right-pane"
              {% if cur_tab != 'sources' %}hidden{% endif %}>
-      <h2>Sources ({{ notebook_sources | length }})</h2>
-      <form class="stack"
-            hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources"
-            hx-encoding="multipart/form-data"
-            hx-target="#notebook-right-sidebar"
-            hx-swap="outerHTML">
-        <label class="field">
-          <span>Source Title</span>
-          <input type="text" name="title" placeholder="Spec, roadmap, or paper">
-        </label>
-        <label class="field">
-          <span>Upload .md / .txt / .pdf</span>
-          <input type="file" name="file" accept=".md,.markdown,.txt,.rst,.pdf">
-        </label>
-        <label class="field">
-          <span>Or Paste Text</span>
-          <textarea name="document_text" rows="3" placeholder="Paste text or Markdown…"></textarea>
-        </label>
-        <button type="submit" class="btn btn-secondary btn-sm">Add Source</button>
-      </form>
+      <div class="notebook-explorer-header">
+        <h2>Explorer ({{ notebook_sources | length }})</h2>
+      </div>
+      <details class="notebook-add-source-details"{% if not notebook_sources %} open{% endif %}>
+        <summary class="btn btn-secondary btn-sm">+ Add Source</summary>
+        <form class="stack notebook-add-source-form"
+              hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources"
+              hx-encoding="multipart/form-data"
+              hx-target="#notebook-right-sidebar"
+              hx-swap="outerHTML">
+          <label class="field">
+            <span>Source Title</span>
+            <input type="text" name="title" placeholder="Spec, roadmap, or paper">
+          </label>
+          <label class="field">
+            <span>Upload .md / .txt / .pdf</span>
+            <input type="file" name="file" accept=".md,.markdown,.txt,.rst,.pdf">
+          </label>
+          <label class="field">
+            <span>Or Paste Text</span>
+            <textarea name="document_text" rows="3" placeholder="Paste text or Markdown…"></textarea>
+          </label>
+          <button type="submit" class="btn btn-primary btn-sm">Add Source</button>
+        </form>
+      </details>
 
       {% if notebook_sources %}
-        <ul class="stack notebook-list">
+        <ul class="stack notebook-list notebook-explorer-list">
           {% for src in notebook_sources %}
-          <li class="notebook-source-item">
-            <label class="checkbox-field">
-              <input type="checkbox"
-                     {% if src.enabled %}checked{% endif %}
-                     hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/toggle"
-                     hx-target="#notebook-right-sidebar"
-                     hx-swap="outerHTML">
-              <span>
-                <strong>{{ src.title }}</strong>
-                <span class="badge">{{ src.source_type }}</span>
-                {% if src.indexing_status == "ready_smart" %}
-                  <span class="badge badge-healthy">Smart Index</span>
-                {% elif src.indexing_status == "refining" %}
-                  <span class="badge badge-waking">Refining&hellip;</span>
-                {% elif src.indexing_status == "failed" %}
-                  <span class="badge badge-sleeping">Fast Fallback</span>
-                {% else %}
-                  <span class="badge">Fast Index</span>
-                {% endif %}
-                <span class="muted">({{ src.chunk_count }} chunks)</span>
-              </span>
-            </label>
-            <div class="inline-form">
-              <button type="button"
-                      class="btn btn-secondary btn-sm"
-                      aria-label="View source {{ src.title }}"
-                      hx-get="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}"
-                      hx-target="#notebook-source-viewer"
-                      hx-swap="outerHTML">View</button>
-              <button type="button"
-                      class="btn btn-secondary btn-sm"
-                      aria-label="Smart index source {{ src.title }}"
-                      hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/reindex"
-                      hx-target="#notebook-right-sidebar"
-                      hx-swap="outerHTML">Smart Index</button>
-              <button type="button"
-                      class="btn btn-danger btn-sm"
-                      aria-label="Remove source {{ src.title }}"
-                      hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/sources/{{ src.id }}/delete"
-                      hx-target="#notebook-right-sidebar"
-                      hx-swap="outerHTML"
-                      hx-confirm="Delete source {{ src.title }} and its indexed chunks?">&times;</button>
-            </div>
-          </li>
+            {{ render_source_row(active_notebook, src, mount_path) }}
           {% endfor %}
         </ul>
       {% else %}
-        <p class="muted">Add a source to start grounded chat.</p>
+        <p class="muted">Add a source to start editing and grounded chat.</p>
       {% endif %}
       <div id="notebook-source-viewer"></div>
     </section>

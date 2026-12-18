@@ -934,3 +934,45 @@ async def test_notebook_editor_json_and_conflict_safe_save(
         conflict_body = conflict_r.json()
         assert conflict_body["current_source"]["content"] == "# Heading\n\nUpdated body."
         assert conflict_body["current_source"]["content_sha256"] == saved["content_sha256"]
+
+
+async def test_notebook_workbench_layout_has_explorer_editor_splitters_and_active_source(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Notebook panel renders VS Code 3-pane workbench elements, splitters, and active_source_id."""
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Workbench Layout NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="readme.md",
+            content="# Title\nBody",
+            source_type="markdown",
+        ),
+    )
+
+    app = create_app(
+        settings=test_settings,
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        mount_ui_app=True,
+    )
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        r = await client.get(f"/ui/?tab=notebooks&notebook_id={nb.id}&view=sources")
+        assert r.status_code == 200
+        html = r.text
+        assert 'id="notebook-right-sidebar"' in html
+        assert 'id="notebook-editor-pane"' in html
+        assert 'id="notebook-editor-tabs"' in html
+        assert 'id="monaco-editor-host"' in html
+        assert 'id="notebook-splitter-explorer"' in html
+        assert 'id="notebook-splitter-chat"' in html
+        assert 'role="separator"' in html
+        assert 'id="chat_active_source_id"' in html
+        assert f'data-open-source="{src.id}"' in html

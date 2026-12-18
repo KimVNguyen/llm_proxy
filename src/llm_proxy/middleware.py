@@ -13,7 +13,7 @@ CONTENT_SECURITY_POLICY = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; "
-    "font-src 'self'; "
+    "font-src 'self' data:; "
     "worker-src 'self' blob:; "
     "connect-src 'self'; "
     "object-src 'none'; "

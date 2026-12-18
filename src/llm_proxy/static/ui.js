@@ -367,6 +367,7 @@
     var navigatedAway = false;
     var userPinnedBottom = true;
     var isAutoScrolling = false;
+    var autoScrollTarget = 0;
     var lockedScrollTop = 0;
     var lastObservedScrollTop = 0;
     var MAX_QUEUED_MESSAGES = 20;
@@ -432,10 +433,11 @@
 
     messagesEl.addEventListener("scroll", function () {
       var curTop = messagesEl.scrollTop;
-      if (isAutoScrolling) {
+      if (isAutoScrolling && Math.abs(curTop - autoScrollTarget) <= 2) {
         lastObservedScrollTop = curTop;
         return;
       }
+      isAutoScrolling = false;
       var gap = messagesEl.scrollHeight - curTop - messagesEl.clientHeight;
       if (curTop < lastObservedScrollTop || gap > 16) {
         userPinnedBottom = false;
@@ -453,7 +455,8 @@
       if (force || userPinnedBottom) {
         isAutoScrolling = true;
         messagesEl.scrollTop = messagesEl.scrollHeight;
-        lastObservedScrollTop = messagesEl.scrollTop;
+        autoScrollTarget = messagesEl.scrollTop;
+        lastObservedScrollTop = autoScrollTarget;
         setTimeout(function () {
           isAutoScrolling = false;
         }, 30);
@@ -1140,6 +1143,10 @@
               }
               scrollBottom(false);
             }
+          } else if (evtName === "notebook_source_updated") {
+            if (UI.handleExternalSourceUpdates) {
+              UI.handleExternalSourceUpdates(payload.notebook_id, payload.source_ids || []);
+            }
           } else if (evtName === "sources") {
             var sourcesList = Array.isArray(payload.sources) ? payload.sources : [];
             if (sourcesList.length > 0 && assistantTurn.prose && assistantTurn.prose.parentElement) {
@@ -1399,6 +1406,8 @@
     initChatPanel();
     if (UI.initCodeEditors) UI.initCodeEditors();
     if (UI.syncNotebookRightSidebar) UI.syncNotebookRightSidebar();
+    if (UI.initNotebookSplitters) UI.initNotebookSplitters();
+    if (UI.initNotebookMonacoWorkbench) UI.initNotebookMonacoWorkbench();
     if (UI.syncGeneralSettingsUI) UI.syncGeneralSettingsUI();
   }
 

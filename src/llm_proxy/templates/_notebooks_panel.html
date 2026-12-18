@@ -12,7 +12,7 @@
          data-notebook-id="{{ active_notebook.id }}"
          data-right-open="{{ 'true' if right_open else 'false' }}"
          data-right-tab="{{ right_tab }}">
-  <div class="notebooks-chat-main">
+  <div id="notebook-chat-pane" class="notebooks-chat-main">
     <div class="chat-topbar notebook-chat-topbar">
       <div class="chat-model-picker notebook-topbar-left">
         <h1 id="notebook-title-heading"
@@ -168,6 +168,7 @@
     <form id="chat-form" class="chat-composer chat-composer-wrap" action="{{ mount_path }}/chat/send" method="post">
       <input type="hidden" id="chat_conv_id" name="conversation_id" value="{{ active_conversation.id if active_conversation else '' }}">
       <input type="hidden" name="notebook_id" value="{{ active_notebook.id }}">
+      <input type="hidden" id="chat_active_source_id" name="active_source_id" value="">
       {% include "_chat_queue_tray.html" %}
       <div class="chat-composer-pill chat-composer-card">
         <textarea id="chat_input"
@@ -203,6 +204,76 @@
       <div class="chat-composer-hint">Enter to send &middot; Shift+Enter for new line</div>
     </form>
   </div>
+
+  <div id="notebook-splitter-explorer"
+       class="notebook-splitter"
+       role="separator"
+       aria-orientation="vertical"
+       aria-label="Resize Sources Explorer"
+       aria-controls="notebook-right-sidebar"
+       aria-valuemin="200"
+       aria-valuemax="520"
+       aria-valuenow="280"
+       tabindex="0"
+       hidden></div>
+
+  <section id="notebook-editor-pane"
+           class="notebook-editor-pane"
+           aria-label="Source Editor Workbench"
+           hidden>
+    <div class="notebook-editor-tabs-bar">
+      <div id="notebook-editor-tabs" class="notebook-editor-tabs" role="tablist" aria-label="Open source tabs"></div>
+    </div>
+    <div id="notebook-editor-toolbar" class="notebook-editor-toolbar">
+      <div class="notebook-editor-meta">
+        <input type="text"
+               id="notebook-editor-title-input"
+               class="notebook-editor-title-input"
+               aria-label="Source title"
+               placeholder="Source title">
+        <span id="notebook-editor-lang-badge" class="badge">plaintext</span>
+        <span id="notebook-editor-status-text" class="muted"></span>
+      </div>
+      <div class="notebook-editor-actions">
+        <button type="button" id="notebook-editor-diff-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Diff vs saved version">Diff</button>
+        <button type="button" id="notebook-editor-preview-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Markdown Preview">Preview</button>
+        <button type="button" id="notebook-editor-chunks-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Indexed Chunks">Chunks</button>
+        <button type="button" id="notebook-editor-save-btn" class="btn btn-primary btn-sm" title="Save (Ctrl+S)">Save</button>
+        <button type="button" id="notebook-editor-close-pane-btn" class="icon-action-btn" title="Close editor pane" aria-label="Close editor pane">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div id="notebook-editor-conflict-banner" class="alert alert-error notebook-editor-conflict" role="alert" hidden>
+      <span id="notebook-editor-conflict-msg">This source changed externally.</span>
+      <div class="inline-form">
+        <button type="button" id="notebook-editor-compare-btn" class="btn btn-secondary btn-sm">Compare Diff</button>
+        <button type="button" id="notebook-editor-reload-btn" class="btn btn-secondary btn-sm">Reload</button>
+        <button type="button" id="notebook-editor-dismiss-conflict-btn" class="btn btn-secondary btn-sm">Dismiss</button>
+      </div>
+    </div>
+    <div class="notebook-editor-stage">
+      <div id="monaco-editor-host" class="monaco-editor-host"></div>
+      <div id="monaco-diff-host" class="monaco-editor-host" hidden></div>
+      <div id="notebook-md-preview" class="notebook-md-preview chat-prose" hidden></div>
+      <aside id="notebook-chunks-drawer" class="notebook-chunks-drawer" aria-label="Indexed chunks" hidden></aside>
+    </div>
+  </section>
+
+  <div id="notebook-splitter-chat"
+       class="notebook-splitter"
+       role="separator"
+       aria-orientation="vertical"
+       aria-label="Resize Chat Pane"
+       aria-controls="notebook-chat-pane"
+       aria-valuemin="280"
+       aria-valuemax="760"
+       aria-valuenow="420"
+       tabindex="0"
+       hidden></div>
 
   <div id="notebook-right-backdrop"
        class="notebook-right-backdrop{% if right_open %} open{% endif %}"

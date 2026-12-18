@@ -16,7 +16,11 @@ import respx
 import uvicorn
 
 from llm_proxy.config import Settings
-from llm_proxy.models import InstanceUpsertRequest
+from llm_proxy.models import (
+    InstanceUpsertRequest,
+    NotebookSourceCreateRequest,
+    NotebookUpsertRequest,
+)
 from llm_proxy.server import create_app
 from tests.conftest import FakeBatchEnqueue, FakeDatabase, FakePowerManager
 
@@ -1325,4 +1329,140 @@ async def test_playwright_chat_scroll_locks_when_user_scrolls_up_during_streamin
                     assert page_errors == []
                 finally:
                     release_more.set()
+                    await browser.close()
+
+
+@pytest.mark.e2e
+async def test_playwright_notebook_monaco_workbench_tabs_splitters_and_chat(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Chromium E2E: 3-pane Monaco workbench, multi-tab state, Ctrl+S save, splitter, and chat."""
+    from playwright.async_api import async_playwright
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Monaco Workbench"))
+    src1 = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="alpha.md",
+            content="# Alpha\n\nInitial alpha text.",
+            source_type="markdown",
+        ),
+    )
+    src2 = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="beta.txt",
+            content="def greet():\n    return 'hello'\n",
+            source_type="text",
+        ),
+    )
+    await fake_db.upsert_instance(
+        "e2e-nb-llama",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.180:8080",
+        ),
+    )
+
+    ui_settings = test_settings.model_copy(update={"ui_require_auth": False})
+    async with httpx.AsyncClient() as upstream:
+        with _running_isolated_server(
+            settings=ui_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            batch_enqueue=fake_batch_enqueue,
+            http_client=upstream,
+        ) as base_url:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                context = await browser.new_context(viewport={"width": 1440, "height": 900})
+                page = await context.new_page()
+                console_errors: list[str] = []
+                page_errors: list[str] = []
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+                page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+
+                try:
+                    await page.goto(
+                        f"{base_url}/ui/?tab=notebooks&notebook_id={nb.id}&view=sources",
+                        wait_until="networkidle",
+                    )
+
+                    # Open two source tabs in Monaco (auto-collapses global app sidebar on desktop)
+                    await page.click(f'[data-open-source="{src1.id}"]')
+                    await page.wait_for_selector(
+                        f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"]',
+                        timeout=10000,
+                    )
+                    has_collapsed = await page.evaluate(
+                        "() => document.body.classList.contains('sidebar-collapsed')"
+                    )
+                    assert has_collapsed is True
+                    await page.wait_for_function(
+                        "() => Boolean(window.monaco && window.monaco.editor && window.monaco.editor.getEditors().length > 0)",
+                        timeout=10000,
+                    )
+
+                    await page.click(f'[data-open-source="{src2.id}"]')
+                    await page.wait_for_selector(
+                        f'#notebook-editor-tabs [data-tab-source-id="{src2.id}"]',
+                        timeout=10000,
+                    )
+
+                    # Switch back to alpha.md, edit via Monaco model, switch to beta.py and back (dirty preserved)
+                    await page.click(f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"]')
+                    await page.evaluate(
+                        """() => {
+                            const ed = window.monaco.editor.getEditors()[0];
+                            ed.getModel().setValue('# Alpha\\n\\nEdited in Monaco.');
+                        }"""
+                    )
+                    await page.wait_for_selector(
+                        f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"].dirty',
+                        timeout=3000,
+                    )
+                    await page.click(f'#notebook-editor-tabs [data-tab-source-id="{src2.id}"]')
+                    await page.click(f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"]')
+                    val_back = await page.evaluate(
+                        "() => window.monaco.editor.getEditors()[0].getValue()"
+                    )
+                    assert "Edited in Monaco." in val_back
+
+                    # Save via Save button and verify persistence in fake_db
+                    await page.click("#notebook-editor-save-btn")
+                    await page.wait_for_function(
+                        f"() => !document.querySelector('#notebook-editor-tabs [data-tab-source-id=\"{src1.id}\"]').classList.contains('dirty')",
+                        timeout=5000,
+                    )
+                    saved_src = await fake_db.get_notebook_source(nb.id, src1.id)
+                    assert saved_src is not None
+                    assert "Edited in Monaco." in saved_src.content
+
+                    # Splitter keyboard resize changes explorer width
+                    before_w = await page.evaluate(
+                        "() => document.getElementById('notebook-right-sidebar').getBoundingClientRect().width"
+                    )
+                    await page.focus("#notebook-splitter-explorer")
+                    await page.keyboard.press("ArrowRight")
+                    await page.keyboard.press("ArrowRight")
+                    after_w = await page.evaluate(
+                        "() => document.getElementById('notebook-right-sidebar').getBoundingClientRect().width"
+                    )
+                    assert after_w > before_w
+
+                    # active_source_id hidden input tracks active tab
+                    active_val = await page.input_value("#chat_active_source_id")
+                    assert active_val == str(src1.id)
+
+                    # Zero CSP/worker/runtime JS errors
+                    assert page_errors == []
+                    assert console_errors == []
+                finally:
                     await browser.close()

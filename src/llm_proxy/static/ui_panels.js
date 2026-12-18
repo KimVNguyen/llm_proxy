@@ -85,6 +85,162 @@
       toggleBtn.classList.toggle("active", isOpen);
     }
     document.body.classList.toggle("right-sidebar-open", isOpen && window.innerWidth < 900);
+    syncNotebookSplitters();
+  }
+
+  var NB_EXPLORER_W_KEY = "llm_proxy_nb_explorer_w";
+  var NB_CHAT_W_KEY = "llm_proxy_nb_chat_w";
+  var autoCollapsedNotebook = false;
+
+  function syncNotebookSidebarAutoCollapse(editorOpen) {
+    var panel = document.getElementById("notebooks-panel");
+    if (panel && editorOpen && window.innerWidth >= 900) {
+      if (!autoCollapsedNotebook) {
+        autoCollapsedNotebook = true;
+        document.body.classList.add("sidebar-collapsed");
+        var appSb = document.getElementById("app-sidebar");
+        if (appSb) appSb.inert = true;
+        var collapseBtn = document.getElementById("sidebar-collapse-btn");
+        var expandBtn = document.getElementById("sidebar-expand-btn");
+        if (collapseBtn) collapseBtn.setAttribute("aria-expanded", "false");
+        if (expandBtn) expandBtn.setAttribute("aria-expanded", "false");
+      }
+    } else if (!panel) {
+      autoCollapsedNotebook = false;
+    }
+  }
+
+  function applySavedNotebookWidths() {
+    var panel = document.getElementById("notebooks-panel");
+    if (!panel) return;
+    try {
+      var ew = Number(window.localStorage.getItem(NB_EXPLORER_W_KEY) || "0");
+      if (ew >= 200 && ew <= 520) {
+        panel.style.setProperty("--nb-explorer-w", ew + "px");
+        var expSplit = document.getElementById("notebook-splitter-explorer");
+        if (expSplit) expSplit.setAttribute("aria-valuenow", String(Math.round(ew)));
+      }
+      var cw = Number(window.localStorage.getItem(NB_CHAT_W_KEY) || "0");
+      if (cw >= 280 && cw <= 760) {
+        panel.style.setProperty("--nb-chat-w", cw + "px");
+        var chatSplit = document.getElementById("notebook-splitter-chat");
+        if (chatSplit) chatSplit.setAttribute("aria-valuenow", String(Math.round(cw)));
+      }
+    } catch (err) {
+      // Ignore storage errors
+    }
+  }
+
+  function syncNotebookSplitters() {
+    var panel = document.getElementById("notebooks-panel");
+    var drawer = document.getElementById("notebook-right-sidebar");
+    var editorPane = document.getElementById("notebook-editor-pane");
+    var expSplit = document.getElementById("notebook-splitter-explorer");
+    var chatSplit = document.getElementById("notebook-splitter-chat");
+    if (!panel) return;
+    var explorerOpen = Boolean(drawer && drawer.classList.contains("open"));
+    var editorOpen = Boolean(editorPane && !editorPane.hidden);
+    panel.classList.toggle("has-open-editor", editorOpen);
+    syncNotebookSidebarAutoCollapse(editorOpen);
+    if (expSplit) expSplit.hidden = !(explorerOpen && (editorOpen || window.innerWidth >= 900));
+    if (chatSplit) chatSplit.hidden = !editorOpen;
+    applySavedNotebookWidths();
+    if (UI.layoutMonaco) UI.layoutMonaco();
+  }
+
+  function initNotebookSplitters() {
+    var panel = document.getElementById("notebooks-panel");
+    if (!panel || panel.dataset.splittersBound === "1") return;
+    panel.dataset.splittersBound = "1";
+    syncNotebookSplitters();
+
+    function setExplorerWidth(px) {
+      var clamped = Math.max(200, Math.min(520, Math.round(px)));
+      panel.style.setProperty("--nb-explorer-w", clamped + "px");
+      var expSplit = document.getElementById("notebook-splitter-explorer");
+      if (expSplit) expSplit.setAttribute("aria-valuenow", String(clamped));
+      try {
+        window.localStorage.setItem(NB_EXPLORER_W_KEY, String(clamped));
+      } catch (err) {}
+      if (UI.layoutMonaco) UI.layoutMonaco();
+    }
+
+    function setChatWidth(px) {
+      var clamped = Math.max(280, Math.min(760, Math.round(px)));
+      panel.style.setProperty("--nb-chat-w", clamped + "px");
+      var chatSplit = document.getElementById("notebook-splitter-chat");
+      if (chatSplit) chatSplit.setAttribute("aria-valuenow", String(clamped));
+      try {
+        window.localStorage.setItem(NB_CHAT_W_KEY, String(clamped));
+      } catch (err) {}
+      if (UI.layoutMonaco) UI.layoutMonaco();
+    }
+
+    var expSplit = document.getElementById("notebook-splitter-explorer");
+    if (expSplit) {
+      expSplit.addEventListener("pointerdown", function (e) {
+        if (window.innerWidth < 900) return;
+        e.preventDefault();
+        expSplit.classList.add("dragging");
+        var startX = e.clientX;
+        var drawer = document.getElementById("notebook-right-sidebar");
+        var startW = drawer ? drawer.getBoundingClientRect().width : 280;
+        function onMove(ev) {
+          setExplorerWidth(startW + (ev.clientX - startX));
+        }
+        function onUp() {
+          expSplit.classList.remove("dragging");
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        }
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+      expSplit.addEventListener("keydown", function (e) {
+        var drawer = document.getElementById("notebook-right-sidebar");
+        var curW = drawer ? drawer.getBoundingClientRect().width : 280;
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          setExplorerWidth(curW + 24);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          setExplorerWidth(curW - 24);
+        }
+      });
+    }
+
+    var chatSplit = document.getElementById("notebook-splitter-chat");
+    if (chatSplit) {
+      chatSplit.addEventListener("pointerdown", function (e) {
+        if (window.innerWidth < 900) return;
+        e.preventDefault();
+        chatSplit.classList.add("dragging");
+        var startX = e.clientX;
+        var chatPane = document.getElementById("notebook-chat-pane");
+        var startW = chatPane ? chatPane.getBoundingClientRect().width : 420;
+        function onMove(ev) {
+          setChatWidth(startW - (ev.clientX - startX));
+        }
+        function onUp() {
+          chatSplit.classList.remove("dragging");
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        }
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+      chatSplit.addEventListener("keydown", function (e) {
+        var chatPane = document.getElementById("notebook-chat-pane");
+        var curW = chatPane ? chatPane.getBoundingClientRect().width : 420;
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          setChatWidth(curW + 24);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          setChatWidth(curW - 24);
+        }
+      });
+    }
   }
 
   function setNotebookRightOpen(open, restoreFocus) {
@@ -315,6 +471,8 @@
   UI.getFastWriteFinishEnabled = getFastWriteFinishEnabled;
   UI.syncGeneralSettingsUI = syncGeneralSettingsUI;
   UI.syncNotebookRightSidebar = syncNotebookRightSidebar;
+  UI.syncNotebookSplitters = syncNotebookSplitters;
+  UI.initNotebookSplitters = initNotebookSplitters;
   UI.setNotebookRightOpen = setNotebookRightOpen;
   UI.setNotebookRightTab = setNotebookRightTab;
   UI.initNodesPanel = initNodesPanel;
