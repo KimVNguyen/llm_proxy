@@ -1393,32 +1393,16 @@
     }
 
     async function consumeSseStream(resp, assistantTurn) {
-      if (!resp.ok || !resp.body) throw new Error("HTTP " + resp.status);
-      var reader = resp.body.getReader();
-      var decoder = new TextDecoder();
-      var buf = "";
       var hadError = false;
       var wasStopped = false;
       var lastConvId = convIdInput ? convIdInput.value : "";
       var lastConvTitle = "";
 
-      while (true) {
-        if (navigatedAway) break;
-        var res = await reader.read();
-        if (res.done || navigatedAway) break;
-        buf += decoder.decode(res.value, { stream: true });
-        var parts = buf.split("\n\n");
-        buf = parts.pop() || "";
-        for (var i = 0; i < parts.length; i++) {
-          var evtName = "message";
-          var dataLine = "";
-          var lines = parts[i].split("\n");
-          for (var j = 0; j < lines.length; j++) {
-            if (lines[j].startsWith("event:")) evtName = lines[j].slice(6).trim();
-            else if (lines[j].startsWith("data:")) dataLine = lines[j].slice(5).trim();
-          }
-          if (!dataLine) continue;
-          var payload = JSON.parse(dataLine);
+      await UI.readSseResponse(resp, {
+        shouldStop: function () {
+          return navigatedAway;
+        },
+        onEvent: function (evtName, payload) {
           if (evtName === "conversation") {
             if (payload.id) lastConvId = String(payload.id);
             if (typeof payload.title === "string") lastConvTitle = payload.title;
@@ -1672,8 +1656,8 @@
               }
             }
           }
-        }
-      }
+        },
+      });
       return { hadError: hadError, wasStopped: wasStopped };
     }
 

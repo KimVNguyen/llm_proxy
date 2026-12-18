@@ -55,6 +55,7 @@ async def test_rendered_ui_uses_sha256_cache_busting_for_static_assets(
         "ui_panels.js",
         "ui_chat_cards.js",
         "ui_monaco.js",
+        "ui_sse.js",
         "ui.js",
     ):
         expected = hashlib.sha256((STATIC_DIR / filename).read_bytes()).hexdigest()[:8]
