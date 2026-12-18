@@ -2826,13 +2826,13 @@ async def test_chat_runner_retries_with_compaction_on_exceed_context_size_error(
 
 
 @respx.mock
-async def test_chat_runner_places_notebook_rag_on_latest_user_message_for_kv_cache(
+async def test_chat_runner_places_notebook_rag_in_system_prompt(
     test_settings: Settings,
     fake_db: FakeDatabase,
     fake_power_manager: FakePowerManager,
     fake_batch_enqueue: FakeBatchEnqueue,
 ) -> None:
-    """Notebook RAG context is attached to the final user turn so prior history prefix stays cache-stable."""
+    """Notebook RAG context is placed in the system prompt ahead of conversation history."""
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="KV Cache NB"))
     await fake_db.add_notebook_source(
         nb.id,
@@ -2913,14 +2913,13 @@ async def test_chat_runner_places_notebook_rag_on_latest_user_message_for_kv_cac
     assert len(seen_payloads) == 1
     msgs = seen_payloads[0]["messages"]  # type: ignore[index]
     assert isinstance(msgs, list)
-    # Prefix [system, prior user, prior assistant] must have zero RAG text
+    # System prompt + Notebook RAG block precede the verbatim conversation history
     assert msgs[0] == {"role": "system", "content": "You are a concise editor."}
-    assert msgs[1] == {"role": "user", "content": "Earlier question about the cavern."}
-    assert msgs[2] == {"role": "assistant", "content": "Earlier answer about the cavern."}
-    # Final user message carries the RAG block + current user request
-    assert msgs[-1]["role"] == "user"
-    assert "Notebook Sources" in msgs[-1]["content"]
-    assert "Give me bullet points for silver dragon" in msgs[-1]["content"]
+    assert msgs[1]["role"] == "system"
+    assert "Notebook Sources" in msgs[1]["content"]
+    assert msgs[2] == {"role": "user", "content": "Earlier question about the cavern."}
+    assert msgs[3] == {"role": "assistant", "content": "Earlier answer about the cavern."}
+    assert msgs[-1] == {"role": "user", "content": "Give me bullet points for silver dragon"}
 
 
 @respx.mock

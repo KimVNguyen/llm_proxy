@@ -721,22 +721,9 @@ class ChatTurnRunner:
             )
         if prompt_block:
             self.chat_manager.publish(job, "sources", {"sources": sources_meta})
-        if prompt_block and kept and kept[-1].role == "user":
-            for msg in kept[:-1]:
-                api_messages.append({"role": msg.role, "content": msg.content})
-            # Attach dynamic Notebook RAG/source context to the latest user turn so
-            # prior conversation history remains byte-identical for KV prefix caching.
-            api_messages.append(
-                {
-                    "role": "user",
-                    "content": f"{prompt_block}\n\n---\nUser request:\n{kept[-1].content}",
-                }
-            )
-        else:
-            if prompt_block:
-                api_messages.append({"role": "system", "content": prompt_block})
-            for msg in kept:
-                api_messages.append({"role": msg.role, "content": msg.content})
+            api_messages.append({"role": "system", "content": prompt_block})
+        for msg in kept:
+            api_messages.append({"role": msg.role, "content": msg.content})
         return api_messages, full_sources_loaded
 
     async def _prevalidate_tool_call(
