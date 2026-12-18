@@ -215,6 +215,37 @@ services:
       retries: 5
       start_period: 20s
 
+  sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    container_name: llm-proxy-sandbox
+    profiles: ["sandbox"]
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    mem_limit: 2g
+    pids_limit: 256
+    ports:
+      - "127.0.0.1:${SANDBOX_PORT:-8091}:8091"
+    environment:
+      SANDBOX_WORKSPACE_ROOT: /workspace
+      SANDBOX_AUTH_SECRET: ${SANDBOX_AUTH_SECRET:-dev-sandbox-secret}
+    volumes:
+      - ${AGENT_WORKSPACE_HOST_PATH:-.}:/workspace
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   test:
     build:
       context: .
