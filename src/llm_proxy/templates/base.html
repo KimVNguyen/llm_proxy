@@ -207,6 +207,8 @@
         {% include "_settings_panel.html" %}
       {% elif active_tab == "notebooks" %}
         {% include "_notebooks_panel.html" %}
+      {% elif active_tab == "workspace" %}
+        {% include "_workspace_panel.html" %}
       {% else %}
         {% include "_chat_panel.html" %}
       {% endif %}

@@ -189,7 +189,16 @@ def mount_ui(
         active_tab = (
             tab
             if tab
-            in {"chat", "settings", "nodes", "requests", "batch", "mcp", "notebooks"}
+            in {
+                "chat",
+                "settings",
+                "nodes",
+                "requests",
+                "batch",
+                "mcp",
+                "notebooks",
+                "workspace",
+            }
             else "chat"
         )
         context: dict[str, Any] = {
@@ -218,6 +227,7 @@ def mount_ui(
             "notebook_view": "chat",
             "batch_jobs": [],
             "batch_model_options": [],
+            "workspaces": [],
             "default_batch_model": "",
             "batch_form": None,
             "batch_error": None,
@@ -260,6 +270,10 @@ def mount_ui(
                     view=view,
                 )
             )
+        elif active_tab == "workspace":
+            sb_ctx = await build_sidebar_context(db)
+            context.update(sb_ctx)
+            context["workspaces"] = await db.list_workspaces()  # type: ignore[attr-defined]
         return templates.TemplateResponse(
             request=request, name="base.html", context=context
         )

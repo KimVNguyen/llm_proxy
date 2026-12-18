@@ -1,50 +1,130 @@
-<section id="workspace-ide-panel" class="workspace-ide-panel" data-mount-path="{{ mount_path }}" aria-label="Coding Agent Workspace">
-  <header class="workspace-ide-toolbar">
-    <div class="workspace-ide-title-group">
-      <h1>Workspace IDE</h1>
-      <select id="workspace-selector" class="form-select" aria-label="Select Workspace">
-        {% for ws in workspaces %}
-          <option value="{{ ws.id }}" data-trust="{{ ws.trust_preset }}" data-notebook="{{ ws.linked_notebook_id or '' }}">{{ ws.name }}</option>
-        {% endfor %}
+<section id="workspace-ide-panel"
+         class="chat-viewport workspace-ide-panel"
+         data-mount-path="{{ mount_path }}"
+         data-has-workspaces="{{ 'true' if workspaces else 'false' }}"
+         aria-label="Coding Agent Workspace">
+  <header class="chat-topbar workspace-ide-topbar">
+    <div class="chat-model-picker workspace-topbar-left">
+      <h1 class="chat-context-title">Workspace IDE</h1>
+      <select id="workspace-selector" class="model-select workspace-select" aria-label="Select Workspace">
+        {% if workspaces %}
+          {% for ws in workspaces %}
+            <option value="{{ ws.id }}" data-trust="{{ ws.trust_preset }}" data-notebook="{{ ws.linked_notebook_id or '' }}">{{ ws.name }}</option>
+          {% endfor %}
+        {% else %}
+          <option value="">No workspace selected</option>
+        {% endif %}
       </select>
       <label class="sr-only" for="workspace-trust-preset">Workspace Trust Preset</label>
-      <select id="workspace-trust-preset" class="form-select" aria-label="Workspace Trust Preset">
+      <select id="workspace-trust-preset" class="workspace-trust-select" aria-label="Workspace Trust Preset">
         <option value="strict">Trust: Strict</option>
         <option value="balanced" selected>Trust: Balanced</option>
         <option value="autonomous">Trust: Autonomous</option>
       </select>
+      <span id="workspace-status-badge" class="badge badge-checking" role="status" aria-live="polite">Ready</span>
     </div>
-    <div class="workspace-ide-actions">
-      <button type="button" id="workspace-checkpoint-btn" class="btn btn-secondary">Save Checkpoint</button>
-      <button type="button" id="workspace-diagnostics-btn" class="btn btn-secondary">Run Diagnostics</button>
-      <button type="button" id="workspace-terminal-connect-btn" class="btn btn-primary">Connect Terminal</button>
+    <div class="chat-topbar-actions workspace-topbar-actions">
+      <button type="button" id="workspace-new-btn" class="btn btn-secondary btn-sm" aria-expanded="{{ 'true' if not workspaces else 'false' }}" aria-controls="workspace-create-form">+ Workspace</button>
+      <button type="button" id="workspace-checkpoint-btn" class="btn btn-secondary btn-sm">Checkpoint</button>
+      <button type="button" id="workspace-diagnostics-btn" class="btn btn-secondary btn-sm">Diagnostics</button>
+      <button type="button" id="workspace-terminal-connect-btn" class="btn btn-primary btn-sm">Terminal</button>
     </div>
   </header>
 
+  <div id="workspace-alert" class="alert alert-error workspace-alert" role="alert" hidden></div>
+
+  <form id="workspace-create-form" class="workspace-create-card" {% if workspaces %}hidden{% endif %}>
+    <div class="workspace-create-header">
+      <div>
+        <h2>Create or Register Workspace</h2>
+        <p class="workspace-create-subtitle">Bind a local repository directory to inspect files, run sandboxed commands, and save shadow checkpoints.</p>
+      </div>
+    </div>
+    <div class="workspace-create-fields">
+      <div class="workspace-field">
+        <label for="workspace-create-name">Name</label>
+        <input id="workspace-create-name" name="name" type="text" required maxlength="100" placeholder="my-project" />
+      </div>
+      <div class="workspace-field workspace-field-wide">
+        <label for="workspace-create-root">Root Path</label>
+        <input id="workspace-create-root" name="root_path" type="text" required maxlength="500" placeholder="/workspace" value="/workspace" />
+      </div>
+      <div class="workspace-field">
+        <label for="workspace-create-trust">Trust Preset</label>
+        <select id="workspace-create-trust" name="trust_preset">
+          <option value="strict">Strict</option>
+          <option value="balanced" selected>Balanced</option>
+          <option value="autonomous">Autonomous</option>
+        </select>
+      </div>
+    </div>
+    <div class="workspace-create-actions">
+      <button type="submit" class="btn btn-primary btn-sm">Create Workspace</button>
+      <button type="button" id="workspace-create-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+    </div>
+  </form>
+
   <div class="workspace-ide-body">
     <aside class="workspace-explorer" aria-label="Workspace Explorer">
-      <h2>Explorer</h2>
+      <div class="workspace-explorer-header">
+        <h2>Explorer</h2>
+        <span id="workspace-file-count" class="workspace-file-count">0</span>
+        <div class="workspace-explorer-tools">
+          <button type="button" id="workspace-new-file-btn" class="icon-action-btn" title="New file" aria-label="New file">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="12" y1="18" x2="12" y2="12"></line>
+              <line x1="9" y1="15" x2="15" y2="15"></line>
+            </svg>
+          </button>
+          <button type="button" id="workspace-refresh-files-btn" class="icon-action-btn" title="Refresh files" aria-label="Refresh files">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="workspace-explorer-filter">
+        <label class="sr-only" for="workspace-file-filter">Filter files</label>
+        <input id="workspace-file-filter" type="search" placeholder="Filter files…" autocomplete="off" />
+      </div>
       <ul id="workspace-file-tree" class="workspace-file-tree" role="tree" aria-label="Workspace files"></ul>
     </aside>
 
     <div class="workspace-editor-column">
       <div class="workspace-editor-bar">
-        <span id="workspace-active-file" class="workspace-active-file">No file selected</span>
-        <button type="button" id="workspace-save-file-btn" class="btn btn-primary" disabled>Save File</button>
+        <div class="workspace-editor-tab">
+          <span id="workspace-active-file" class="workspace-active-file">No file selected</span>
+          <span id="workspace-dirty-indicator" class="workspace-dirty-indicator" title="Unsaved changes" hidden>&#9679;</span>
+        </div>
+        <div class="workspace-editor-actions">
+          <span class="workspace-shortcut-hint">Ctrl+S</span>
+          <button type="button" id="workspace-save-file-btn" class="btn btn-primary btn-sm" disabled>Save File</button>
+        </div>
       </div>
-      <textarea id="workspace-file-editor" class="workspace-file-editor" aria-label="Workspace file editor" spellcheck="false" placeholder="Select a file from Explorer to inspect or edit…"></textarea>
+      <textarea id="workspace-file-editor"
+                class="workspace-file-editor"
+                aria-label="Workspace file editor"
+                spellcheck="false"
+                placeholder="Select a file from Explorer to inspect or edit…"></textarea>
 
       <div class="workspace-drawer" aria-label="Workspace Drawer">
-        <div class="workspace-drawer-tabs" role="tablist">
-          <button type="button" role="tab" id="ws-tab-terminal" aria-selected="true" class="btn btn-secondary">Terminal</button>
-          <button type="button" role="tab" id="ws-tab-problems" aria-selected="false" class="btn btn-secondary">Problems</button>
-          <button type="button" role="tab" id="ws-tab-checkpoints" aria-selected="false" class="btn btn-secondary">Checkpoints</button>
+        <div class="workspace-drawer-header">
+          <div class="segmented-nav workspace-drawer-tabs" role="tablist">
+            <button type="button" role="tab" id="ws-tab-terminal" data-drawer-tab="terminal" aria-selected="true" class="segmented-btn active">Terminal</button>
+            <button type="button" role="tab" id="ws-tab-problems" data-drawer-tab="problems" aria-selected="false" class="segmented-btn">Problems</button>
+            <button type="button" role="tab" id="ws-tab-checkpoints" data-drawer-tab="checkpoints" aria-selected="false" class="segmented-btn">Checkpoints</button>
+          </div>
+          <button type="button" id="workspace-drawer-clear-btn" class="btn btn-secondary btn-sm">Clear</button>
         </div>
-        <div id="workspace-drawer-output" class="workspace-drawer-output" role="region" aria-live="polite"></div>
+        <pre id="workspace-drawer-output" class="workspace-drawer-output" role="region" aria-live="polite"></pre>
         <form id="workspace-terminal-form" class="workspace-terminal-form">
+          <span class="workspace-terminal-prompt" aria-hidden="true">$</span>
           <label class="sr-only" for="workspace-terminal-input">Terminal command</label>
-          <input id="workspace-terminal-input" type="text" class="form-input" placeholder="Send command to sandbox PTY…" autocomplete="off" />
-          <button type="submit" class="btn btn-secondary">Send</button>
+          <input id="workspace-terminal-input" type="text" placeholder="Connect Terminal, then type a command…" autocomplete="off" />
+          <button type="submit" class="btn btn-primary btn-sm">Send</button>
         </form>
       </div>
     </div>

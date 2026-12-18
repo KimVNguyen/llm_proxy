@@ -32,6 +32,12 @@ def test_workspace_panel_partial_and_file_endpoints(tmp_path: Path) -> None:
     assert panel.status_code == 200
     assert 'id="workspace-ide-panel"' in panel.text
     assert 'aria-label="Workspace Explorer"' in panel.text
+    assert 'id="workspace-create-form"' in panel.text
+
+    # Full-page reload with ?tab=workspace renders the Workspace IDE shell
+    full_page = client.get("/ui/?tab=workspace")
+    assert full_page.status_code == 200
+    assert 'id="workspace-ide-panel"' in full_page.text
 
     # Create workspace
     ws = client.post(

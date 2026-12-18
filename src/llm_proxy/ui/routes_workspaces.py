@@ -141,6 +141,16 @@ def _resolve_confined_file(ws_dir: Path, rel_path: str) -> Path:
     return candidate
 
 
+async def _require_workspace_dir(
+    db: DatabaseProtocol, workspace_id: int, settings: Settings
+) -> tuple[Any, Path]:
+    """Fetch a workspace by ID and resolve its confined root directory."""
+    ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    return ws, _resolve_workspace_dir(ws.root_path, settings)
+
+
 def register_workspace_routes(
     router: APIRouter,
     *,
@@ -170,6 +180,7 @@ def register_workspace_routes(
 
     @router.post("/api/workspaces", status_code=201)
     async def api_create_workspace(payload: WorkspaceCreatePayload) -> dict[str, Any]:
+        _resolve_workspace_dir(payload.root_path, settings)
         ws = await db.create_workspace(  # type: ignore[attr-defined]
             name=payload.name,
             root_path=payload.root_path,
@@ -193,10 +204,7 @@ def register_workspace_routes(
 
     @router.get("/api/workspaces/{workspace_id}/files")
     async def api_workspace_files(workspace_id: int) -> dict[str, Any]:
-        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
-        if ws is None:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        _, ws_dir = await _require_workspace_dir(db, workspace_id, settings)
         files: list[str] = []
         for dirpath, dirnames, filenames in os.walk(ws_dir):
             dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
@@ -210,10 +218,7 @@ def register_workspace_routes(
     async def api_workspace_file_read(
         workspace_id: int, path: str = Query(..., min_length=1)
     ) -> dict[str, Any]:
-        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
-        if ws is None:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        _, ws_dir = await _require_workspace_dir(db, workspace_id, settings)
         target = _resolve_confined_file(ws_dir, path)
         if not target.is_file():
             raise HTTPException(status_code=404, detail="File not found.")
@@ -231,10 +236,7 @@ def register_workspace_routes(
     async def api_workspace_file_write(
         workspace_id: int, payload: WorkspaceFileWritePayload
     ) -> dict[str, Any]:
-        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
-        if ws is None:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        _, ws_dir = await _require_workspace_dir(db, workspace_id, settings)
         target = _resolve_confined_file(ws_dir, payload.path)
         raw = payload.content.encode("utf-8")
         if len(raw) > MAX_FILE_BYTES:
@@ -259,10 +261,7 @@ def register_workspace_routes(
 
     @router.get("/api/workspaces/{workspace_id}/checkpoints")
     async def api_list_checkpoints(workspace_id: int) -> dict[str, Any]:
-        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
-        if ws is None:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        _, ws_dir = await _require_workspace_dir(db, workspace_id, settings)
         cps = list_checkpoints(ws_dir)
         return {
             "checkpoints": [
@@ -278,10 +277,7 @@ def register_workspace_routes(
 
     @router.post("/api/workspaces/{workspace_id}/checkpoints")
     async def api_create_checkpoint(workspace_id: int) -> dict[str, Any]:
-        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
-        if ws is None:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        _, ws_dir = await _require_workspace_dir(db, workspace_id, settings)
         cp = create_checkpoint(ws_dir, label="manual")
         return {
             "ref": cp.ref,
@@ -294,10 +290,7 @@ def register_workspace_routes(
     async def api_restore_checkpoint(
         workspace_id: int, payload: CheckpointRestorePayload
     ) -> dict[str, str]:
-        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
-        if ws is None:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        _, ws_dir = await _require_workspace_dir(db, workspace_id, settings)
         try:
             restore_checkpoint(ws_dir, payload.ref)
         except (ValueError, FileNotFoundError) as exc:
@@ -306,10 +299,7 @@ def register_workspace_routes(
 
     @router.get("/api/workspaces/{workspace_id}/diagnostics")
     async def api_workspace_diagnostics(workspace_id: int) -> dict[str, Any]:
-        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
-        if ws is None:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        ws_dir = _resolve_workspace_dir(ws.root_path, settings)
+        _, ws_dir = await _require_workspace_dir(db, workspace_id, settings)
         diags = await collect_diagnostics(ws_dir)
         return {
             "diagnostics": [

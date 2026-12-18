@@ -71,66 +71,298 @@
     const mount = (panel.dataset.mountPath || "/ui").replace(/\/$/, "");
     const selector = document.getElementById("workspace-selector");
     const trustSel = document.getElementById("workspace-trust-preset");
+    const statusBadge = document.getElementById("workspace-status-badge");
+    const alertEl = document.getElementById("workspace-alert");
+    const newWsBtn = document.getElementById("workspace-new-btn");
+    const createForm = document.getElementById("workspace-create-form");
+    const createCancelBtn = document.getElementById("workspace-create-cancel-btn");
     const treeEl = document.getElementById("workspace-file-tree");
+    const fileCountEl = document.getElementById("workspace-file-count");
+    const filterEl = document.getElementById("workspace-file-filter");
+    const refreshBtn = document.getElementById("workspace-refresh-files-btn");
+    const newFileBtn = document.getElementById("workspace-new-file-btn");
     const activeFileEl = document.getElementById("workspace-active-file");
+    const dirtyEl = document.getElementById("workspace-dirty-indicator");
     const editorEl = document.getElementById("workspace-file-editor");
     const saveBtn = document.getElementById("workspace-save-file-btn");
     const drawerOut = document.getElementById("workspace-drawer-output");
+    const drawerClearBtn = document.getElementById("workspace-drawer-clear-btn");
+    const drawerTabs = Array.from(panel.querySelectorAll("[data-drawer-tab]"));
     const cpBtn = document.getElementById("workspace-checkpoint-btn");
     const diagBtn = document.getElementById("workspace-diagnostics-btn");
     const termBtn = document.getElementById("workspace-terminal-connect-btn");
     const termForm = document.getElementById("workspace-terminal-form");
     const termInput = document.getElementById("workspace-terminal-input");
 
+    let allFiles = [];
     let activePath = "";
+    let savedContent = "";
     let wsSocket = null;
+    let activeDrawerTab = "terminal";
+    const drawerBuffers = {
+      terminal: "Click Terminal to open a sandboxed shell session.\n",
+      problems: "Click Diagnostics to run workspace lint & syntax checks.\n",
+      checkpoints: "Click Checkpoint to save a shadow Git snapshot.\n",
+    };
     const csrfHeaders = { "Content-Type": "application/json", "X-Requested-With": "fetch" };
 
     function currentWsId() {
       return selector && selector.value ? selector.value : "";
     }
 
-    async function loadFiles() {
-      const wid = currentWsId();
-      if (!wid || !treeEl) return;
-      const resp = await fetch(`${mount}/api/workspaces/${wid}/files`);
-      if (!resp.ok) return;
-      const data = await resp.json();
+    function setStatus(label, cls) {
+      if (!statusBadge) return;
+      statusBadge.textContent = label;
+      statusBadge.className = "badge " + (cls || "badge-checking");
+    }
+
+    function showError(msg) {
+      if (!alertEl) return;
+      alertEl.textContent = msg;
+      alertEl.hidden = !msg;
+      if (msg) setStatus("Error", "badge-danger");
+    }
+
+    function clearError() {
+      if (!alertEl) return;
+      alertEl.textContent = "";
+      alertEl.hidden = true;
+    }
+
+    function setDirty(dirty) {
+      if (dirtyEl) dirtyEl.hidden = !dirty;
+      if (saveBtn) saveBtn.disabled = !activePath;
+    }
+
+    function setDrawerTab(tabName) {
+      activeDrawerTab = tabName;
+      for (const tabBtn of drawerTabs) {
+        const isTarget = tabBtn.dataset.drawerTab === tabName;
+        tabBtn.classList.toggle("active", isTarget);
+        tabBtn.setAttribute("aria-selected", isTarget ? "true" : "false");
+      }
+      if (termForm) termForm.hidden = tabName !== "terminal";
+      if (drawerOut) drawerOut.textContent = drawerBuffers[tabName] || "";
+    }
+
+    function setDrawerText(tabName, text, append) {
+      drawerBuffers[tabName] = append ? (drawerBuffers[tabName] || "") + text : text;
+      if (activeDrawerTab === tabName && drawerOut) {
+        drawerOut.textContent = drawerBuffers[tabName];
+        drawerOut.scrollTop = drawerOut.scrollHeight;
+      }
+    }
+
+    function syncTrustFromSelected() {
+      if (!selector || !trustSel) return;
+      const opt = selector.options[selector.selectedIndex];
+      if (opt && opt.dataset.trust) {
+        trustSel.value = opt.dataset.trust;
+      }
+    }
+
+    function renderFileTree() {
+      if (!treeEl) return;
+      const query = filterEl ? filterEl.value.trim().toLowerCase() : "";
+      const visible = query
+        ? allFiles.filter((f) => f.toLowerCase().includes(query))
+        : allFiles;
+      if (fileCountEl) fileCountEl.textContent = String(visible.length);
       treeEl.textContent = "";
-      for (const rel of data.files || []) {
+      if (!currentWsId()) {
+        const empty = document.createElement("li");
+        empty.className = "workspace-file-empty";
+        empty.textContent = "Create or select a workspace to browse files.";
+        treeEl.appendChild(empty);
+        return;
+      }
+      if (!visible.length) {
+        const empty = document.createElement("li");
+        empty.className = "workspace-file-empty";
+        empty.textContent = query ? "No files match filter." : "Workspace is empty.";
+        treeEl.appendChild(empty);
+        return;
+      }
+      for (const rel of visible) {
         const li = document.createElement("li");
         li.setAttribute("role", "treeitem");
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "workspace-file-item";
+        btn.className = "workspace-file-item" + (rel === activePath ? " active" : "");
         btn.textContent = rel;
+        btn.title = rel;
         btn.addEventListener("click", () => openFile(rel));
         li.appendChild(btn);
         treeEl.appendChild(li);
       }
     }
 
+    async function readJsonError(resp, fallback) {
+      try {
+        const body = await resp.json();
+        return body.detail || fallback;
+      } catch {
+        return fallback;
+      }
+    }
+
+    async function loadFiles() {
+      const wid = currentWsId();
+      syncTrustFromSelected();
+      if (!wid) {
+        allFiles = [];
+        renderFileTree();
+        return;
+      }
+      clearError();
+      setStatus("Loading…", "badge-checking");
+      const resp = await fetch(`${mount}/api/workspaces/${wid}/files`);
+      if (!resp.ok) {
+        showError(await readJsonError(resp, "Failed to load workspace files."));
+        allFiles = [];
+        renderFileTree();
+        return;
+      }
+      const data = await resp.json();
+      allFiles = data.files || [];
+      renderFileTree();
+      setStatus("Ready", "badge-healthy");
+    }
+
     async function openFile(rel) {
       const wid = currentWsId();
       if (!wid) return;
+      clearError();
       const resp = await fetch(`${mount}/api/workspaces/${wid}/files/read?path=${encodeURIComponent(rel)}`);
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        showError(await readJsonError(resp, `Failed to open ${rel}.`));
+        return;
+      }
       const data = await resp.json();
       activePath = data.path;
+      savedContent = data.content || "";
       if (activeFileEl) activeFileEl.textContent = activePath;
-      if (editorEl) editorEl.value = data.content || "";
-      if (saveBtn) saveBtn.disabled = false;
+      if (editorEl) editorEl.value = savedContent;
+      setDirty(false);
+      renderFileTree();
+    }
+
+    async function saveActiveFile() {
+      const wid = currentWsId();
+      if (!wid || !activePath || !editorEl) return;
+      clearError();
+      setStatus("Saving…", "badge-checking");
+      const resp = await fetch(`${mount}/api/workspaces/${wid}/files/write`, {
+        method: "POST",
+        headers: csrfHeaders,
+        body: JSON.stringify({ path: activePath, content: editorEl.value }),
+      });
+      if (!resp.ok) {
+        showError(await readJsonError(resp, `Failed to save ${activePath}.`));
+        return;
+      }
+      savedContent = editorEl.value;
+      setDirty(false);
+      setStatus("Saved", "badge-healthy");
+      if (!allFiles.includes(activePath)) {
+        await loadFiles();
+      }
+    }
+
+    if (editorEl) {
+      editorEl.addEventListener("input", () => {
+        if (!activePath) return;
+        setDirty(editorEl.value !== savedContent);
+      });
+      editorEl.addEventListener("keydown", (evt) => {
+        if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === "s") {
+          evt.preventDefault();
+          saveActiveFile();
+        }
+      });
     }
 
     if (saveBtn) {
-      saveBtn.addEventListener("click", async () => {
-        const wid = currentWsId();
-        if (!wid || !activePath || !editorEl) return;
-        await fetch(`${mount}/api/workspaces/${wid}/files/write`, {
+      saveBtn.addEventListener("click", saveActiveFile);
+    }
+
+    if (filterEl) {
+      filterEl.addEventListener("input", renderFileTree);
+    }
+
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", loadFiles);
+    }
+
+    if (newFileBtn) {
+      newFileBtn.addEventListener("click", () => {
+        if (!currentWsId()) {
+          showError("Create or select a workspace first.");
+          return;
+        }
+        const rel = window.prompt("New file path (relative to workspace root):", "untitled.py");
+        if (!rel || !rel.trim()) return;
+        activePath = rel.trim();
+        savedContent = "";
+        if (activeFileEl) activeFileEl.textContent = activePath;
+        if (editorEl) {
+          editorEl.value = "";
+          editorEl.focus();
+        }
+        setDirty(true);
+      });
+    }
+
+    if (newWsBtn && createForm) {
+      newWsBtn.addEventListener("click", () => {
+        const nextHidden = !createForm.hidden;
+        createForm.hidden = nextHidden;
+        newWsBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+      });
+    }
+
+    if (createCancelBtn && createForm) {
+      createCancelBtn.addEventListener("click", () => {
+        createForm.hidden = true;
+        if (newWsBtn) newWsBtn.setAttribute("aria-expanded", "false");
+      });
+    }
+
+    if (createForm) {
+      createForm.addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        clearError();
+        const formData = new FormData(createForm);
+        const payload = {
+          name: String(formData.get("name") || "").trim(),
+          root_path: String(formData.get("root_path") || "").trim(),
+          trust_preset: String(formData.get("trust_preset") || "balanced"),
+        };
+        setStatus("Creating…", "badge-checking");
+        const resp = await fetch(`${mount}/api/workspaces`, {
           method: "POST",
           headers: csrfHeaders,
-          body: JSON.stringify({ path: activePath, content: editorEl.value }),
+          body: JSON.stringify(payload),
         });
+        if (!resp.ok) {
+          showError(await readJsonError(resp, "Failed to create workspace."));
+          return;
+        }
+        const ws = await resp.json();
+        if (selector) {
+          if (selector.options.length === 1 && !selector.options[0].value) {
+            selector.textContent = "";
+          }
+          const opt = document.createElement("option");
+          opt.value = String(ws.id);
+          opt.textContent = ws.name;
+          opt.dataset.trust = ws.trust_preset || "balanced";
+          selector.appendChild(opt);
+          selector.value = String(ws.id);
+        }
+        createForm.hidden = true;
+        if (newWsBtn) newWsBtn.setAttribute("aria-expanded", "false");
+        await loadFiles();
       });
     }
 
@@ -138,61 +370,118 @@
       trustSel.addEventListener("change", async () => {
         const wid = currentWsId();
         if (!wid) return;
-        await fetch(`${mount}/api/workspaces/${wid}`, {
+        clearError();
+        const resp = await fetch(`${mount}/api/workspaces/${wid}`, {
           method: "PATCH",
           headers: csrfHeaders,
           body: JSON.stringify({ trust_preset: trustSel.value }),
         });
+        if (!resp.ok) {
+          showError(await readJsonError(resp, "Failed to update trust preset."));
+          return;
+        }
+        if (selector && selector.selectedIndex >= 0) {
+          selector.options[selector.selectedIndex].dataset.trust = trustSel.value;
+        }
+        setStatus("Trust Updated", "badge-healthy");
+      });
+    }
+
+    for (const tabBtn of drawerTabs) {
+      tabBtn.addEventListener("click", () => {
+        setDrawerTab(tabBtn.dataset.drawerTab || "terminal");
+      });
+    }
+
+    if (drawerClearBtn) {
+      drawerClearBtn.addEventListener("click", () => {
+        setDrawerText(activeDrawerTab, "", false);
       });
     }
 
     if (cpBtn) {
       cpBtn.addEventListener("click", async () => {
         const wid = currentWsId();
-        if (!wid || !drawerOut) return;
+        if (!wid) return;
+        clearError();
+        setDrawerTab("checkpoints");
         const resp = await fetch(`${mount}/api/workspaces/${wid}/checkpoints`, {
           method: "POST",
           headers: csrfHeaders,
         });
-        if (resp.ok) {
-          const data = await resp.json();
-          drawerOut.textContent = "Saved checkpoint: " + data.ref;
+        if (!resp.ok) {
+          showError(await readJsonError(resp, "Failed to save checkpoint."));
+          return;
         }
+        const data = await resp.json();
+        setDrawerText("checkpoints", `Saved checkpoint: ${data.ref} (${data.label})\n`, true);
+        setStatus("Checkpoint Saved", "badge-healthy");
       });
     }
 
     if (diagBtn) {
       diagBtn.addEventListener("click", async () => {
         const wid = currentWsId();
-        if (!wid || !drawerOut) return;
+        if (!wid) return;
+        clearError();
+        setDrawerTab("problems");
         const resp = await fetch(`${mount}/api/workspaces/${wid}/diagnostics`);
-        if (resp.ok) {
-          const data = await resp.json();
-          const lines = (data.diagnostics || []).map(
-            (d) => `${d.path}:${d.line}:${d.col} [${d.code}] ${d.message}`
-          );
-          drawerOut.textContent = lines.length ? lines.join("\n") : "No diagnostics found.";
+        if (!resp.ok) {
+          showError(await readJsonError(resp, "Failed to run diagnostics."));
+          return;
         }
+        const data = await resp.json();
+        const lines = (data.diagnostics || []).map(
+          (d) => `${d.path}:${d.line}:${d.col} [${d.code}] ${d.message}`
+        );
+        setDrawerText(
+          "problems",
+          lines.length ? lines.join("\n") + "\n" : "No diagnostics found.\n",
+          false
+        );
       });
     }
 
     if (termBtn) {
       termBtn.addEventListener("click", async () => {
         const wid = currentWsId();
-        if (!wid || !drawerOut) return;
+        if (!wid) return;
+        clearError();
+        setDrawerTab("terminal");
+        if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+          wsSocket.close();
+          return;
+        }
         const tResp = await fetch(`${mount}/api/workspaces/${wid}/ws-ticket`, {
           method: "POST",
           headers: csrfHeaders,
         });
-        if (!tResp.ok) return;
+        if (!tResp.ok) {
+          showError(await readJsonError(tResp, "Failed to open terminal session."));
+          return;
+        }
         const { ticket } = await tResp.json();
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
         if (wsSocket) wsSocket.close();
         wsSocket = new WebSocket(
           `${proto}//${window.location.host}${mount}/api/workspaces/${wid}/terminal?ticket=${encodeURIComponent(ticket)}`
         );
+        wsSocket.onopen = () => {
+          termBtn.textContent = "Disconnect";
+          setStatus("Terminal Connected", "badge-online");
+          setDrawerText("terminal", "Connected to sandboxed PTY.\n", false);
+          if (termInput) termInput.focus();
+        };
         wsSocket.onmessage = (evt) => {
-          drawerOut.textContent += evt.data;
+          setDrawerText("terminal", evt.data, true);
+        };
+        wsSocket.onerror = () => {
+          showError("Terminal WebSocket error.");
+        };
+        wsSocket.onclose = () => {
+          termBtn.textContent = "Terminal";
+          setStatus("Ready", "badge-healthy");
+          setDrawerText("terminal", "\n[Terminal disconnected]\n", true);
         };
       });
     }
@@ -207,6 +496,7 @@
       });
     }
 
+    setDrawerTab("terminal");
     if (selector) {
       selector.addEventListener("change", loadFiles);
       loadFiles();
