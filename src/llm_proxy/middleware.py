@@ -14,6 +14,7 @@ CONTENT_SECURITY_POLICY = (
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; "
     "font-src 'self'; "
+    "worker-src 'self' blob:; "
     "connect-src 'self'; "
     "object-src 'none'; "
     "base-uri 'none'; "

@@ -1229,3 +1229,98 @@ async def test_index_notebook_source_job_releases_lease_before_embeddings_and_ba
     assert len(batch_calls[0]) == 2
     chunks = await fake_db.list_notebook_chunks(nb.id, source_id=src.id)
     assert [c.embedding for c in chunks] == [[0.1, 0.9], [0.8, 0.2]]
+
+
+async def test_save_notebook_source_and_reindex_conflict_and_noop_skip(
+    fake_db: FakeDatabase,
+    test_settings: Settings,
+) -> None:
+    """Shared save helper skips reindex on identical content and rejects stale expected_sha256."""
+    from types import SimpleNamespace
+
+    from llm_proxy.notebooks_rag import (
+        SourceConflictError,
+        resolve_editor_language,
+        save_notebook_source_and_reindex,
+    )
+
+    assert resolve_editor_language("markdown") == "markdown"
+    assert resolve_editor_language("md") == "markdown"
+    assert resolve_editor_language("json") == "json"
+    assert resolve_editor_language("python") == "python"
+    assert resolve_editor_language("pdf") == "plaintext"
+    assert resolve_editor_language("unknown") == "plaintext"
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Save Helper NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="Notes",
+            content="Alpha content.",
+            source_type="markdown",
+        ),
+    )
+
+    enqueued_calls: list[int] = []
+
+    async def _fake_enqueue(notebook_id: int, source_id: int) -> None:
+        enqueued_calls.append(source_id)
+
+    app_state = SimpleNamespace(notebook_index_enqueue_fn=_fake_enqueue)
+    smart_settings = test_settings.model_copy(update={"notebook_smart_chunking_mode": "auto"})
+
+    # 1) Title-only / no-op content save must NOT enqueue smart indexing
+    noop_res = await save_notebook_source_and_reindex(
+        db=fake_db,
+        app_state=app_state,
+        settings=smart_settings,
+        notebook_id=nb.id,
+        source_id=src.id,
+        title="Renamed Notes",
+        content="Alpha content.",
+        expected_sha256=src.content_sha256,
+        actor="tester",
+    )
+    assert noop_res is not None
+    assert noop_res.source.title == "Renamed Notes"
+    assert noop_res.content_changed is False
+    assert noop_res.reindexed is False
+    assert enqueued_calls == []
+
+    # 2) Stale expected_sha256 raises SourceConflictError without mutating content
+    with pytest.raises(SourceConflictError) as exc_info:
+        await save_notebook_source_and_reindex(
+            db=fake_db,
+            app_state=app_state,
+            settings=smart_settings,
+            notebook_id=nb.id,
+            source_id=src.id,
+            title="Conflict",
+            content="Beta content.",
+            expected_sha256="0" * 64,
+            actor="tester",
+        )
+    assert exc_info.value.current_source.content == "Alpha content."
+    assert enqueued_calls == []
+
+    # 3) Changed content updates source, triggers reindex, and records audit event
+    saved_res = await save_notebook_source_and_reindex(
+        db=fake_db,
+        app_state=app_state,
+        settings=smart_settings,
+        notebook_id=nb.id,
+        source_id=src.id,
+        title="Renamed Notes",
+        content="Beta content.",
+        expected_sha256=src.content_sha256,
+        actor="tester",
+    )
+    assert saved_res is not None
+    assert saved_res.content_changed is True
+    assert saved_res.reindexed is True
+    assert saved_res.source.content == "Beta content."
+    assert enqueued_calls == [src.id]
+    assert any(
+        ev.action == "notebook.source.update" and ev.target == f"{nb.id}:{src.id}"
+        for ev in fake_db.audit_events
+    )

@@ -1,11 +1,13 @@
 """Notebooks ingestion, Stage 2 LLM indexing, and Hybrid RRF retrieval."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -755,3 +757,115 @@ def format_notebook_prompt_block(
         )
     prompt = _NOTEBOOK_SOURCES_PROMPT_HEADER + "\n\n".join(blocks)
     return prompt, sources_meta
+
+
+NOTEBOOK_SOURCE_LANGUAGE_MAP: dict[str, str] = {
+    "markdown": "markdown",
+    "md": "markdown",
+    "rst": "restructuredtext",
+    "json": "json",
+    "yaml": "yaml",
+    "yml": "yaml",
+    "py": "python",
+    "python": "python",
+    "js": "javascript",
+    "javascript": "javascript",
+    "ts": "typescript",
+    "typescript": "typescript",
+    "html": "html",
+    "css": "css",
+    "sql": "sql",
+    "sh": "shell",
+    "bash": "shell",
+    "txt": "plaintext",
+    "text": "plaintext",
+    "pdf": "plaintext",
+}
+
+
+def resolve_editor_language(source_type: str) -> str:
+    """Map a Notebook source_type to its canonical Monaco editor language ID."""
+    return NOTEBOOK_SOURCE_LANGUAGE_MAP.get((source_type or "").strip().lower(), "plaintext")
+
+
+class SourceConflictError(LLMProxyError):
+    """Raised when an optimistic-concurrency source save sees a stale content SHA-256."""
+
+    def __init__(self, current_source: NotebookSourceRecord) -> None:
+        self.current_source = current_source
+        super().__init__(
+            f"Source '{current_source.title}' was modified externally; reload or compare diffs."
+        )
+
+
+@dataclass(frozen=True)
+class SavedNotebookSourceResult:
+    """Outcome of a unified Notebook source save and conditional smart-reindex."""
+
+    source: NotebookSourceRecord
+    content_changed: bool
+    reindexed: bool
+
+
+async def save_notebook_source_and_reindex(
+    *,
+    db: DatabaseProtocol,
+    app_state: Any,
+    settings: Settings,
+    notebook_id: int,
+    source_id: int,
+    title: str | None = None,
+    content: str | None = None,
+    enabled: bool | None = None,
+    expected_sha256: str | None = None,
+    actor: str = "system",
+    record_audit: bool = True,
+) -> SavedNotebookSourceResult | None:
+    """Validate optimistic SHA-256, persist source changes, and reindex only on content change."""
+    existing = await db.get_notebook_source(notebook_id, source_id)
+    if existing is None:
+        return None
+    if expected_sha256 and existing.content_sha256 and existing.content_sha256 != expected_sha256:
+        raise SourceConflictError(existing)
+
+    content_changed = False
+    if content is not None:
+        normalized_content = content.strip()
+        if not normalized_content:
+            raise ValueError("Source title and content cannot be empty")
+        new_sha = hashlib.sha256(normalized_content.encode("utf-8")).hexdigest()
+        content_changed = new_sha != existing.content_sha256
+
+    updated = await db.update_notebook_source(
+        notebook_id,
+        source_id,
+        title=title,
+        content=content,
+        enabled=enabled,
+    )
+    if updated is None:
+        return None
+
+    reindexed = False
+    if content_changed:
+        reindexed = await maybe_enqueue_notebook_index(
+            app_state,
+            db,
+            settings,
+            notebook_id=notebook_id,
+            source_id=updated.id,
+        )
+        updated = await db.get_notebook_source(notebook_id, updated.id) or updated
+
+    if record_audit:
+        await db.record_audit_event(
+            actor=actor,
+            action="notebook.source.update",
+            target=f"{notebook_id}:{source_id}",
+        )
+
+    return SavedNotebookSourceResult(
+        source=updated,
+        content_changed=content_changed,
+        reindexed=reindexed,
+    )

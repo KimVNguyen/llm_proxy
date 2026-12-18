@@ -26,9 +26,11 @@ from llm_proxy.models import (
 )
 from llm_proxy.net import build_upstream_client
 from llm_proxy.notebooks_rag import (
+    SourceConflictError,
     ingest_source_to_notebook,
     maybe_enqueue_notebook_index,
     save_conversation_as_notebook_source,
+    save_notebook_source_and_reindex,
     select_notebook_studio_context,
 )
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
@@ -593,33 +595,28 @@ def register_notebooks_routes(
         form = await request.form()
         title = str(form.get("title", "")).strip()
         content = str(form.get("content", "")).strip()
+        expected_sha256 = str(form.get("expected_sha256", "")).strip() or None
         try:
-            updated = await db.update_notebook_source(
-                notebook_id,
-                source_id,
+            result = await save_notebook_source_and_reindex(
+                db=db,
+                app_state=request.app.state,
+                settings=settings,
+                notebook_id=notebook_id,
+                source_id=source_id,
                 title=title,
                 content=content,
+                expected_sha256=expected_sha256,
+                actor=actor_from_request(request),
             )
-        except ValueError as exc:
+        except (ValueError, SourceConflictError) as exc:
             return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="sources", error=str(exc)
             )
-        if updated is None:
+        if result is None:
             return await _render_right_sidebar(
                 request, notebook_id=notebook_id, view="sources", error="Source not found."
             )
-        await maybe_enqueue_notebook_index(
-            request.app.state,
-            db,
-            settings,
-            notebook_id=notebook_id,
-            source_id=updated.id,
-        )
-        await db.record_audit_event(
-            actor=actor_from_request(request),
-            action="notebook.source.update",
-            target=f"{notebook_id}:{source_id}",
-        )
+        updated = result.source
         return await _render_right_sidebar(
             request,
             notebook_id=notebook_id,

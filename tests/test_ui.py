@@ -2586,3 +2586,30 @@ async def test_chat_routes_unified_tools_preserve_and_single_conversation_event(
     assert len(seen_tool_names) == 3
     for names in seen_tool_names:
         assert "read_file" in names
+
+
+async def test_ui_csp_allows_self_hosted_monaco_workers_without_unsafe_eval(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Security headers emit worker-src 'self' blob: while keeping script-src 'self' strict."""
+    app = create_app(
+        settings=test_settings,
+        db=fake_db,
+        power_manager=fake_power_manager,
+        batch_enqueue_fn=fake_batch_enqueue,
+        mount_ui_app=True,
+    )
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        resp = await client.get("/ui/")
+
+    assert resp.status_code == 200
+    csp = resp.headers.get("content-security-policy", "")
+    assert "script-src 'self';" in csp
+    assert "'unsafe-eval'" not in csp
+    assert "worker-src 'self' blob:;" in csp

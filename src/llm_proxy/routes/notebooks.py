@@ -30,6 +30,7 @@ from llm_proxy.notebooks_rag import (
     ingest_source_to_notebook,
     maybe_enqueue_notebook_index,
     save_conversation_as_notebook_source,
+    save_notebook_source_and_reindex,
 )
 from llm_proxy.routes.nodes import require_api_key
 from llm_proxy.security import actor_from_request
@@ -217,33 +218,22 @@ async def toggle_notebook_source(
 ) -> NotebookSourceRecord:
     """Update a source's title, content, or enabled state inside a Notebook."""
     db = request.app.state.db
-    text_changed = payload.title is not None or payload.content is not None
-    saved = await db.update_notebook_source(
-        notebook_id,
-        source_id,
+    result = await save_notebook_source_and_reindex(
+        db=db,
+        app_state=request.app.state,
+        settings=request.app.state.settings,
+        notebook_id=notebook_id,
+        source_id=source_id,
         title=payload.title,
         content=payload.content,
         enabled=payload.enabled,
+        actor=actor_from_request(request),
     )
-    if saved is None:
+    if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Notebook source not found"
         )
-    if text_changed:
-        await maybe_enqueue_notebook_index(
-            request.app.state,
-            db,
-            request.app.state.settings,
-            notebook_id=notebook_id,
-            source_id=saved.id,
-        )
-        saved = await db.get_notebook_source(notebook_id, saved.id) or saved
-    await db.record_audit_event(
-        actor=actor_from_request(request),
-        action="notebook.source.update",
-        target=f"{notebook_id}:{source_id}",
-    )
-    return saved
+    return result.source
 
 
 @router.delete(
