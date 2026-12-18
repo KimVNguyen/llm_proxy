@@ -199,7 +199,9 @@ class NotebooksRepositoryMixin:
                     "UPDATE llm_chat_conversations SET notebook_id = NULL WHERE notebook_id = %s",
                     (notebook_id,),
                 )
-                await cur.execute("DELETE FROM llm_notebooks WHERE id = %s", (notebook_id,))
+                await cur.execute(
+                    "DELETE FROM llm_notebooks WHERE id = %s", (notebook_id,)
+                )
                 deleted = cur.rowcount > 0
             await conn.commit()
         return deleted
@@ -218,7 +220,9 @@ class NotebooksRepositoryMixin:
         token_count = max(1, (len(payload.content) + 3) // 4)
         async with pool.connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute("SELECT 1 FROM llm_notebooks WHERE id = %s", (notebook_id,))
+                await cur.execute(
+                    "SELECT 1 FROM llm_notebooks WHERE id = %s", (notebook_id,)
+                )
                 if await cur.fetchone() is None:
                     raise NotebookNotFoundError(f"Unknown notebook: {notebook_id}")
 
@@ -336,7 +340,9 @@ class NotebooksRepositoryMixin:
             row = await cur.fetchone()
         return _row_to_notebook_source(row) if row is not None else None
 
-    async def list_notebook_sources(self, notebook_id: int) -> list[NotebookSourceRecord]:
+    async def list_notebook_sources(
+        self, notebook_id: int
+    ) -> list[NotebookSourceRecord]:
         """List all sources belonging to a Notebook."""
         pool = self._require_pool()
         async with pool.connection() as conn, conn.cursor() as cur:
@@ -396,7 +402,9 @@ class NotebooksRepositoryMixin:
                 )
                 updated = cur.rowcount > 0
             await conn.commit()
-        return await self.get_notebook_source(notebook_id, source_id) if updated else None
+        return (
+            await self.get_notebook_source(notebook_id, source_id) if updated else None
+        )
 
     async def update_notebook_source(
         self,
@@ -419,13 +427,17 @@ class NotebooksRepositoryMixin:
         if not new_title or not new_content:
             raise ValueError("Source title and content cannot be empty")
         new_enabled = enabled if enabled is not None else existing.enabled
-        text_changed = (new_title != existing.title) or (new_content != existing.content)
+        text_changed = (new_title != existing.title) or (
+            new_content != existing.content
+        )
 
         pool = self._require_pool()
         async with pool.connection() as conn:
             async with conn.cursor() as cur:
                 if text_changed:
-                    content_sha = hashlib.sha256(new_content.encode("utf-8")).hexdigest()
+                    content_sha = hashlib.sha256(
+                        new_content.encode("utf-8")
+                    ).hexdigest()
                     token_count = max(1, (len(new_content) + 3) // 4)
                     chunks = build_structural_chunks(new_title, new_content)
                     await cur.execute(
@@ -451,7 +463,11 @@ class NotebooksRepositoryMixin:
                         (notebook_id, source_id),
                     )
                     await _insert_notebook_chunks_bulk(
-                        cur, notebook_id, source_id, chunks, include_context_summary=False
+                        cur,
+                        notebook_id,
+                        source_id,
+                        chunks,
+                        include_context_summary=False,
                     )
                 else:
                     await cur.execute(
@@ -553,9 +569,32 @@ class NotebooksRepositoryMixin:
             rows = await cur.fetchall()
         return [_row_to_notebook_chunk(row) for row in rows]
 
-    async def set_notebook_chunk_embedding(self, chunk_id: int, embedding: list[float]) -> None:
+    async def set_notebook_chunk_embedding(
+        self, chunk_id: int, embedding: list[float]
+    ) -> None:
         """Persist an embedding vector for a Notebook chunk."""
         await self.set_notebook_chunk_embeddings_batch([(chunk_id, embedding)])
+
+    async def count_notebook_source_embeddings(
+        self,
+        notebook_id: int,
+        source_id: int,
+    ) -> tuple[int, int]:
+        """Return ``(total_chunks, embedded_chunks)`` for a Notebook source."""
+        pool = self._require_pool()
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT COUNT(*)::int, COUNT(embedding)::int
+                FROM llm_notebook_chunks
+                WHERE notebook_id = %s AND source_id = %s
+                """,
+                (notebook_id, source_id),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return 0, 0
+        return int(row[0] or 0), int(row[1] or 0)
 
     async def set_notebook_chunk_embeddings_batch(
         self,
@@ -614,10 +653,18 @@ class NotebooksRepositoryMixin:
                 ORDER BY rank DESC, ch.source_id ASC, ch.chunk_index ASC
                 LIMIT %s
                 """,
-                (bounded_query, notebook_id, bounded_query, bounded_query, max(1, limit)),
+                (
+                    bounded_query,
+                    notebook_id,
+                    bounded_query,
+                    bounded_query,
+                    max(1, limit),
+                ),
             )
             rows = await cur.fetchall()
-        return [(_row_to_notebook_chunk(row[:12]), float(row[12] or 0.0)) for row in rows]
+        return [
+            (_row_to_notebook_chunk(row[:12]), float(row[12] or 0.0)) for row in rows
+        ]
 
     async def search_notebook_chunks_vector(
         self,
@@ -651,7 +698,9 @@ class NotebooksRepositoryMixin:
                 (vec_lit, notebook_id, dims, vec_lit, max(1, limit)),
             )
             rows = await cur.fetchall()
-        return [(_row_to_notebook_chunk(row[:12]), float(row[12] or 0.0)) for row in rows]
+        return [
+            (_row_to_notebook_chunk(row[:12]), float(row[12] or 0.0)) for row in rows
+        ]
 
     async def add_notebook_note(
         self,
@@ -662,7 +711,9 @@ class NotebooksRepositoryMixin:
         pool = self._require_pool()
         async with pool.connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute("SELECT 1 FROM llm_notebooks WHERE id = %s", (notebook_id,))
+                await cur.execute(
+                    "SELECT 1 FROM llm_notebooks WHERE id = %s", (notebook_id,)
+                )
                 if await cur.fetchone() is None:
                     raise NotebookNotFoundError(f"Unknown notebook: {notebook_id}")
                 await cur.execute(
@@ -693,6 +744,61 @@ class NotebooksRepositoryMixin:
             )
             rows = await cur.fetchall()
         return [_row_to_notebook_note(row) for row in rows]
+
+    async def get_notebook_note(
+        self,
+        notebook_id: int,
+        note_id: int,
+    ) -> NotebookNoteRecord | None:
+        """Fetch a single Note from a Notebook."""
+        pool = self._require_pool()
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                f"""
+                SELECT {_NOTEBOOK_NOTE_COLUMNS}
+                FROM llm_notebook_notes
+                WHERE notebook_id = %s AND id = %s
+                """,
+                (notebook_id, note_id),
+            )
+            row = await cur.fetchone()
+        return _row_to_notebook_note(row) if row is not None else None
+
+    async def update_notebook_note(
+        self,
+        notebook_id: int,
+        note_id: int,
+        *,
+        title: str | None = None,
+        content: str | None = None,
+    ) -> NotebookNoteRecord | None:
+        """Update a Note's title and/or content inside a Notebook."""
+        existing = await self.get_notebook_note(notebook_id, note_id)
+        if existing is None:
+            return None
+        new_title = title.strip()[:120] if title is not None else existing.title
+        new_content = content.strip() if content is not None else existing.content
+        if not new_title or not new_content:
+            raise ValueError("Note title and content cannot be empty")
+        pool = self._require_pool()
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"""
+                    UPDATE llm_notebook_notes
+                    SET title = %s, content = %s
+                    WHERE notebook_id = %s AND id = %s
+                    RETURNING {_NOTEBOOK_NOTE_COLUMNS}
+                    """,
+                    (new_title, new_content, notebook_id, note_id),
+                )
+                row = await cur.fetchone()
+                await cur.execute(
+                    "UPDATE llm_notebooks SET updated_at = NOW() WHERE id = %s",
+                    (notebook_id,),
+                )
+            await conn.commit()
+        return _row_to_notebook_note(row) if row is not None else None
 
     async def delete_notebook_note(self, notebook_id: int, note_id: int) -> bool:
         """Delete a Note from a Notebook."""

@@ -67,8 +67,16 @@ def _validate_public_fetch_url(raw_url: str) -> str:
         ip = ipaddress.ip_address(hostname)
     except ValueError:
         return cleaned
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-        raise ValueError("Private or non-public IP targets are not allowed for web fetch")
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+    ):
+        raise ValueError(
+            "Private or non-public IP targets are not allowed for web fetch"
+        )
     return cleaned
 
 
@@ -135,7 +143,9 @@ async def web_search(
             if not base:
                 raise ValueError("WEB_SEARCH_URL must be configured for SearXNG")
             validate_http_url(
-                base, allow_empty=False, allow_loopback=settings.allow_loopback_upstreams
+                base,
+                allow_empty=False,
+                allow_loopback=settings.allow_loopback_upstreams,
             )
             resp = await http_client.get(
                 f"{base}/search",
@@ -162,7 +172,9 @@ async def web_search(
                 timeout=15.0,
             )
             resp.raise_for_status()
-            results = (((resp.json() or {}).get("web") or {}).get("results") or [])[:safe_limit]
+            results = (((resp.json() or {}).get("web") or {}).get("results") or [])[
+                :safe_limit
+            ]
             lines = [
                 f"- {r.get('title', '')} ({r.get('url', '')}): {str(r.get('description', ''))[:240]}"
                 for r in results

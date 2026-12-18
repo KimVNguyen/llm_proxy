@@ -37,7 +37,9 @@ def _extract_jsonrpc_result(payload: dict[str, Any]) -> dict[str, Any]:
     """Validate and extract the result dict from a JSON-RPC 2.0 response payload."""
     if "error" in payload and payload["error"] is not None:
         err = payload["error"]
-        msg = err.get("message", "MCP tool error") if isinstance(err, dict) else str(err)
+        msg = (
+            err.get("message", "MCP tool error") if isinstance(err, dict) else str(err)
+        )
         raise McpClientError(sanitize_error_text(str(msg)) or "MCP tool error")
     result = payload.get("result")
     if not isinstance(result, dict):
@@ -64,7 +66,9 @@ def _parse_jsonrpc_response(resp: httpx.Response) -> dict[str, Any]:
                 candidate = json.loads(raw_data)
             except json.JSONDecodeError:
                 continue
-            if isinstance(candidate, dict) and ("result" in candidate or "error" in candidate):
+            if isinstance(candidate, dict) and (
+                "result" in candidate or "error" in candidate
+            ):
                 payload = candidate
                 break
     else:
@@ -85,7 +89,9 @@ async def _stdio_jsonrpc_call(
     timeout_seconds: float,
 ) -> dict[str, Any]:
     """Execute a single-shot JSON-RPC request over a scrubbed stdio subprocess."""
-    env: dict[str, str] = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")}
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    }
     for key in server.env_keys:
         if not is_forbidden_stdio_env_key(key) and key in os.environ:
             env[key] = os.environ[key]
@@ -112,7 +118,9 @@ async def _stdio_jsonrpc_call(
                 },
             }
         )
-        call_req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        call_req = json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        )
         proc.stdin.write(f"{init_req}\n{call_req}\n".encode())
         await proc.stdin.drain()
         proc.stdin.close()
@@ -122,7 +130,9 @@ async def _stdio_jsonrpc_call(
             while True:
                 raw_line = await proc.stdout.readline()
                 if not raw_line:
-                    raise McpClientError("MCP stdio server closed output before responding")
+                    raise McpClientError(
+                        "MCP stdio server closed output before responding"
+                    )
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
@@ -154,7 +164,9 @@ async def _mcp_request(
     try:
         if server.transport == "stdio":
             if not allow_stdio:
-                raise McpClientError("stdio MCP transport is disabled by server configuration")
+                raise McpClientError(
+                    "stdio MCP transport is disabled by server configuration"
+                )
             return await _stdio_jsonrpc_call(
                 server,
                 method=method,
@@ -227,7 +239,9 @@ async def call_mcp_tool(
 ) -> str:
     """Invoke an allowed MCP tool and return a bounded text result."""
     if not is_tool_allowed(server, tool_name):
-        raise McpClientError(f"Tool '{tool_name}' is not allowed on server '{server.server_name}'")
+        raise McpClientError(
+            f"Tool '{tool_name}' is not allowed on server '{server.server_name}'"
+        )
 
     result = await _mcp_request(
         server,

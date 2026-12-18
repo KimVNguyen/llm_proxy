@@ -160,7 +160,9 @@ class PowerManager:
 
     async def check_instance_health(self, instance: InstanceRecord) -> bool:
         """Check whether a specific LLM instance endpoint is responding."""
-        return await health_mod.check_instance_health(self.db, self.http_client, instance)
+        return await health_mod.check_instance_health(
+            self.db, self.http_client, instance
+        )
 
     async def fetch_instance_models_with_context(
         self,
@@ -210,7 +212,9 @@ class PowerManager:
         enabled = [i for i in instances if i.enabled]
         if not enabled:
             return True
-        results = await asyncio.gather(*(self.check_instance_health(i) for i in enabled))
+        results = await asyncio.gather(
+            *(self.check_instance_health(i) for i in enabled)
+        )
         return any(results)
 
     async def _wake_once(
@@ -251,7 +255,9 @@ class PowerManager:
         instance: InstanceRecord | None = None,
     ) -> None:
         """Wake a sleeping node via WoL if needed and wait until healthy (single-flight)."""
-        flight_key = f"{node.node_name}:{instance.instance_name}" if instance else node.node_name
+        flight_key = (
+            f"{node.node_name}:{instance.instance_name}" if instance else node.node_name
+        )
         task = self._wake_inflight.get(flight_key)
         if task is None or task.done():
             task = asyncio.create_task(self._wake_once(node, instance))

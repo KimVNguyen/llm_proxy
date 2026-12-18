@@ -25,7 +25,9 @@ def _client(
         batch_enqueue_fn=batch_enqueue,
         mount_ui_app=False,
     )
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
 
 
 async def test_batch_routes_auth_validation_enqueue_and_polling(
@@ -46,7 +48,10 @@ async def test_batch_routes_auth_validation_enqueue_and_polling(
         assert (
             await client.post(
                 "/api/batch/jobs",
-                json={"path": "/v1/chat/completions", "payload": {"model": "qwen", "messages": []}},
+                json={
+                    "path": "/v1/chat/completions",
+                    "payload": {"model": "qwen", "messages": []},
+                },
             )
         ).status_code == 401
         assert (await client.get("/api/batch/jobs/101")).status_code == 401
@@ -75,13 +80,17 @@ async def test_batch_routes_auth_validation_enqueue_and_polling(
         assert fake_batch_enqueue.calls[0]["payload"]["stream"] is False
 
         # Poll queued
-        poll_queued = await client.get(f"/api/batch/jobs/{job_id}", headers=auth_headers)
+        poll_queued = await client.get(
+            f"/api/batch/jobs/{job_id}", headers=auth_headers
+        )
         assert poll_queued.status_code == 200
         assert poll_queued.json()["status"] == "queued"
 
         # Poll running
         await fake_db.mark_request_running(request_id)
-        poll_running = await client.get(f"/api/batch/jobs/{job_id}", headers=auth_headers)
+        poll_running = await client.get(
+            f"/api/batch/jobs/{job_id}", headers=auth_headers
+        )
         assert poll_running.status_code == 200
         assert poll_running.json()["status"] == "running"
 
@@ -89,7 +98,10 @@ async def test_batch_routes_auth_validation_enqueue_and_polling(
         await fake_db.complete_request(
             request_id,
             status="completed",
-            response_json={"id": "cmpl-batch", "choices": [{"message": {"content": "done"}}]},
+            response_json={
+                "id": "cmpl-batch",
+                "choices": [{"message": {"content": "done"}}],
+            },
         )
         poll_done = await client.get(f"/api/batch/jobs/{job_id}", headers=auth_headers)
         assert poll_done.status_code == 200
@@ -127,7 +139,9 @@ async def test_batch_routes_auth_validation_enqueue_and_polling(
                 json={"path": "/admin/reset", "payload": {}},
             )
         ).status_code == 422
-        assert (await client.get("/api/batch/jobs/404404", headers=auth_headers)).status_code == 404
+        assert (
+            await client.get("/api/batch/jobs/404404", headers=auth_headers)
+        ).status_code == 404
 
 
 def test_create_procrastinate_app_registers_llm_batch_queue() -> None:
@@ -138,8 +152,7 @@ def test_create_procrastinate_app_registers_llm_batch_queue() -> None:
     assert proc_app is not None
     assert "PsycopgConnector" in type(proc_app.connector).__name__
     assert any(
-        getattr(task, "queue", None) == "llm_batch"
-        for task in proc_app.tasks.values()
+        getattr(task, "queue", None) == "llm_batch" for task in proc_app.tasks.values()
     )
 
 
@@ -155,7 +168,11 @@ async def test_execute_batch_request_success_holds_worker_lease_and_saves_respon
         model="qwen-32b",
         stream=False,
         status="queued",
-        request_json={"model": "qwen-32b", "stream": False, "messages": [{"role": "user", "content": "hi"}]},
+        request_json={
+            "model": "qwen-32b",
+            "stream": False,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
         job_id=201,
     )
 
@@ -163,16 +180,24 @@ async def test_execute_batch_request_success_holds_worker_lease_and_saves_respon
 
     async def upstream_handler(request: httpx.Request) -> httpx.Response:
         seen_active_leases.append(await fake_db.count_active_leases("gpu-1"))
-        return httpx.Response(200, json={"id": "batch-ok", "choices": [{"message": {"content": "ok"}}]})
+        return httpx.Response(
+            200, json={"id": "batch-ok", "choices": [{"message": {"content": "ok"}}]}
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=upstream_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=upstream_handler
+    )
 
     async with httpx.AsyncClient() as http_client:
         result = await execute_batch_request(
             req.id,
             "gpu-1",
             "/v1/chat/completions",
-            {"model": "qwen-32b", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+            {
+                "model": "qwen-32b",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
             db=fake_db,
             power_manager=fake_power_manager,
             http_client=http_client,
@@ -312,7 +337,9 @@ async def test_execute_batch_request_routes_to_matching_instance_with_api_key(
         captured_auth.append(request.headers.get("authorization"))
         return httpx.Response(200, json={"id": "inst-batch-ok"})
 
-    respx.post("http://192.168.1.150:8010/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.150:8010/v1/chat/completions").mock(
+        side_effect=handler
+    )
 
     async with httpx.AsyncClient() as http_client:
         result = await execute_batch_request(
@@ -379,7 +406,9 @@ async def test_execute_batch_request_uses_persisted_instance_and_db_execution_sl
         in_flight -= 1
         return httpx.Response(200, json={"id": "from-inst-2"})
 
-    respx.post("http://192.168.1.150:8012/v1/chat/completions").mock(side_effect=handler_2)
+    respx.post("http://192.168.1.150:8012/v1/chat/completions").mock(
+        side_effect=handler_2
+    )
 
     async with httpx.AsyncClient() as http_client:
         async with fake_db.hold_execution_slot("instance:inst-2", 1):
@@ -438,7 +467,10 @@ async def test_execute_batch_request_skips_cancelled_job_without_waking_node(
         model="qwen-32b",
         stream=False,
         status="queued",
-        request_json={"model": "qwen-32b", "messages": [{"role": "user", "content": "hi"}]},
+        request_json={
+            "model": "qwen-32b",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
         job_id=601,
     )
     await fake_db.complete_request(req.id, status="failed", error="Cancelled by user")

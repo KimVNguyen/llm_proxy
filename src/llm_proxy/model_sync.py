@@ -73,7 +73,9 @@ async def fetch_instance_model_metadata(
     missing = [m for m in models if m not in ctx_map]
     if missing:
         try:
-            props_resp = await http_client.get(f"{base}/props", headers=headers, timeout=1.5)
+            props_resp = await http_client.get(
+                f"{base}/props", headers=headers, timeout=1.5
+            )
             if props_resp.status_code == 200:
                 props = props_resp.json()
                 dgs = (
@@ -90,6 +92,7 @@ async def fetch_instance_model_metadata(
             pass
 
     if missing:
+
         async def _probe_ollama_show(mid: str) -> tuple[str, int | None, int | None]:
             try:
                 show_resp = await http_client.post(
@@ -101,7 +104,9 @@ async def fetch_instance_model_metadata(
                 if show_resp.status_code != 200:
                     return mid, show_resp.status_code, None
                 show_data = show_resp.json()
-                info = show_data.get("model_info") if isinstance(show_data, dict) else None
+                info = (
+                    show_data.get("model_info") if isinstance(show_data, dict) else None
+                )
                 if isinstance(info, dict):
                     for k, v in info.items():
                         if (

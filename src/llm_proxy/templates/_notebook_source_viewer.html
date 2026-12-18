@@ -1,10 +1,57 @@
-<div id="notebook-source-viewer" class="card stack notebook-source-viewer">
+<div id="notebook-source-viewer"
+     class="card stack notebook-source-viewer"
+     {% if source.indexing_status == "refining" %}
+     hx-get="{{ mount_path }}/partials/notebooks/{{ source.notebook_id }}/sources/{{ source.id }}"
+     hx-trigger="every 3s"
+     hx-target="#notebook-source-viewer"
+     hx-swap="outerHTML"
+     {% endif %}>
   <div class="section-header">
     <div>
       <strong>{{ source.title }}</strong>
       <span class="badge">{{ source.source_type }}</span>
-      <span class="badge">{{ source.chunking_mode }}</span>
       <span class="muted">~{{ source.token_count }} tokens</span>
+    </div>
+    <button type="button"
+            class="btn btn-primary btn-sm"
+            data-open-source="{{ source.id }}"
+            data-source-title="{{ source.title }}"
+            data-source-type="{{ source.source_type }}">Open in Editor</button>
+  </div>
+
+  <div id="notebook-source-index-card" class="card stack">
+    <div class="section-header">
+      <div>
+        <strong>Index Status</strong>
+        {% if source.indexing_status == "refining" %}
+          <span class="badge badge-waking">Refining&hellip;</span>
+        {% elif source.indexing_status == "ready_smart" %}
+          <span class="badge badge-healthy">Smart</span>
+        {% elif source.indexing_status == "failed" %}
+          <span class="badge badge-sleeping">Fallback</span>
+        {% else %}
+          <span class="badge">Fast</span>
+        {% endif %}
+        <span class="badge">{{ source.chunking_mode }}</span>
+        {% if total_chunks > 0 and embedded_count == total_chunks %}
+          <span class="badge badge-healthy">Vector Ready</span>
+        {% elif embedded_count > 0 %}
+          <span class="badge badge-waking">Partial Vectors</span>
+        {% else %}
+          <span class="badge">Lexical Only</span>
+        {% endif %}
+      </div>
+      <button type="button"
+              class="btn btn-sm"
+              hx-post="{{ mount_path }}/partials/notebooks/{{ source.notebook_id }}/sources/{{ source.id }}/reindex?viewer=1"
+              hx-target="#notebook-source-viewer"
+              hx-swap="outerHTML">Re-index</button>
+    </div>
+    <div class="muted">
+      {{ embedded_count }} / {{ total_chunks }} chunks embedded
+      {% if source.indexing_status == "refining" %}
+        &middot; Auto-refreshing every 3s&hellip;
+      {% endif %}
     </div>
   </div>
 
@@ -31,40 +78,5 @@
   <details class="stack">
     <summary>Full Extracted Text</summary>
     <pre class="notebook-note-body">{{ source.content }}</pre>
-  </details>
-
-  <details class="stack">
-    <summary>Edit Source</summary>
-    <form class="stack"
-          hx-post="{{ mount_path }}/partials/notebooks/{{ source.notebook_id }}/sources/{{ source.id }}/edit"
-          hx-target="#notebook-right-sidebar"
-          hx-swap="outerHTML">
-      <label class="field">
-        <span>Title</span>
-        <input type="text" name="title" required value="{{ source.title }}">
-      </label>
-      <label class="field">
-        <span>Content</span>
-        <div class="code-editor-wrap">
-          <div class="code-editor-toolbar">
-            <span class="badge">{{ source.source_type }}</span>
-            <span class="muted code-editor-stats" data-editor-stats></span>
-          </div>
-          <div class="code-editor-body">
-            <div class="code-editor-gutter" aria-hidden="true">1</div>
-            <div class="code-editor-stage">
-              <pre class="code-editor-highlight" aria-hidden="true"><code></code></pre>
-              <textarea name="content"
-                        rows="10"
-                        required
-                        spellcheck="false"
-                        data-code-editor
-                        data-editor-lang="{{ source.source_type }}">{{ source.content }}</textarea>
-            </div>
-          </div>
-        </div>
-      </label>
-      <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
-    </form>
   </details>
 </div>

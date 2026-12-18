@@ -23,6 +23,7 @@ jobs:
       - run: uv python install 3.12
       - run: uv sync --frozen
       - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
       - run: uv run pytest -m "not e2e and not integration" -q
 
   integration-postgres:
@@ -31,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
         env:
           POSTGRES_USER: llm_proxy
           POSTGRES_PASSWORD: ci_test_password
@@ -111,7 +112,7 @@ jobs:
             -e POSTGRES_USER=llm_proxy \
             -e POSTGRES_PASSWORD=ci_smoke_pw \
             -e POSTGRES_DB=llm_proxy \
-            pgvector/pgvector:pg16
+            pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
           for _ in $(seq 1 20); do
             if docker exec ci-db pg_isready -U llm_proxy -d llm_proxy >/dev/null 2>&1; then
               break

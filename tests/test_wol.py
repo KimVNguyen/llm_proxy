@@ -146,7 +146,9 @@ async def test_resolve_mac_for_host_override_hit_ping_warmup_and_failure(
 
         # Explicit override skips ARP and ping
         assert (
-            await pm.resolve_mac_for_host("192.168.1.250", mac_override="11-22-33-44-55-66")
+            await pm.resolve_mac_for_host(
+                "192.168.1.250", mac_override="11-22-33-44-55-66"
+            )
             == "11:22:33:44:55:66"
         )
         assert ping_calls == []
@@ -231,7 +233,9 @@ async def test_ensure_node_awake_already_up_wake_wait_timeout_and_coalescing(
         )
 
         # Case 1: Already healthy -> 0 WoL packets
-        respx.get("http://192.168.1.150:8000/health").mock(return_value=httpx.Response(200))
+        respx.get("http://192.168.1.150:8000/health").mock(
+            return_value=httpx.Response(200)
+        )
         await pm.ensure_node_awake(node)
         assert wol_calls == []
 
@@ -396,10 +400,30 @@ async def test_check_and_poweroff_idle_nodes_respects_leases_timers_and_ping(
 ) -> None:
     """Idle shutdown prunes expired leases, skips active/fresh/offline nodes, shuts down idle ones."""
     now = utcnow()
-    node_leased = make_node("gpu-leased", host="192.168.1.151", last_activity_at=now - timedelta(seconds=2000), idle_seconds=900)
-    node_fresh = make_node("gpu-fresh", host="192.168.1.152", last_activity_at=now - timedelta(seconds=60), idle_seconds=900)
-    node_offline = make_node("gpu-offline", host="192.168.1.153", last_activity_at=now - timedelta(seconds=2000), idle_seconds=900)
-    node_ready = make_node("gpu-ready", host="192.168.1.154", last_activity_at=now - timedelta(seconds=2000), idle_seconds=900)
+    node_leased = make_node(
+        "gpu-leased",
+        host="192.168.1.151",
+        last_activity_at=now - timedelta(seconds=2000),
+        idle_seconds=900,
+    )
+    node_fresh = make_node(
+        "gpu-fresh",
+        host="192.168.1.152",
+        last_activity_at=now - timedelta(seconds=60),
+        idle_seconds=900,
+    )
+    node_offline = make_node(
+        "gpu-offline",
+        host="192.168.1.153",
+        last_activity_at=now - timedelta(seconds=2000),
+        idle_seconds=900,
+    )
+    node_ready = make_node(
+        "gpu-ready",
+        host="192.168.1.154",
+        last_activity_at=now - timedelta(seconds=2000),
+        idle_seconds=900,
+    )
 
     db = FakeDatabase(
         initial_nodes=[node_leased, node_fresh, node_offline, node_ready],
@@ -546,7 +570,9 @@ async def test_sync_instance_models_pulls_v1_models_and_preserves_sleeping(
         ("qwen3.8-flash-next-iq3_s", "qwen3.8-flash-next-iq3_s"),
     ],
 )
-def test_sanitize_model_name_handles_paths_and_repo_ids(raw: str, expected: str) -> None:
+def test_sanitize_model_name_handles_paths_and_repo_ids(
+    raw: str, expected: str
+) -> None:
     """Filesystem paths are reduced to clean model names while repo/plain names stay intact."""
     from llm_proxy.models import sanitize_model_name
 
@@ -565,13 +591,18 @@ async def test_sync_instance_models_strips_filesystem_path_and_preserves_upstrea
         "gemma-4-E4B.Q4_K_M.gguf"
     )
     node = make_node("gpu-node-1")
-    inst = make_instance("llama", node_name="gpu-node-1", llm_base_url="http://192.168.1.155:8080")
+    inst = make_instance(
+        "llama", node_name="gpu-node-1", llm_base_url="http://192.168.1.155:8080"
+    )
     db = FakeDatabase(initial_nodes=[node], initial_instances=[inst])
 
     respx.get("http://192.168.1.155:8080/v1/models").mock(
         return_value=httpx.Response(
             200,
-            json={"object": "list", "data": [{"id": raw_path, "meta": {"n_ctx_train": 131072}}]},
+            json={
+                "object": "list",
+                "data": [{"id": raw_path, "meta": {"n_ctx_train": 131072}}],
+            },
         )
     )
 
@@ -585,7 +616,10 @@ async def test_sync_instance_models_strips_filesystem_path_and_preserves_upstrea
     assert saved.models == ["gemma-4-E4B.Q4_K_M"]
     assert saved.model_context_lengths == {"gemma-4-E4B.Q4_K_M": 131072}
     assert "/home/user" not in saved.model_dump_json()
-    assert await db.get_instance_upstream_model_id("llama", "gemma-4-E4B.Q4_K_M") == raw_path
+    assert (
+        await db.get_instance_upstream_model_id("llama", "gemma-4-E4B.Q4_K_M")
+        == raw_path
+    )
 
 
 async def test_ping_host_timeout_kills_stalled_subprocess(
@@ -840,7 +874,9 @@ async def test_status_cache_skips_ping_when_ssh_open_and_tracks_freshness() -> N
             ping_calls.append(host)
             return True
 
-        async def check_ssh_port(self, host: str, port: int = 22, timeout_seconds: float = 1.0) -> bool:
+        async def check_ssh_port(
+            self, host: str, port: int = 22, timeout_seconds: float = 1.0
+        ) -> bool:
             return ssh_open_val
 
         async def check_llm_health(self, _node) -> bool:
@@ -851,7 +887,9 @@ async def test_status_cache_skips_ping_when_ssh_open_and_tracks_freshness() -> N
 
     pm = _FakePM()
     online, healthy = await cache.refresh_node(
-        node, pm, ping_only_if_ssh_closed=True  # type: ignore[arg-type]
+        node,
+        pm,
+        ping_only_if_ssh_closed=True,  # type: ignore[arg-type]
     )
     assert (online, healthy) == (True, True)
     assert ping_calls == []
@@ -864,7 +902,9 @@ async def test_status_cache_skips_ping_when_ssh_open_and_tracks_freshness() -> N
 
     ssh_open_val = False
     online2, healthy2 = await cache.refresh_node(
-        node, pm, ping_only_if_ssh_closed=True  # type: ignore[arg-type]
+        node,
+        pm,
+        ping_only_if_ssh_closed=True,  # type: ignore[arg-type]
     )
     assert (online2, healthy2) == (True, False)
     assert ping_calls == ["192.168.1.150"]
@@ -896,7 +936,9 @@ async def test_status_cache_skips_ping_when_ssh_open_and_tracks_freshness() -> N
 
     assert (
         await check_node_or_instances_health(
-            db, _ConcurrentPM(), make_node("gpu-1", llm_base_url="")  # type: ignore[arg-type]
+            db,
+            _ConcurrentPM(),
+            make_node("gpu-1", llm_base_url=""),  # type: ignore[arg-type]
         )
         is True
     )
@@ -904,7 +946,9 @@ async def test_status_cache_skips_ping_when_ssh_open_and_tracks_freshness() -> N
 
 
 @respx.mock
-async def test_fetch_instance_model_metadata_aborts_show_on_404_and_parallelizes_200() -> None:
+async def test_fetch_instance_model_metadata_aborts_show_on_404_and_parallelizes_200() -> (
+    None
+):
     """/api/show stops after first 404 on non-Ollama upstreams and parallelizes remaining on 200."""
     from llm_proxy.model_sync import fetch_instance_model_metadata
     from tests.conftest import make_instance
@@ -949,7 +993,9 @@ async def test_fetch_instance_model_metadata_aborts_show_on_404_and_parallelizes
             json={"model_info": {"llama.context_length": sizes[body["name"]]}},
         )
 
-    show_ollama = respx.post("http://192.168.1.152:11434/api/show").mock(side_effect=ollama_show)
+    show_ollama = respx.post("http://192.168.1.152:11434/api/show").mock(
+        side_effect=ollama_show
+    )
 
     async with httpx.AsyncClient() as client:
         res1 = await fetch_instance_model_metadata(db, client, inst_llama)

@@ -14,7 +14,9 @@ _TERMINAL_WRITE_TOOLS = frozenset(
     }
 )
 
-_CONTEXT_LIMIT_RE = re.compile(r"available context size \((\d+) tokens\)", re.IGNORECASE)
+_CONTEXT_LIMIT_RE = re.compile(
+    r"available context size \((\d+) tokens\)", re.IGNORECASE
+)
 
 
 def _parse_exceeded_context_size(err_body: str) -> int | None:
@@ -24,11 +26,18 @@ def _parse_exceeded_context_size(err_body: str) -> int | None:
     except (ValueError, TypeError):
         parsed = None
     if isinstance(parsed, dict):
-        err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+        err_obj = (
+            parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+        )
         err_type = str(err_obj.get("type", "") or "").lower()
         n_ctx = err_obj.get("n_ctx")
-        if isinstance(n_ctx, int) and n_ctx > 0 and (
-            "context" in err_type or "exceed" in str(err_obj.get("message", "")).lower()
+        if (
+            isinstance(n_ctx, int)
+            and n_ctx > 0
+            and (
+                "context" in err_type
+                or "exceed" in str(err_obj.get("message", "")).lower()
+            )
         ):
             return n_ctx
     match = _CONTEXT_LIMIT_RE.search(err_body)
@@ -111,7 +120,9 @@ def _compact_tool_args_dict(obj: dict[str, Any], max_arg_chars: int) -> dict[str
             out[key] = f"<applied {len(val)} chars>"
     if isinstance(out.get("edits"), list):
         out["edits"] = [
-            _compact_tool_args_dict(item, max_arg_chars) if isinstance(item, dict) else item
+            _compact_tool_args_dict(item, max_arg_chars)
+            if isinstance(item, dict)
+            else item
             for item in out["edits"]
         ]
     return out

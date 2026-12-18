@@ -88,10 +88,14 @@ def extract_text_from_upload(
             for page_num, page in enumerate(reader.pages, start=1):
                 page_txt = (page.extract_text() or "").strip()
                 if page_txt:
-                    formatted_page = f"[Page {page_num}]\n{page_txt}" if multi_page else page_txt
+                    formatted_page = (
+                        f"[Page {page_num}]\n{page_txt}" if multi_page else page_txt
+                    )
                     total_chars += len(formatted_page)
                     if total_chars > _MAX_EXTRACTED_CHARS:
-                        raise ValueError("Extracted PDF text exceeds maximum allowed size")
+                        raise ValueError(
+                            "Extracted PDF text exceeds maximum allowed size"
+                        )
                     pages.append(formatted_page)
             text = "\n\n".join(pages).strip()
         except ValueError:
@@ -103,7 +107,9 @@ def extract_text_from_upload(
         return text, "pdf"
 
     if ext not in _TEXT_EXTS:
-        raise ValueError("Only .txt, .md, .markdown, .rst, and .pdf sources are supported")
+        raise ValueError(
+            "Only .txt, .md, .markdown, .rst, and .pdf sources are supported"
+        )
     if _CONTROL_BYTES_RE.search(raw_bytes):
         raise ValueError("Text source contains disallowed binary or control bytes")
     try:
@@ -114,7 +120,9 @@ def extract_text_from_upload(
         raise ValueError("Uploaded document exceeds maximum extracted text limit")
     if not text:
         raise ValueError("Uploaded document contains no text to index")
-    source_type: NotebookSourceType = "markdown" if ext in {".md", ".markdown"} else "text"
+    source_type: NotebookSourceType = (
+        "markdown" if ext in {".md", ".markdown"} else "text"
+    )
     return text, source_type
 
 
@@ -163,7 +171,9 @@ def parse_atomic_blocks(text: str) -> list[AtomicBlock]:
             return
         joined = "".join(buf_lines).strip()
         if joined:
-            lowered_h = buf_heading.split(" > ")[-1].strip().lower() if buf_heading else ""
+            lowered_h = (
+                buf_heading.split(" > ")[-1].strip().lower() if buf_heading else ""
+            )
             raw_blocks.append(
                 AtomicBlock(
                     block_id=len(raw_blocks) + 1,
@@ -188,9 +198,9 @@ def parse_atomic_blocks(text: str) -> list[AtomicBlock]:
 
         if buf_kind == "fence":
             buf_lines.append(line)
-            if stripped.startswith(fence_marker[0] * len(fence_marker)) and len(stripped) >= len(
-                fence_marker
-            ):
+            if stripped.startswith(fence_marker[0] * len(fence_marker)) and len(
+                stripped
+            ) >= len(fence_marker):
                 _flush(line_end)
             continue
 

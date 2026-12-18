@@ -75,7 +75,9 @@ def register_mcp_routes(
                 if server is None or not server.enabled:
                     return
                 api_key = (
-                    await db.get_mcp_server_api_key(server_name) if server.has_api_key else ""
+                    await db.get_mcp_server_api_key(server_name)
+                    if server.has_api_key
+                    else ""
                 )
                 tools = await asyncio.wait_for(
                     list_mcp_tools(
@@ -118,7 +120,9 @@ def register_mcp_routes(
             error=error,
             message=message,
         )
-        return templates.TemplateResponse(request=request, name="_mcp_panel.html", context=ctx)
+        return templates.TemplateResponse(
+            request=request, name="_mcp_panel.html", context=ctx
+        )
 
     @router.get("/partials/mcp", response_class=HTMLResponse)
     async def partial_mcp(request: Request) -> HTMLResponse:
@@ -136,7 +140,11 @@ def register_mcp_routes(
         allowed_tools = _parse_csv(str(form.get("allowed_tools", "")))
         enabled = str(form.get("enabled", "")).lower() in {"on", "true", "1", "yes"}
         raw_api_key = form.get("api_key")
-        api_key: str | None = str(raw_api_key) if raw_api_key is not None and str(raw_api_key) != "" else None
+        api_key: str | None = (
+            str(raw_api_key)
+            if raw_api_key is not None and str(raw_api_key) != ""
+            else None
+        )
         if str(form.get("clear_api_key", "")).lower() in {"on", "true", "1"}:
             api_key = ""
 
@@ -183,7 +191,9 @@ def register_mcp_routes(
         )
         if payload.enabled:
             _schedule_mcp_auto_sync(request, server_name)
-        return await _render_panel(request, message=f"Saved MCP server '{server_name}'.")
+        return await _render_panel(
+            request, message=f"Saved MCP server '{server_name}'."
+        )
 
     @router.post("/partials/mcp/{server_name}/sync", response_class=HTMLResponse)
     async def sync_mcp_partial(server_name: str, request: Request) -> HTMLResponse:
@@ -230,4 +240,6 @@ def register_mcp_routes(
             action="mcp.delete",
             target=normalized,
         )
-        return await _render_panel(request, message=f"Deleted MCP server '{normalized}'.")
+        return await _render_panel(
+            request, message=f"Deleted MCP server '{normalized}'."
+        )

@@ -165,9 +165,7 @@ async def list_notebook_notes_tool(
     needle = query.strip().lower()
     if needle:
         notes = [
-            n
-            for n in notes
-            if needle in n.title.lower() or needle in n.content.lower()
+            n for n in notes if needle in n.title.lower() or needle in n.content.lower()
         ]
         if not notes:
             return f"(no notes matching '{query.strip()}')"
@@ -200,7 +198,21 @@ async def read_notebook_note_tool(
     )
 
 
-async def prepare_notebook_source_patch(
+def _count_diff_stats(diff_txt: str) -> tuple[int, int]:
+    """Count added and removed lines in a unified diff string."""
+    additions = 0
+    deletions = 0
+    for line in diff_txt.splitlines():
+        if line.startswith(("+++", "---", "@@")):
+            continue
+        if line.startswith("+"):
+            additions += 1
+        elif line.startswith("-"):
+            deletions += 1
+    return additions, deletions
+
+
+async def prepare_notebook_source_patch_with_meta(
     db: DatabaseProtocol,
     notebook_id: int,
     source_id: int,
@@ -212,8 +224,8 @@ async def prepare_notebook_source_patch(
     end_line: int | None = None,
     edits: list[dict[str, Any]] | None = None,
     replace_all: bool = False,
-) -> tuple[str | None, str]:
-    """Validate and preview a Notebook source patch in one DB read, returning (error, preview)."""
+) -> tuple[str | None, str, dict[str, Any] | None]:
+    """Validate, preview, and compute Copilot inline-diff metadata in a single DB read."""
     source = await db.get_notebook_source(notebook_id, source_id)
     cleaned_title = new_title.strip()[:120] if new_title and new_title.strip() else None
     if source is None:
@@ -221,8 +233,12 @@ async def prepare_notebook_source_patch(
         header = f"Source #{source_id} (not found) — {avail}"
         if cleaned_title:
             header += f" -> {cleaned_title}"
-        return None, _format_fallback_diff(
-            header, old_text=old_text, new_text=new_text, edits=edits
+        return (
+            None,
+            _format_fallback_diff(
+                header, old_text=old_text, new_text=new_text, edits=edits
+            ),
+            None,
         )
     target_title = cleaned_title or source.title
     if _is_title_only_rename(
@@ -234,7 +250,20 @@ async def prepare_notebook_source_patch(
         edits=edits,
         replace_all=replace_all,
     ):
-        return None, f"Rename source #{source_id}: {source.title} -> {target_title}"
+        meta = {
+            "notebook_id": notebook_id,
+            "source_id": source.id,
+            "source_title": target_title,
+            "original_content": source.content,
+            "proposed_content": source.content,
+            "additions": 0,
+            "deletions": 0,
+        }
+        return (
+            None,
+            f"Rename source #{source_id}: {source.title} -> {target_title}",
+            meta,
+        )
     try:
         updated_content, _ = _resolve_multi_text_patch(
             source.content,
@@ -249,8 +278,12 @@ async def prepare_notebook_source_patch(
         header = f"Source #{source_id}: {source.title}"
         if target_title != source.title:
             header += f" -> {target_title}"
-        return str(exc), _format_fallback_diff(
-            header, old_text=old_text, new_text=new_text, edits=edits
+        return (
+            str(exc),
+            _format_fallback_diff(
+                header, old_text=old_text, new_text=new_text, edits=edits
+            ),
+            None,
         )
     diff_txt = _build_unified_diff(
         source.content,
@@ -260,8 +293,76 @@ async def prepare_notebook_source_patch(
     )
     preview = diff_txt or f"{source.title} -> {target_title}"
     if not updated_content.strip():
-        return "Resulting source content cannot be empty.", preview
-    return None, preview
+        return "Resulting source content cannot be empty.", preview, None
+    additions, deletions = _count_diff_stats(diff_txt)
+    meta = {
+        "notebook_id": notebook_id,
+        "source_id": source.id,
+        "source_title": target_title,
+        "original_content": source.content,
+        "proposed_content": updated_content,
+        "additions": additions,
+        "deletions": deletions,
+    }
+    return None, preview, meta
+
+
+async def prepare_notebook_source_patch(
+    db: DatabaseProtocol,
+    notebook_id: int,
+    source_id: int,
+    *,
+    old_text: str = "",
+    new_text: str = "",
+    new_title: str | None = None,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    edits: list[dict[str, Any]] | None = None,
+    replace_all: bool = False,
+) -> tuple[str | None, str]:
+    """Validate and preview a Notebook source patch in one DB read, returning (error, preview)."""
+    err, preview, _ = await prepare_notebook_source_patch_with_meta(
+        db,
+        notebook_id,
+        source_id,
+        old_text=old_text,
+        new_text=new_text,
+        new_title=new_title,
+        start_line=start_line,
+        end_line=end_line,
+        edits=edits,
+        replace_all=replace_all,
+    )
+    return err, preview
+
+
+async def prepare_notebook_source_diff_meta(
+    db: DatabaseProtocol,
+    notebook_id: int,
+    source_id: int,
+    *,
+    old_text: str = "",
+    new_text: str = "",
+    new_title: str | None = None,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    edits: list[dict[str, Any]] | None = None,
+    replace_all: bool = False,
+) -> dict[str, Any] | None:
+    """Compute structured before/after content and +/- line stats for Copilot-style inline Monaco diff."""
+    err, _, meta = await prepare_notebook_source_patch_with_meta(
+        db,
+        notebook_id,
+        source_id,
+        old_text=old_text,
+        new_text=new_text,
+        new_title=new_title,
+        start_line=start_line,
+        end_line=end_line,
+        edits=edits,
+        replace_all=replace_all,
+    )
+    return None if err else meta
 
 
 async def preview_notebook_source_patch(
@@ -384,7 +485,9 @@ async def _resolve_last_assistant_message_content(
 ) -> str:
     """Return the most recent non-failed assistant reply in the conversation."""
     if conversation_id is None:
-        raise ValueError("No active conversation available to copy the previous message from")
+        raise ValueError(
+            "No active conversation available to copy the previous message from"
+        )
     messages = await db.list_chat_messages(conversation_id)
     for msg in reversed(messages):
         if (
@@ -411,5 +514,7 @@ async def _resolve_notebook_save_content(
         )
     content = str(args.get("content", ""))
     if not content.strip():
-        raise ValueError("Provide non-empty 'content' or set use_last_assistant_message=true")
+        raise ValueError(
+            "Provide non-empty 'content' or set use_last_assistant_message=true"
+        )
     return content

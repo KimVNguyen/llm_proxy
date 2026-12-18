@@ -72,7 +72,9 @@ async def build_batch_context(
         nodes = []
         batch_model_options = []
         default_batch_model = ""
-        reqs = await db.list_requests(batch_only=True, limit=page_size + 1, offset=offset)
+        reqs = await db.list_requests(
+            batch_only=True, limit=page_size + 1, offset=offset
+        )
     else:
         nodes, instances, reqs = await asyncio.gather(
             db.list_nodes(),
@@ -81,7 +83,9 @@ async def build_batch_context(
         )
         entries = build_model_catalog(instances, disambiguate_duplicates=False)
         batch_model_options = [{"id": e.option_id, "label": e.label} for e in entries]
-        default_batch_model = batch_model_options[0]["id"] if batch_model_options else ""
+        default_batch_model = (
+            batch_model_options[0]["id"] if batch_model_options else ""
+        )
     has_next = len(reqs) > page_size
     visible_reqs = reqs[:page_size]
     batch_jobs: list[dict[str, Any]] = []
@@ -175,7 +179,9 @@ def register_logs_routes(
         if req is None:
             batch_error = f"Batch request #{request_id} not found."
         elif req.status in {"queued", "waking", "running"}:
-            await db.complete_request(request_id, status="failed", error="Cancelled by user")
+            await db.complete_request(
+                request_id, status="failed", error="Cancelled by user"
+            )
             batch_message = f"Marked batch request #{request_id} as cancelled."
         else:
             batch_error = f"Batch request #{request_id} is already {req.status}."

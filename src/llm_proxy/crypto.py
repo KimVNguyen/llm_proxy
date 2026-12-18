@@ -17,7 +17,9 @@ logger = logging.getLogger(__name__)
 
 def _derive_legacy_fernet_key(secret: str) -> bytes:
     """Derive legacy unsalted SHA-256 Fernet key for backwards-compatible decryption."""
-    digest = hashlib.sha256(b"llm-proxy-instance-key:" + secret.encode("utf-8")).digest()
+    digest = hashlib.sha256(
+        b"llm-proxy-instance-key:" + secret.encode("utf-8")
+    ).digest()
     return base64.urlsafe_b64encode(digest)
 
 
@@ -48,7 +50,10 @@ class SecretBox:
             cleaned = str(raw or "").strip()
             if not cleaned:
                 continue
-            for derived in (derive_fernet_key(cleaned), _derive_legacy_fernet_key(cleaned)):
+            for derived in (
+                derive_fernet_key(cleaned),
+                _derive_legacy_fernet_key(cleaned),
+            ):
                 if derived not in seen:
                     seen.add(derived)
                     keys.append(derived)
@@ -76,7 +81,9 @@ class SecretBox:
         try:
             return self._fernet.decrypt(ciphertext.encode("ascii")).decode("utf-8")
         except InvalidToken as exc:
-            logger.error("Failed to decrypt stored instance API key (key mismatch or corrupt)")
+            logger.error(
+                "Failed to decrypt stored instance API key (key mismatch or corrupt)"
+            )
             raise SecretDecryptionError(
                 "Failed to decrypt stored instance API key (key mismatch or corrupt)"
             ) from exc
@@ -88,7 +95,9 @@ class SecretBox:
         try:
             return self._fernet.rotate(ciphertext.encode("ascii")).decode("ascii")
         except InvalidToken as exc:
-            logger.error("Failed to rotate stored instance API key (key mismatch or corrupt)")
+            logger.error(
+                "Failed to rotate stored instance API key (key mismatch or corrupt)"
+            )
             raise SecretDecryptionError(
                 "Failed to rotate stored instance API key (key mismatch or corrupt)"
             ) from exc

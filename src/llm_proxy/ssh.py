@@ -48,7 +48,9 @@ def build_ssh_args(
     if settings.ssh_identity_file.strip():
         args.extend(["-i", settings.ssh_identity_file.strip()])
     if settings.ssh_known_hosts_file.strip():
-        args.extend(["-o", f"UserKnownHostsFile={settings.ssh_known_hosts_file.strip()}"])
+        args.extend(
+            ["-o", f"UserKnownHostsFile={settings.ssh_known_hosts_file.strip()}"]
+        )
     args.extend(["--", clean_host, remote_command])
     return args
 

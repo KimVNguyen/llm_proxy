@@ -213,7 +213,10 @@ def build_openai_builtin_tools(
                     "patch_file",
                     "Patch a workspace file via: (1) full replacement (replace_all=true + new_text), (2) line-range (start_line + end_line + new_text), (3) text match (old_text + new_text), or (4) atomic batch (edits=[...]).",
                     {
-                        "path": {"type": "string", "description": "Relative file path inside the workspace."},
+                        "path": {
+                            "type": "string",
+                            "description": "Relative file path inside the workspace.",
+                        },
                         "replace_all": {
                             "type": "boolean",
                             "description": "Set true to replace the entire file with new_text without old_text or line numbers.",
@@ -268,7 +271,9 @@ def build_openai_builtin_tools(
             )
 
         async def _grep(args: dict[str, Any]) -> str:
-            return grep_search(ws_root, str(args.get("pattern", "")), str(args.get("path", ".")))
+            return grep_search(
+                ws_root, str(args.get("pattern", "")), str(args.get("path", "."))
+            )
 
         async def _read(args: dict[str, Any]) -> str:
             return read_file(
@@ -280,7 +285,11 @@ def build_openai_builtin_tools(
 
         async def _patch(args: dict[str, Any]) -> str:
             target_path = str(args.get("path", ""))
-            raw_edits = args.get("edits") if "edits" in args and args["edits"] is not None else None
+            raw_edits = (
+                args.get("edits")
+                if "edits" in args and args["edits"] is not None
+                else None
+            )
             out = patch_file(
                 ws_root,
                 target_path,
@@ -586,7 +595,11 @@ def build_openai_builtin_tools(
 
         async def _patch_nb_source(args: dict[str, Any]) -> str:
             sid = int(args.get("source_id", 0))
-            raw_edits = args.get("edits") if "edits" in args and args["edits"] is not None else None
+            raw_edits = (
+                args.get("edits")
+                if "edits" in args and args["edits"] is not None
+                else None
+            )
             out = await patch_notebook_source_tool(
                 db,
                 nb_id,
@@ -594,7 +607,9 @@ def build_openai_builtin_tools(
                 old_text=str(args.get("old_text", "") or ""),
                 new_text=str(args.get("new_text", "") or ""),
                 new_title=(
-                    str(args["new_title"]) if args.get("new_title") is not None else None
+                    str(args["new_title"])
+                    if args.get("new_title") is not None
+                    else None
                 ),
                 start_line=parse_optional_int(args.get("start_line")),
                 end_line=parse_optional_int(args.get("end_line")),

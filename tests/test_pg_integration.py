@@ -24,7 +24,9 @@ pytestmark = pytest.mark.integration
 def _test_db_url() -> str:
     url = os.environ.get("TEST_DATABASE_URL", "").strip()
     if not url:
-        pytest.skip("TEST_DATABASE_URL not set; skipping real PostgreSQL integration test")
+        pytest.skip(
+            "TEST_DATABASE_URL not set; skipping real PostgreSQL integration test"
+        )
     return url
 
 
@@ -83,9 +85,13 @@ async def test_postgres_migrations_crud_pgvector_tsvector_and_procrastinate() ->
             ),
         )
         assert await db.get_mcp_server_api_key(mcp_name) == "mcp-secret-456"
-        await db.set_mcp_server_tools(mcp_name, [{"name": "get_metrics", "description": "Metrics"}])
+        await db.set_mcp_server_tools(
+            mcp_name, [{"name": "get_metrics", "description": "Metrics"}]
+        )
 
-        nb = await db.create_notebook(NotebookUpsertRequest(title=f"Integration NB {suffix}"))
+        nb = await db.create_notebook(
+            NotebookUpsertRequest(title=f"Integration NB {suffix}")
+        )
         nb_id = nb.id
         src = await db.add_notebook_source(
             nb.id,
@@ -97,7 +103,9 @@ async def test_postgres_migrations_crud_pgvector_tsvector_and_procrastinate() ->
         )
         chunks = await db.list_notebook_chunks(nb.id, source_id=src.id)
         await db.set_notebook_chunk_embedding(chunks[0].id, [0.1, 0.2, 0.3])
-        vec_hits = await db.search_notebook_chunks_vector(nb.id, [0.1, 0.2, 0.3], limit=5)
+        vec_hits = await db.search_notebook_chunks_vector(
+            nb.id, [0.1, 0.2, 0.3], limit=5
+        )
         assert len(vec_hits) == 1
         assert vec_hits[0][0].id == chunks[0].id
         assert vec_hits[0][1] > 0.99
@@ -154,7 +162,9 @@ async def test_postgres_migrations_crud_pgvector_tsvector_and_procrastinate() ->
 
         note = await db.add_notebook_note(
             nb.id,
-            NotebookNoteCreateRequest(title="Summary", content="Lighthouses guard Aldervale."),
+            NotebookNoteCreateRequest(
+                title="Summary", content="Lighthouses guard Aldervale."
+            ),
         )
         assert note.notebook_id == nb.id
 
@@ -172,7 +182,9 @@ async def test_postgres_migrations_crud_pgvector_tsvector_and_procrastinate() ->
 
         detached = await db.set_conversation_notebook(conv.id, None)
         assert detached is not None and detached.notebook_id is None
-        assert any(c.id == conv.id for c in await db.list_conversations(standalone_only=True))
+        assert any(
+            c.id == conv.id for c in await db.list_conversations(standalone_only=True)
+        )
 
         # Re-attach then delete notebook -> conversation must safely detach (not orphan)
         reattached = await db.set_conversation_notebook(conv.id, nb.id)

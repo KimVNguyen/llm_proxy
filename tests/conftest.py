@@ -198,11 +198,15 @@ class FakeDatabase:
         removed = self.nodes.pop(normalized, None) is not None
         if removed:
             for lid in [
-                key for key, lease in self.leases.items() if lease.node_name == normalized
+                key
+                for key, lease in self.leases.items()
+                if lease.node_name == normalized
             ]:
                 del self.leases[lid]
             for iid in [
-                key for key, inst in self.instances.items() if inst.node_name == normalized
+                key
+                for key, inst in self.instances.items()
+                if inst.node_name == normalized
             ]:
                 del self.instances[iid]
         return removed
@@ -240,7 +244,9 @@ class FakeDatabase:
     async def get_instance(self, instance_name: str) -> InstanceRecord | None:
         return self.instances.get(instance_name.strip().lower())
 
-    async def list_instances(self, node_name: str | None = None) -> list[InstanceRecord]:
+    async def list_instances(
+        self, node_name: str | None = None
+    ) -> list[InstanceRecord]:
         items = [self.instances[k] for k in sorted(self.instances)]
         if node_name is not None:
             normalized = node_name.strip().lower()
@@ -286,7 +292,9 @@ class FakeDatabase:
         model_name: str,
     ) -> str:
         clean = sanitize_model_name(model_name)
-        mapped = self.instance_upstream_models.get(instance_name.strip().lower(), {}).get(clean)
+        mapped = self.instance_upstream_models.get(
+            instance_name.strip().lower(), {}
+        ).get(clean)
         return mapped or clean or model_name
 
     async def create_conversation(
@@ -420,9 +428,9 @@ class FakeDatabase:
         )
         self.chat_messages.setdefault(conversation_id, []).append(msg)
         if conversation_id in self.conversations:
-            self.conversations[conversation_id] = self.conversations[conversation_id].model_copy(
-                update={"updated_at": now}
-            )
+            self.conversations[conversation_id] = self.conversations[
+                conversation_id
+            ].model_copy(update={"updated_at": now})
         return msg
 
     async def get_chat_message(self, message_id: int) -> ChatMessage | None:
@@ -465,9 +473,9 @@ class FakeDatabase:
                     updated = msg.model_copy(update=updates)
                     msgs[idx] = updated
                     if conv_id in self.conversations:
-                        self.conversations[conv_id] = self.conversations[conv_id].model_copy(
-                            update={"updated_at": self.now_fn()}
-                        )
+                        self.conversations[conv_id] = self.conversations[
+                            conv_id
+                        ].model_copy(update={"updated_at": self.now_fn()})
                     return updated
         return None
 
@@ -480,9 +488,9 @@ class FakeDatabase:
                 if msg.id == message_id:
                     msgs.pop(idx)
                     if conv_id in self.conversations:
-                        self.conversations[conv_id] = self.conversations[conv_id].model_copy(
-                            update={"updated_at": self.now_fn()}
-                        )
+                        self.conversations[conv_id] = self.conversations[
+                            conv_id
+                        ].model_copy(update={"updated_at": self.now_fn()})
                     return True
         return False
 
@@ -544,19 +552,25 @@ class FakeDatabase:
         matching = [
             lease
             for lease in self.leases.values()
-            if lease.node_name == normalized and lease.owner == owner and lease.expires_at > now
+            if lease.node_name == normalized
+            and lease.owner == owner
+            and lease.expires_at > now
         ]
         if matching:
             latest = max(matching, key=lambda item: item.expires_at)
             updated = latest.model_copy(
                 update={
                     "expires_at": now + timedelta(seconds=ttl_seconds),
-                    "request_id": request_id if request_id is not None else latest.request_id,
+                    "request_id": request_id
+                    if request_id is not None
+                    else latest.request_id,
                 }
             )
             self.leases[latest.lease_id] = updated
             return updated
-        return await self.acquire_lease(normalized, owner, ttl_seconds, request_id=request_id)
+        return await self.acquire_lease(
+            normalized, owner, ttl_seconds, request_id=request_id
+        )
 
     async def refresh_lease(self, lease_id: UUID, ttl_seconds: int) -> bool:
         lease = self.leases.get(lease_id)
@@ -824,7 +838,9 @@ class FakeDatabase:
             args=[str(a) for a in payload.args],
             env_keys=[str(k).strip() for k in payload.env_keys if str(k).strip()],
             enabled=payload.enabled,
-            allowed_tools=[str(t).strip() for t in payload.allowed_tools if str(t).strip()],
+            allowed_tools=[
+                str(t).strip() for t in payload.allowed_tools if str(t).strip()
+            ],
             cached_tools=existing.cached_tools if existing else [],
             last_synced_at=existing.last_synced_at if existing else None,
             has_api_key=bool(api_key),
@@ -959,7 +975,9 @@ class FakeDatabase:
         if existing_idx is not None:
             src_id = sources[existing_idx].id
             self.notebook_chunks[notebook_id] = [
-                c for c in self.notebook_chunks.get(notebook_id, []) if c.source_id != src_id
+                c
+                for c in self.notebook_chunks.get(notebook_id, [])
+                if c.source_id != src_id
             ]
         else:
             src_id = self._next_source_id
@@ -996,7 +1014,9 @@ class FakeDatabase:
             chunking_mode="structural",
             indexing_status="ready_fast",
             origin_conversation_id=payload.origin_conversation_id,
-            created_at=sources[existing_idx].created_at if existing_idx is not None else self.now_fn(),
+            created_at=sources[existing_idx].created_at
+            if existing_idx is not None
+            else self.now_fn(),
         )
         if existing_idx is not None:
             sources[existing_idx] = src
@@ -1014,7 +1034,9 @@ class FakeDatabase:
                 return src
         return None
 
-    async def list_notebook_sources(self, notebook_id: int) -> list[NotebookSourceRecord]:
+    async def list_notebook_sources(
+        self, notebook_id: int
+    ) -> list[NotebookSourceRecord]:
         return list(self.notebook_sources.get(notebook_id, []))
 
     async def set_notebook_source_enabled(
@@ -1068,7 +1090,9 @@ class FakeDatabase:
         if not new_title or not new_content:
             raise ValueError("Source title and content cannot be empty")
         new_enabled = enabled if enabled is not None else existing.enabled
-        text_changed = (new_title != existing.title) or (new_content != existing.content)
+        text_changed = (new_title != existing.title) or (
+            new_content != existing.content
+        )
 
         if not text_changed:
             updated = existing.model_copy(update={"enabled": new_enabled})
@@ -1077,7 +1101,9 @@ class FakeDatabase:
 
         chunks = build_structural_chunks(new_title, new_content)
         remaining = [
-            c for c in self.notebook_chunks.get(notebook_id, []) if c.source_id != source_id
+            c
+            for c in self.notebook_chunks.get(notebook_id, [])
+            if c.source_id != source_id
         ]
         for idx, chunk in enumerate(chunks):
             cid = self._next_chunk_id
@@ -1103,7 +1129,9 @@ class FakeDatabase:
                 "content": new_content,
                 "enabled": new_enabled,
                 "chunk_count": len(chunks),
-                "content_sha256": hashlib.sha256(new_content.encode("utf-8")).hexdigest(),
+                "content_sha256": hashlib.sha256(
+                    new_content.encode("utf-8")
+                ).hexdigest(),
                 "token_count": max(1, (len(new_content) + 3) // 4),
                 "chunking_mode": "structural",
                 "indexing_status": "ready_fast",
@@ -1128,7 +1156,9 @@ class FakeDatabase:
                 f"Unknown notebook source: {notebook_id}:{source_id}"
             )
         remaining = [
-            c for c in self.notebook_chunks.get(notebook_id, []) if c.source_id != source_id
+            c
+            for c in self.notebook_chunks.get(notebook_id, [])
+            if c.source_id != source_id
         ]
         created: list[NotebookChunkRecord] = []
         for idx, chunk in enumerate(chunks):
@@ -1170,7 +1200,9 @@ class FakeDatabase:
             return False
         self.notebook_sources[notebook_id] = remaining
         self.notebook_chunks[notebook_id] = [
-            c for c in self.notebook_chunks.get(notebook_id, []) if c.source_id != source_id
+            c
+            for c in self.notebook_chunks.get(notebook_id, [])
+            if c.source_id != source_id
         ]
         return True
 
@@ -1185,7 +1217,9 @@ class FakeDatabase:
             return [c for c in chunks if c.source_id == source_id]
         return list(chunks)
 
-    async def set_notebook_chunk_embedding(self, chunk_id: int, embedding: list[float]) -> None:
+    async def set_notebook_chunk_embedding(
+        self, chunk_id: int, embedding: list[float]
+    ) -> None:
         await self.set_notebook_chunk_embeddings_batch([(chunk_id, embedding)])
 
     async def set_notebook_chunk_embeddings_batch(
@@ -1272,6 +1306,36 @@ class FakeDatabase:
 
     async def list_notebook_notes(self, notebook_id: int) -> list[NotebookNoteRecord]:
         return list(self.notebook_notes.get(notebook_id, []))
+
+    async def get_notebook_note(
+        self, notebook_id: int, note_id: int
+    ) -> NotebookNoteRecord | None:
+        return next(
+            (n for n in self.notebook_notes.get(notebook_id, []) if n.id == note_id),
+            None,
+        )
+
+    async def update_notebook_note(
+        self,
+        notebook_id: int,
+        note_id: int,
+        *,
+        title: str | None = None,
+        content: str | None = None,
+    ) -> NotebookNoteRecord | None:
+        notes = self.notebook_notes.get(notebook_id, [])
+        for idx, note in enumerate(notes):
+            if note.id == note_id:
+                new_title = title.strip()[:120] if title is not None else note.title
+                new_content = content.strip() if content is not None else note.content
+                if not new_title or not new_content:
+                    raise ValueError("Note title and content cannot be empty")
+                updated = note.model_copy(
+                    update={"title": new_title, "content": new_content}
+                )
+                notes[idx] = updated
+                return updated
+        return None
 
     async def delete_notebook_note(self, notebook_id: int, note_id: int) -> bool:
         notes = self.notebook_notes.get(notebook_id, [])
@@ -1443,6 +1507,7 @@ def auth_headers(api_key: str) -> dict[str, str]:
 @pytest.fixture
 def test_settings(api_key: str) -> Settings:
     return Settings(
+        _env_file=None,  # type: ignore[call-arg]
         database_url="postgresql://llm_proxy:llm_proxy_dev@127.0.0.1:5432/llm_proxy",
         llm_proxy_api_key=api_key,
         llm_proxy_host="0.0.0.0",
@@ -1458,6 +1523,7 @@ def test_settings(api_key: str) -> Settings:
         ui_require_auth=False,
         ui_trusted_proxies="",
         ui_allowed_users="",
+        allow_loopback_upstreams=False,
     )
 
 

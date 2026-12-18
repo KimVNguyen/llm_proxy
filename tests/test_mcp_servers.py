@@ -28,7 +28,9 @@ def _client(
         batch_enqueue_fn=batch_enqueue,
         mount_ui_app=False,
     )
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
 
 
 async def test_mcp_endpoints_require_bearer_auth(
@@ -47,12 +49,17 @@ async def test_mcp_endpoints_require_bearer_auth(
     ) as client:
         assert (await client.get("/api/mcp-servers")).status_code == 401
         assert (
-            await client.get("/api/mcp-servers", headers={"Authorization": "Bearer wrong"})
+            await client.get(
+                "/api/mcp-servers", headers={"Authorization": "Bearer wrong"}
+            )
         ).status_code == 401
         assert (
             await client.put(
                 "/api/mcp-servers/infravision",
-                json={"transport": "streamable_http", "base_url": "http://192.168.1.50:8080/mcp"},
+                json={
+                    "transport": "streamable_http",
+                    "base_url": "http://192.168.1.50:8080/mcp",
+                },
             )
         ).status_code == 401
         assert (await client.delete("/api/mcp-servers/infravision")).status_code == 401
@@ -146,7 +153,9 @@ async def test_put_mcp_server_http_crud_secret_preservation_and_audit(
         assert fetched.json()["server_name"] == "infravision"
 
         events = await fake_db.list_audit_events(limit=10)
-        assert any(e.action == "mcp.upsert" and e.target == "infravision" for e in events)
+        assert any(
+            e.action == "mcp.upsert" and e.target == "infravision" for e in events
+        )
 
         # Expected failure: unsupported transport
         bad_transport = await client.put(
@@ -184,14 +193,19 @@ async def test_put_mcp_server_rejects_ssrf_and_invalid_urls(
                 headers=auth_headers,
                 json={"transport": "streamable_http", "base_url": bad_url},
             )
-            assert resp.status_code == 422, f"Expected 422 for {bad_url!r}, got {resp.status_code}"
+            assert resp.status_code == 422, (
+                f"Expected 422 for {bad_url!r}, got {resp.status_code}"
+            )
 
         for method in ("GET", "PUT", "DELETE"):
             if method == "PUT":
                 bad_slug = await client.put(
                     "/api/mcp-servers/bad$name",
                     headers=auth_headers,
-                    json={"transport": "streamable_http", "base_url": "http://192.168.1.50:8080/mcp"},
+                    json={
+                        "transport": "streamable_http",
+                        "base_url": "http://192.168.1.50:8080/mcp",
+                    },
                 )
             else:
                 bad_slug = await client.request(
@@ -219,7 +233,11 @@ async def test_put_mcp_server_stdio_gated_by_setting_and_validated(
         denied = await client.put(
             "/api/mcp-servers/local-tools",
             headers=auth_headers,
-            json={"transport": "stdio", "command": "python3", "args": ["-m", "demo_mcp"]},
+            json={
+                "transport": "stdio",
+                "command": "python3",
+                "args": ["-m", "demo_mcp"],
+            },
         )
         assert denied.status_code == 403
 
@@ -262,7 +280,11 @@ async def test_put_mcp_server_stdio_gated_by_setting_and_validated(
             reserved_env = await client.put(
                 "/api/mcp-servers/local-tools",
                 headers=auth_headers,
-                json={"transport": "stdio", "command": "python3", "env_keys": [secret_env]},
+                json={
+                    "transport": "stdio",
+                    "command": "python3",
+                    "env_keys": [secret_env],
+                },
             )
             assert reserved_env.status_code == 422
 
@@ -307,17 +329,25 @@ async def test_delete_mcp_server_returns_204_and_404_when_missing(
         missing = await client.get("/api/mcp-servers/missing", headers=auth_headers)
         assert missing.status_code == 404
 
-        deleted = await client.delete("/api/mcp-servers/infravision", headers=auth_headers)
+        deleted = await client.delete(
+            "/api/mcp-servers/infravision", headers=auth_headers
+        )
         assert deleted.status_code == 204
 
-        get_after = await client.get("/api/mcp-servers/infravision", headers=auth_headers)
+        get_after = await client.get(
+            "/api/mcp-servers/infravision", headers=auth_headers
+        )
         assert get_after.status_code == 404
 
-        again = await client.delete("/api/mcp-servers/infravision", headers=auth_headers)
+        again = await client.delete(
+            "/api/mcp-servers/infravision", headers=auth_headers
+        )
         assert again.status_code == 404
 
         events = await fake_db.list_audit_events(limit=10)
-        assert any(e.action == "mcp.delete" and e.target == "infravision" for e in events)
+        assert any(
+            e.action == "mcp.delete" and e.target == "infravision" for e in events
+        )
 
 
 async def test_mcp_server_repository_tool_cache_update(fake_db: FakeDatabase) -> None:
@@ -352,7 +382,9 @@ async def test_mcp_server_repository_tool_cache_update(fake_db: FakeDatabase) ->
         await fake_db.set_mcp_server_tools("missing-server", [])
 
     with pytest.raises(ValidationError):
-        McpServerUpsertRequest(transport="grpc", base_url="http://192.168.1.50:8080/mcp")  # type: ignore[arg-type]
+        McpServerUpsertRequest(
+            transport="grpc", base_url="http://192.168.1.50:8080/mcp"
+        )  # type: ignore[arg-type]
 
 
 async def test_mcp_client_sse_error_scrubbing_size_limit_and_allowlist() -> None:
@@ -401,7 +433,11 @@ async def test_mcp_client_sse_error_scrubbing_size_limit_and_allowlist() -> None
         respx.post("http://192.168.1.50:8080/mcp").mock(
             return_value=httpx.Response(
                 200,
-                json={"jsonrpc": "2.0", "id": 1, "error": {"message": "http://192.168.1.50/secret failed"}},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "error": {"message": "http://192.168.1.50/secret failed"},
+                },
             )
         )
         async with httpx.AsyncClient() as client:

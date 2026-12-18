@@ -326,7 +326,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
         if raw_path_str:
             validate_proxy_subpath(raw_path_str, require_v1_prefix=True)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
     body_bytes = await request.body()
     request_json: dict[str, Any] = {}
@@ -386,7 +388,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
     except (NodeNotFoundError, InstanceNotFoundError, ModelNotFoundError) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
 
     req_path = f"/v1/{clean_subpath}"
     stack = AsyncExitStack()
@@ -409,7 +413,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 headers={"Retry-After": "5"},
-                content={"error": {"message": "Queue full", "type": "rate_limit_error"}},
+                content={
+                    "error": {"message": "Queue full", "type": "rate_limit_error"}
+                },
             )
         except NodeBootTimeoutError as exc:
             raise HTTPException(
@@ -473,8 +479,12 @@ async def proxy_openai(path: str, request: Request) -> Response:
                 sc = getattr(request.app.state, "status_cache", None)
                 if sc is not None and hasattr(sc, "invalidate"):
                     sc.invalidate(node.node_name)
-                logger.warning("Upstream timeout for stream request %s: %s", req_record.id, exc)
-                await db.complete_request(req_record.id, status="timeout", error=str(exc))
+                logger.warning(
+                    "Upstream timeout for stream request %s: %s", req_record.id, exc
+                )
+                await db.complete_request(
+                    req_record.id, status="timeout", error=str(exc)
+                )
                 raise HTTPException(
                     status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                     detail=f"Upstream request timed out (request #{req_record.id})",
@@ -483,17 +493,25 @@ async def proxy_openai(path: str, request: Request) -> Response:
                 sc = getattr(request.app.state, "status_cache", None)
                 if sc is not None and hasattr(sc, "invalidate"):
                     sc.invalidate(node.node_name)
-                logger.warning("Upstream error for stream request %s: %s", req_record.id, exc)
-                await db.complete_request(req_record.id, status="failed", error=str(exc))
+                logger.warning(
+                    "Upstream error for stream request %s: %s", req_record.id, exc
+                )
+                await db.complete_request(
+                    req_record.id, status="failed", error=str(exc)
+                )
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail=f"Upstream service unavailable (request #{req_record.id})",
                 ) from exc
 
-            accumulator = SSEStreamAccumulator(max_bytes=settings.stream_capture_max_bytes)
+            accumulator = SSEStreamAccumulator(
+                max_bytes=settings.stream_capture_max_bytes
+            )
 
             async def _stream_body() -> AsyncIterator[bytes]:
-                final_status = "completed" if 200 <= upstream_resp.status_code < 400 else "failed"
+                final_status = (
+                    "completed" if 200 <= upstream_resp.status_code < 400 else "failed"
+                )
                 error_msg: str | None = None
                 stream_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 line_buf = ""
@@ -502,7 +520,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
                         line_buf += stream_decoder.decode(chunk, final=False)
                         while "\n" in line_buf:
                             raw_line, line_buf = line_buf.split("\n", 1)
-                            out_bytes, evt = _process_and_sanitize_sse_line(f"{raw_line}\n")
+                            out_bytes, evt = _process_and_sanitize_sse_line(
+                                f"{raw_line}\n"
+                            )
                             if evt is not None:
                                 accumulator.feed_event(evt)
                             yield out_bytes
@@ -529,7 +549,9 @@ async def proxy_openai(path: str, request: Request) -> Response:
                             summary_json if settings.request_log_store_content else None
                         ),
                         assembled_text=(
-                            assembled_text if settings.request_log_store_content else None
+                            assembled_text
+                            if settings.request_log_store_content
+                            else None
                         ),
                         error=error_msg,
                     )
@@ -576,11 +598,15 @@ async def proxy_openai(path: str, request: Request) -> Response:
             with contextlib.suppress(json.JSONDecodeError):
                 parsed_resp = upstream_resp.json()
                 if isinstance(parsed_resp, dict):
-                    resp_json, changed = _sanitize_openai_response_json(req_path, parsed_resp)
+                    resp_json, changed = _sanitize_openai_response_json(
+                        req_path, parsed_resp
+                    )
                     if changed:
                         out_content = json.dumps(resp_json).encode("utf-8")
 
-        final_status = "completed" if 200 <= upstream_resp.status_code < 400 else "failed"
+        final_status = (
+            "completed" if 200 <= upstream_resp.status_code < 400 else "failed"
+        )
         error_text = (
             None
             if final_status == "completed"

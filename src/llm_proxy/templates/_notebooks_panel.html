@@ -1,4 +1,5 @@
 {% from "_alert.html" import alert_box %}
+{% from "_icons.html" import diff_icon, preview_icon, chunks_icon, save_icon, close_icon %}
 {% from "_chat_turn_body.html" import render_assistant_body %}
 {% if oob %}
   {% include "_sidebar_chats.html" %}
@@ -169,6 +170,16 @@
       <input type="hidden" id="chat_conv_id" name="conversation_id" value="{{ active_conversation.id if active_conversation else '' }}">
       <input type="hidden" name="notebook_id" value="{{ active_notebook.id }}">
       <input type="hidden" id="chat_active_source_id" name="active_source_id" value="">
+      <div id="copilot-review-tray" class="copilot-review-tray" hidden aria-label="Pending source edits">
+        <div class="copilot-review-tray-header">
+          <span id="copilot-review-summary" class="copilot-review-summary"></span>
+          <div class="copilot-review-tray-actions">
+            <button type="button" id="copilot-tray-keep-btn" class="btn btn-primary btn-sm copilot-keep-btn">Keep</button>
+            <button type="button" id="copilot-tray-undo-btn" class="btn btn-secondary btn-sm copilot-undo-btn">Undo</button>
+          </div>
+        </div>
+        <div id="copilot-review-files" class="copilot-review-files"></div>
+      </div>
       {% include "_chat_queue_tray.html" %}
       <div class="chat-composer-pill chat-composer-card">
         <textarea id="chat_input"
@@ -221,30 +232,29 @@
            class="notebook-editor-pane"
            aria-label="Source Editor Workbench"
            hidden>
-    <div class="notebook-editor-tabs-bar">
+    <div class="notebook-editor-tabs-bar vscode-editor-tabs-bar">
       <div id="notebook-editor-tabs" class="notebook-editor-tabs" role="tablist" aria-label="Open source tabs"></div>
+      <div class="notebook-editor-actions vscode-editor-tab-actions">
+        <button type="button" id="notebook-editor-diff-btn" class="vscode-icon-btn" aria-pressed="false" title="Toggle Inline Diff vs saved version" aria-label="Toggle Inline Diff">{{ diff_icon(15) }}</button>
+        <button type="button" id="notebook-editor-preview-btn" class="vscode-icon-btn" aria-pressed="false" title="Toggle Markdown Preview" aria-label="Toggle Markdown Preview">{{ preview_icon(15) }}</button>
+        <button type="button" id="notebook-editor-chunks-btn" class="vscode-icon-btn" aria-pressed="false" title="Toggle Indexed Chunks" aria-label="Toggle Indexed Chunks">{{ chunks_icon(15) }}</button>
+        <button type="button" id="notebook-editor-save-btn" class="vscode-icon-btn vscode-save-btn" title="Save (Ctrl+S)" aria-label="Save changes">{{ save_icon(15) }}</button>
+        <button type="button" id="notebook-editor-close-pane-btn" class="vscode-icon-btn" title="Close editor pane" aria-label="Close editor pane">{{ close_icon(15) }}</button>
+      </div>
     </div>
-    <div id="notebook-editor-toolbar" class="notebook-editor-toolbar">
-      <div class="notebook-editor-meta">
+    <div id="notebook-editor-breadcrumb" class="vscode-breadcrumb-bar">
+      <div class="notebook-editor-meta vscode-breadcrumb-path">
+        <span class="vscode-breadcrumb-root">{{ active_notebook.title }}</span>
+        <span class="vscode-breadcrumb-sep" aria-hidden="true">&rsaquo;</span>
         <input type="text"
                id="notebook-editor-title-input"
-               class="notebook-editor-title-input"
+               class="notebook-editor-title-input vscode-breadcrumb-input"
                aria-label="Source title"
-               placeholder="Source title">
-        <span id="notebook-editor-lang-badge" class="badge">plaintext</span>
-        <span id="notebook-editor-status-text" class="muted"></span>
+               placeholder="Untitled">
       </div>
-      <div class="notebook-editor-actions">
-        <button type="button" id="notebook-editor-diff-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Inline Diff vs saved version">Inline Diff</button>
-        <button type="button" id="notebook-editor-preview-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Markdown Preview">Preview</button>
-        <button type="button" id="notebook-editor-chunks-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle Indexed Chunks">Chunks</button>
-        <button type="button" id="notebook-editor-save-btn" class="btn btn-primary btn-sm" title="Commit all changes (Ctrl+S)">Save</button>
-        <button type="button" id="notebook-editor-close-pane-btn" class="icon-action-btn" title="Close editor pane" aria-label="Close editor pane">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
+      <div class="vscode-breadcrumb-meta">
+        <span id="notebook-editor-lang-badge" class="vscode-meta-pill">plaintext</span>
+        <span id="notebook-editor-status-text" class="muted"></span>
       </div>
     </div>
     <div id="notebook-editor-conflict-banner" class="alert alert-error notebook-editor-conflict" role="alert" hidden>
@@ -261,6 +271,14 @@
       <div id="monaco-diff-host" class="monaco-editor-host" hidden></div>
       <div id="notebook-md-preview" class="notebook-md-preview chat-prose" hidden></div>
       <aside id="notebook-chunks-drawer" class="notebook-chunks-drawer" aria-label="Indexed chunks" hidden></aside>
+      <div id="copilot-editor-review-bar" class="copilot-editor-review-bar" role="region" aria-label="Review proposed edit" hidden>
+        <button type="button" id="copilot-editor-keep-btn" class="btn btn-primary btn-sm copilot-keep-btn" title="Keep proposed changes">Keep</button>
+        <button type="button" id="copilot-editor-undo-btn" class="btn btn-secondary btn-sm copilot-undo-btn" title="Undo proposed changes">Undo</button>
+        <span class="copilot-editor-divider" aria-hidden="true"></span>
+        <span id="copilot-editor-hunk-counter" class="copilot-editor-hunk-counter">1 of 1</span>
+        <button type="button" id="copilot-editor-prev-hunk-btn" class="vscode-icon-btn" title="Previous change" aria-label="Previous change">&uarr;</button>
+        <button type="button" id="copilot-editor-next-hunk-btn" class="vscode-icon-btn" title="Next change" aria-label="Next change">&darr;</button>
+      </div>
     </div>
   </section>
 

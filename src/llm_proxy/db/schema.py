@@ -529,7 +529,9 @@ def _row_to_mcp_server(row: tuple[Any, ...]) -> McpServerRecord:
         env_keys=[str(x) for x in row[5]] if isinstance(row[5], list) else [],
         enabled=bool(row[6]),
         allowed_tools=[str(x) for x in row[7]] if isinstance(row[7], list) else [],
-        cached_tools=[t for t in row[8] if isinstance(t, dict)] if isinstance(row[8], list) else [],
+        cached_tools=[t for t in row[8] if isinstance(t, dict)]
+        if isinstance(row[8], list)
+        else [],
         last_synced_at=row[9],
         has_api_key=bool(row[10]),
         updated_at=row[11],

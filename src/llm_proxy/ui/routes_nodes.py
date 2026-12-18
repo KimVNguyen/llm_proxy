@@ -52,7 +52,9 @@ async def build_nodes_context(
         db.list_active_leases(),
     )
     if fresh:
-        await controller.status_cache.refresh_all(nodes, power_manager, instances=instances)
+        await controller.status_cache.refresh_all(
+            nodes, power_manager, instances=instances
+        )
     leases_by_node: dict[str, int] = {}
     for lease in active_leases:
         leases_by_node[lease.node_name] = leases_by_node.get(lease.node_name, 0) + 1
@@ -274,7 +276,13 @@ def register_nodes_routes(
             )
             message = f"Saved node '{saved.node_name}' ({saved.mac_address})."
             form_values = None
-        except (LLMProxyError, ValidationError, ValueError, RuntimeError, OSError) as exc:
+        except (
+            LLMProxyError,
+            ValidationError,
+            ValueError,
+            RuntimeError,
+            OSError,
+        ) as exc:
             error = _ui_error(exc, "save_node")
 
         ctx = await _ctx()
@@ -311,7 +319,9 @@ def register_nodes_routes(
         }
         instance_error: str | None = None
         message: str | None = None
-        resolved_api_key: str | None = "" if clear_api_key is not None else (api_key.strip() or None)
+        resolved_api_key: str | None = (
+            "" if clear_api_key is not None else (api_key.strip() or None)
+        )
         try:
             payload = InstanceUpsertRequest(
                 node_name=node_name,
@@ -329,11 +339,21 @@ def register_nodes_routes(
                 action="ui.instance.upsert",
                 target=saved.instance_name,
                 detail=f"node={saved.node_name}"
-                + (", api_key=cleared" if clear_api_key is not None else (", api_key=updated" if api_key.strip() else "")),
+                + (
+                    ", api_key=cleared"
+                    if clear_api_key is not None
+                    else (", api_key=updated" if api_key.strip() else "")
+                ),
             )
             message = f"Saved instance '{saved.instance_name}' on '{saved.node_name}'."
             instance_form_values = None
-        except (LLMProxyError, ValidationError, ValueError, RuntimeError, OSError) as exc:
+        except (
+            LLMProxyError,
+            ValidationError,
+            ValueError,
+            RuntimeError,
+            OSError,
+        ) as exc:
             instance_error = _ui_error(exc, "save_instance")
 
         ctx = await _ctx(fresh=instance_form_values is None)
@@ -369,7 +389,9 @@ def register_nodes_routes(
         )
 
     @router.delete("/partials/instances/{instance_name}", response_class=HTMLResponse)
-    async def delete_instance_partial(request: Request, instance_name: str) -> HTMLResponse:
+    async def delete_instance_partial(
+        request: Request, instance_name: str
+    ) -> HTMLResponse:
         error: str | None = None
         message: str | None = None
         try:
@@ -408,7 +430,11 @@ def register_nodes_routes(
                     action="ui.node.delete",
                     target=node_name,
                 )
-            message = f"Deleted node '{node_name}'." if deleted else f"Node '{node_name}' not found."
+            message = (
+                f"Deleted node '{node_name}'."
+                if deleted
+                else f"Node '{node_name}' not found."
+            )
         except (LLMProxyError, ValueError, RuntimeError, OSError) as exc:
             error = _ui_error(exc, "delete_node")
 

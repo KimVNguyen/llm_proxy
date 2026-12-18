@@ -61,7 +61,9 @@ async def enqueue_batch_request(
         status="queued",
         request_json=sanitized_payload,
     )
-    job_id = await batch_enqueue_fn(req.id, selected_node.node_name, cleaned_path, sanitized_payload)
+    job_id = await batch_enqueue_fn(
+        req.id, selected_node.node_name, cleaned_path, sanitized_payload
+    )
     await db.set_request_job_id(req.id, job_id)
     return BatchJobCreateResponse(
         job_id=job_id,
@@ -103,7 +105,9 @@ async def create_batch_job(
             detail=str(exc),
         ) from exc
     except (NodeNotFoundError, InstanceNotFoundError, ModelNotFoundError) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
     except NoNodesConfiguredError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -120,7 +124,9 @@ async def get_batch_job(job_id: int, request: Request) -> BatchJobStatusResponse
     """Poll batch job status and result."""
     req = await request.app.state.db.get_request_by_job_id(job_id)
     if req is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Batch job not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Batch job not found"
+        )
     mapped_status = _STATUS_MAP.get(req.status, "failed")
     return BatchJobStatusResponse(
         job_id=req.job_id if req.job_id is not None else job_id,

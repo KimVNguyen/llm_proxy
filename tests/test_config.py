@@ -79,8 +79,14 @@ def test_load_settings_env_overrides(
 @pytest.mark.parametrize(
     ("env_overrides", "reason"),
     [
-        ({"LEASE_TTL_SECONDS": "20", "LEASE_HEARTBEAT_SECONDS": "20"}, "heartbeat == ttl"),
-        ({"LEASE_TTL_SECONDS": "15", "LEASE_HEARTBEAT_SECONDS": "30"}, "heartbeat > ttl"),
+        (
+            {"LEASE_TTL_SECONDS": "20", "LEASE_HEARTBEAT_SECONDS": "20"},
+            "heartbeat == ttl",
+        ),
+        (
+            {"LEASE_TTL_SECONDS": "15", "LEASE_HEARTBEAT_SECONDS": "30"},
+            "heartbeat > ttl",
+        ),
         ({"LLM_PROXY_PORT": "0"}, "non-positive port"),
         ({"LLM_PROXY_PORT": "-1"}, "negative port"),
         ({"BOOT_TIMEOUT_SECONDS": "0"}, "non-positive boot timeout"),
@@ -117,7 +123,9 @@ def test_env_example_documents_all_settings_fields() -> None:
         for line in env_example.read_text(encoding="utf-8").splitlines()
         if "=" in line and not line.strip().startswith("#")
     }
-    missing = [field.upper() for field in Settings.model_fields if field.upper() not in keys]
+    missing = [
+        field.upper() for field in Settings.model_fields if field.upper() not in keys
+    ]
     assert missing == []
 
 

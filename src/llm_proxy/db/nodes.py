@@ -128,7 +128,9 @@ class NodesRepositoryMixin:
         if node is None:
             raise NodeNotFoundError(f"Unknown node: {normalized_node}")
         keep_existing = payload.api_key is None
-        encrypted_key = self.secret_box.encrypt(payload.api_key) if payload.api_key else ""
+        encrypted_key = (
+            self.secret_box.encrypt(payload.api_key) if payload.api_key else ""
+        )
         sql = f"""
         INSERT INTO llm_instances (
             instance_name, node_name, model_name, llm_base_url,
@@ -180,7 +182,9 @@ class NodesRepositoryMixin:
             row = await cur.fetchone()
         return _row_to_instance(row) if row is not None else None
 
-    async def list_instances(self, node_name: str | None = None) -> list[InstanceRecord]:
+    async def list_instances(
+        self, node_name: str | None = None
+    ) -> list[InstanceRecord]:
         """List LLM instances, optionally filtered by node_name."""
         if node_name is not None:
             normalized = normalize_node_name(node_name)
@@ -229,7 +233,12 @@ class NodesRepositoryMixin:
                 await cur.execute(
                     "UPDATE llm_instances SET models = %s, model_context_lengths = %s, "
                     "model_upstream_ids = %s, updated_at = NOW() WHERE instance_name = %s",
-                    (Jsonb(cleaned), Jsonb(ctx_clean), Jsonb(upstream_clean), normalized),
+                    (
+                        Jsonb(cleaned),
+                        Jsonb(ctx_clean),
+                        Jsonb(upstream_clean),
+                        normalized,
+                    ),
                 )
             await conn.commit()
 
@@ -268,10 +277,7 @@ class NodesRepositoryMixin:
                     raw_ctx = row[3] if isinstance(row[3], dict) else {}
                     raw_upstream = row[4] if isinstance(row[4], dict) else {}
 
-                    extra_upstream = {
-                        str(k): str(v)
-                        for k, v in raw_upstream.items()
-                    }
+                    extra_upstream = {str(k): str(v) for k, v in raw_upstream.items()}
                     if (
                         raw_model_name.strip()
                         and clean_model_name
@@ -280,10 +286,12 @@ class NodesRepositoryMixin:
                     ):
                         extra_upstream[clean_model_name] = raw_model_name.strip()
 
-                    clean_models, clean_ctx, upstream_map = normalize_instance_model_catalog(
-                        [str(m) for m in raw_models],
-                        raw_ctx,
-                        extra_upstream,
+                    clean_models, clean_ctx, upstream_map = (
+                        normalize_instance_model_catalog(
+                            [str(m) for m in raw_models],
+                            raw_ctx,
+                            extra_upstream,
+                        )
                     )
 
                     if (
@@ -307,7 +315,9 @@ class NodesRepositoryMixin:
                         updated += 1
 
                 for table_name in ("llm_chat_conversations", "llm_chat_messages"):
-                    await cur.execute(f"SELECT id, model FROM {table_name} WHERE model <> ''")
+                    await cur.execute(
+                        f"SELECT id, model FROM {table_name} WHERE model <> ''"
+                    )
                     for row_id, raw_m in await cur.fetchall():
                         clean_m = sanitize_model_name(str(raw_m))
                         if clean_m != str(raw_m):
@@ -334,14 +344,18 @@ class NodesRepositoryMixin:
                     changed = clean_m != raw_m
 
                     new_req_json = req_json
-                    if isinstance(req_json, dict) and isinstance(req_json.get("model"), str):
+                    if isinstance(req_json, dict) and isinstance(
+                        req_json.get("model"), str
+                    ):
                         clean_rj_m = sanitize_model_name(req_json["model"])
                         if clean_rj_m != req_json["model"]:
                             new_req_json = {**req_json, "model": clean_rj_m}
                             changed = True
 
                     new_resp_json = resp_json
-                    if isinstance(resp_json, dict) and isinstance(resp_json.get("model"), str):
+                    if isinstance(resp_json, dict) and isinstance(
+                        resp_json.get("model"), str
+                    ):
                         clean_rp_m = sanitize_model_name(resp_json["model"])
                         if clean_rp_m != resp_json["model"]:
                             new_resp_json = {**resp_json, "model": clean_rp_m}
@@ -511,12 +525,16 @@ class NodesRepositoryMixin:
         """
         async with self._require_pool().connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute(update_sql, (ttl_seconds, request_id, normalized, owner))
+                await cur.execute(
+                    update_sql, (ttl_seconds, request_id, normalized, owner)
+                )
                 row = await cur.fetchone()
             if row is not None:
                 await conn.commit()
                 return _row_to_lease(row)
-        return await self.acquire_lease(normalized, owner, ttl_seconds, request_id=request_id)
+        return await self.acquire_lease(
+            normalized, owner, ttl_seconds, request_id=request_id
+        )
 
     async def refresh_lease(self, lease_id: UUID, ttl_seconds: int) -> bool:
         """Extend an active lease expiration timestamp."""

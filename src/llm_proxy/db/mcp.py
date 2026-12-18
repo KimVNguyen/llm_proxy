@@ -46,7 +46,9 @@ class McpRepositoryMixin:
         command = payload.command.strip() if payload.command else ""
         args = [str(a) for a in payload.args]
         env_keys = [str(k).strip() for k in payload.env_keys if str(k).strip()]
-        allowed_tools = [str(t).strip() for t in payload.allowed_tools if str(t).strip()]
+        allowed_tools = [
+            str(t).strip() for t in payload.allowed_tools if str(t).strip()
+        ]
 
         async with pool.connection() as conn:
             async with conn.cursor() as cur:

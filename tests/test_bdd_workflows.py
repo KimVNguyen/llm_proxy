@@ -91,18 +91,27 @@ async def test_bdd_operator_onboards_node_instance_wakes_and_handles_lease_guard
         wake = await client.post("/ui/partials/power/gpu-1/wake")
         assert wake.status_code == 200
 
-        blocked = await client.post("/ui/partials/power/gpu-1/shutdown", data={"force": "false"})
+        blocked = await client.post(
+            "/ui/partials/power/gpu-1/shutdown", data={"force": "false"}
+        )
         assert blocked.status_code == 200
         assert "Force Shutdown gpu-1" in blocked.text
 
         # Confirming force shutdown succeeds and records audit trail
-        forced = await client.post("/ui/partials/power/gpu-1/shutdown", data={"force": "true"})
+        forced = await client.post(
+            "/ui/partials/power/gpu-1/shutdown", data={"force": "true"}
+        )
         assert forced.status_code == 200
         assert "Shutdown signal sent to &#39;gpu-1&#39;" in forced.text
 
         events = await fake_db.list_audit_events(limit=20)
         actions = {e.action for e in events}
-        assert {"ui.node.upsert", "ui.instance.upsert", "ui.node.wake", "ui.node.force_shutdown"} <= actions
+        assert {
+            "ui.node.upsert",
+            "ui.instance.upsert",
+            "ui.node.wake",
+            "ui.node.force_shutdown",
+        } <= actions
 
 
 @respx.mock
@@ -134,7 +143,9 @@ async def test_bdd_openai_client_streams_sanitized_models_and_scrubs_upstream_er
         )
     )
     respx.post("http://192.168.1.150:8000/v1/embeddings").mock(
-        side_effect=httpx.ConnectError("Connection refused http://192.168.1.150:8000/v1/embeddings")
+        side_effect=httpx.ConnectError(
+            "Connection refused http://192.168.1.150:8000/v1/embeddings"
+        )
     )
 
     app, client = _app_client(
@@ -144,13 +155,21 @@ async def test_bdd_openai_client_streams_sanitized_models_and_scrubs_upstream_er
         batch_enqueue=fake_batch_enqueue,
     )
     headers = {"Authorization": f"Bearer {TEST_API_KEY}"}
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         ok = await client.post(
             "/v1/chat/completions",
             headers=headers,
-            json={"model": "qwen-32b", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "qwen-32b",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         assert ok.status_code == 200
         assert "Hi!" in ok.text
@@ -170,7 +189,10 @@ async def test_bdd_openai_client_streams_sanitized_models_and_scrubs_upstream_er
         missing = await client.post(
             "/v1/chat/completions",
             headers=headers,
-            json={"model": "unknown-model", "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "unknown-model",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         assert missing.status_code == 404
 
@@ -196,9 +218,13 @@ async def test_bdd_user_chats_edits_regenerates_and_exports_markdown(
     def chat_handler(request: httpx.Request) -> httpx.Response:
         txt = next(replies)
         sse = f'data: {{"choices":[{{"delta":{{"content":{json.dumps(txt)}}}}}]}}\n\ndata: [DONE]\n\n'
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode())
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse.encode()
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=chat_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=chat_handler
+    )
 
     app, client = _app_client(
         settings=test_settings,
@@ -206,7 +232,11 @@ async def test_bdd_user_chats_edits_regenerates_and_exports_markdown(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         sent = await client.post(
@@ -242,7 +272,9 @@ async def test_bdd_user_chats_edits_regenerates_and_exports_markdown(
         assert "First reply" not in md.text
 
         # Expected failure: exporting nonexistent conversation returns 404
-        assert (await client.get("/ui/partials/chat/99999/export?fmt=md")).status_code == 404
+        assert (
+            await client.get("/ui/partials/chat/99999/export?fmt=md")
+        ).status_code == 404
 
 
 @respx.mock
@@ -270,9 +302,13 @@ async def test_bdd_operator_submits_batch_job_handles_failure_and_retries(
         attempt += 1
         if attempt == 1:
             return httpx.Response(500, text="Error at /home/user/model.gguf")
-        return httpx.Response(200, json={"id": "ok", "choices": [{"message": {"content": "Batch done"}}]})
+        return httpx.Response(
+            200, json={"id": "ok", "choices": [{"message": {"content": "Batch done"}}]}
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=upstream_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=upstream_handler
+    )
 
     app, client = _app_client(
         settings=test_settings,
@@ -280,7 +316,11 @@ async def test_bdd_operator_submits_batch_job_handles_failure_and_retries(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         submit = await client.post(
             "/ui/partials/batch/submit",
             data={

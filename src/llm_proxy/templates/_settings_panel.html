@@ -50,6 +50,22 @@
               <span class="muted">Complete turns immediately once Notebook/workspace write or patch tools succeed instead of waiting for an extra LLM confirmation round.</span>
             </span>
           </label>
+          <label class="checkbox-field">
+            <input id="setting-editor-autosave" type="checkbox" checked>
+            <span>
+              <strong>Auto-save editor changes</strong>
+              <br>
+              <span class="muted">Automatically save Notebook sources and notes after a 1.5s pause (paused during Inline Diff review; Ctrl+S always saves immediately).</span>
+            </span>
+          </label>
+          <label class="checkbox-field">
+            <input id="setting-editor-autocomplete" type="checkbox" checked>
+            <span>
+              <strong>Editor autocomplete</strong>
+              <br>
+              <span class="muted">Show inline suggestions and word-based completions while typing in the Monaco editor.</span>
+            </span>
+          </label>
         </section>
       {% endif %}
     </div>

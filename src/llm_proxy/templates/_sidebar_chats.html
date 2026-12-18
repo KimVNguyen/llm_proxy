@@ -1,48 +1,14 @@
-{% macro pencil_icon() %}
-<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <path d="M12 20h9"></path>
-  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
-</svg>
-{% endmacro %}
-{% macro trash_icon() %}
-<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <polyline points="3 6 5 6 21 6"></polyline>
-  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-</svg>
-{% endmacro %}
+{% from "_icons.html" import chevron_icon, notebook_icon, chat_icon, note_icon, file_icon, plus_icon, pencil_icon, trash_icon %}
 <div id="sidebar-chats"
-     class="sidebar-chats"
+     class="sidebar-chats vscode-sidebar-panes"
      {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
-  <details id="sidebar-new-menu" class="sidebar-new-menu">
-    <summary class="new-chat-btn sidebar-new-summary" aria-label="Create new chat or notebook">
-      <span>+ New &#9662;</span>
-    </summary>
-    <div class="sidebar-new-dropdown" role="menu">
-      <button type="button"
-              role="menuitem"
-              class="sidebar-new-item sidebar-new-chat-item"
-              aria-label="New Chat"
-              hx-post="{{ mount_path }}/partials/chat/new"
-              hx-target="#tab-content"
-              hx-push-url="{{ mount_path }}/?tab=chat"
-              hx-disabled-elt="this">New Chat</button>
-      <button type="button"
-              role="menuitem"
-              class="sidebar-new-item new-notebook-btn"
-              aria-label="New Notebook"
-              hx-post="{{ mount_path }}/partials/notebooks/new"
-              hx-target="#tab-content"
-              hx-disabled-elt="this">New Notebook</button>
-    </div>
-  </details>
-
-  {% if conversations or notebooks or chat_query %}
+  <div class="vscode-sidebar-toolbar">
     <input type="search"
            id="sidebar-chat-search"
            name="q"
            value="{{ chat_query or '' }}"
-           class="sidebar-search"
-           placeholder="Search chats &amp; notebooks…"
+           class="sidebar-search vscode-sidebar-search"
+           placeholder="Filter notebooks &amp; chats…"
            aria-label="Filter chats and notebooks"
            hx-get="{{ mount_path }}/partials/chat/sidebar"
            hx-target="#sidebar-chats"
@@ -50,132 +16,364 @@
            hx-sync="this:replace"
            hx-trigger="input changed delay:300ms, search"
            hx-vals='{"active_id": "{{ active_conversation.id if active_conversation else "" }}", "active_notebook_id": "{{ active_notebook.id if active_notebook else "" }}", "limit": "{{ chat_limit or 50 }}"}'>
-  {% endif %}
+    <details id="sidebar-new-menu" class="sidebar-new-menu vscode-new-menu">
+      <summary class="vscode-icon-btn sidebar-new-summary" title="New chat or notebook" aria-label="Create new chat or notebook">
+        {{ plus_icon(15) }}
+      </summary>
+      <div class="sidebar-new-dropdown" role="menu">
+        <button type="button"
+                role="menuitem"
+                class="sidebar-new-item sidebar-new-chat-item"
+                aria-label="New Chat"
+                hx-post="{{ mount_path }}/partials/chat/new"
+                hx-target="#tab-content"
+                hx-push-url="{{ mount_path }}/?tab=chat"
+                hx-disabled-elt="this">{{ chat_icon(14) }}<span>New Chat</span></button>
+        <button type="button"
+                role="menuitem"
+                class="sidebar-new-item new-notebook-btn"
+                aria-label="New Notebook"
+                hx-post="{{ mount_path }}/partials/notebooks/new"
+                hx-target="#tab-content"
+                hx-disabled-elt="this">{{ notebook_icon(14) }}<span>New Notebook</span></button>
+      </div>
+    </details>
+  </div>
 
   {% set is_notebook_view = (active_tab == 'notebooks') or (active_notebook is not none) %}
 
-  {% if notebooks %}
-    <div class="sidebar-section">Notebooks</div>
-    <div class="sidebar-notebook-list">
-      {% for nb in notebooks %}
-        <div class="sidebar-chat-item sidebar-notebook-item {% if is_notebook_view and active_notebook and nb.id == active_notebook.id %}active{% endif %}">
-          <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources"
-             class="sidebar-chat-link sidebar-notebook-link"
-             {% if is_notebook_view and active_notebook and nb.id == active_notebook.id %}aria-current="true"{% endif %}
-             hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=sources"
-             hx-target="#tab-content"
-             hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources">{{ nb.title }}</a>
-          <button type="button"
-                  class="sidebar-chat-rename sidebar-notebook-rename"
-                  title="Rename notebook"
-                  aria-label="Rename notebook: {{ nb.title }}"
-                  data-notebook-id="{{ nb.id }}"
-                  data-notebook-title="{{ nb.title }}">{{ pencil_icon() }}</button>
-          <button type="button"
-                  class="sidebar-chat-del"
-                  title="Delete notebook"
-                  aria-label="Delete notebook: {{ nb.title }}"
-                  hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/delete"
-                  hx-target="#tab-content"
-                  hx-confirm="Delete notebook {{ nb.title }} and all its sources and notes?">{{ trash_icon() }}</button>
-        </div>
-        {% if is_notebook_view and active_notebook and nb.id == active_notebook.id %}
-          <div class="sidebar-notebook-children" role="group" aria-label="{{ nb.title }} sections">
-            <details id="sidebar-notebook-chats-menu"
-                     class="sidebar-notebook-chats-group"
-                     {% if (notebook_view or 'chat') == 'chat' %}open{% endif %}>
-              <summary class="sidebar-notebook-chats-summary {% if (notebook_view or 'chat') == 'chat' %}active{% endif %}"
-                       aria-label="Toggle {{ nb.title }} chats">
-                <span class="sidebar-notebook-chats-caret" aria-hidden="true">&#9656;</span>
-                <span>Chats{% if notebook_conversations %} ({{ notebook_conversations | length }}){% endif %}</span>
-              </summary>
-              <div class="sidebar-notebook-chat-sublist" role="group" aria-label="{{ nb.title }} chats">
-                {% if notebook_conversations %}
-                  {% for conv in notebook_conversations %}
-                    <div class="sidebar-chat-item sidebar-notebook-chat-item {% if (notebook_view or 'chat') == 'chat' and active_conversation and conv.id == active_conversation.id %}active{% endif %}">
-                      <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}"
-                         class="sidebar-chat-link sidebar-notebook-chat-link"
-                         {% if (notebook_view or 'chat') == 'chat' and active_conversation and conv.id == active_conversation.id %}aria-current="page"{% endif %}
-                         hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}"
-                         hx-target="#tab-content"
-                         hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}">{{ conv.title }}</a>
-                      <button type="button"
-                              class="sidebar-chat-rename"
-                              title="Rename chat"
-                              aria-label="Rename chat: {{ conv.title }}"
-                              data-conv-id="{{ conv.id }}"
-                              data-conv-title="{{ conv.title }}">{{ pencil_icon() }}</button>
-                      <button type="button"
-                              class="sidebar-chat-del"
-                              title="Delete chat"
-                              aria-label="Delete chat: {{ conv.title }}"
-                              hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/chats/{{ conv.id }}/delete"
-                              hx-target="#tab-content"
-                              hx-confirm="Delete conversation {{ conv.title }}?">{{ trash_icon() }}</button>
-                    </div>
-                  {% endfor %}
-                {% else %}
-                  <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat"
-                     class="sidebar-chat-link sidebar-notebook-child sidebar-notebook-chat-link {% if (notebook_view or 'chat') == 'chat' %}active{% endif %}"
-                     {% if (notebook_view or 'chat') == 'chat' %}aria-current="page"{% endif %}
-                     hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=chat"
-                     hx-target="#tab-content"
-                     hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat">New Chat</a>
-                {% endif %}
-              </div>
-            </details>
-            <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources"
-               class="sidebar-chat-link sidebar-notebook-child {% if notebook_view == 'sources' %}active{% endif %}"
-               {% if notebook_view == 'sources' %}aria-current="page"{% endif %}
-               hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=sources"
-               hx-target="#tab-content"
-               hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources">Sources ({{ nb.source_count }})</a>
-            <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=notes"
-               class="sidebar-chat-link sidebar-notebook-child {% if notebook_view == 'notes' %}active{% endif %}"
-               {% if notebook_view == 'notes' %}aria-current="page"{% endif %}
-               hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=notes"
-               hx-target="#tab-content"
-               hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=notes">Notes ({{ nb.note_count }})</a>
-          </div>
-        {% endif %}
-      {% endfor %}
-    </div>
-  {% endif %}
-
-  {% if conversations %}
-    <div class="sidebar-section">Recent</div>
-    <div class="sidebar-chat-list">
-      {% for conv in conversations %}
-        <div class="sidebar-chat-item {% if (not is_notebook_view) and active_conversation and conv.id == active_conversation.id %}active{% endif %}">
-          <a href="{{ mount_path }}/?tab=chat&amp;conversation_id={{ conv.id }}"
-             class="sidebar-chat-link"
-             {% if (not is_notebook_view) and active_conversation and conv.id == active_conversation.id %}aria-current="true"{% endif %}
-             hx-get="{{ mount_path }}/partials/chat?conversation_id={{ conv.id }}"
-             hx-target="#tab-content"
-             hx-push-url="{{ mount_path }}/?tab=chat&amp;conversation_id={{ conv.id }}">{{ conv.title }}</a>
-          <button type="button"
-                  class="sidebar-chat-rename"
-                  title="Rename chat"
-                  aria-label="Rename chat: {{ conv.title }}"
-                  data-conv-id="{{ conv.id }}"
-                  data-conv-title="{{ conv.title }}">{{ pencil_icon() }}</button>
-          <button type="button"
-                  class="sidebar-chat-del"
-                  title="Delete chat"
-                  aria-label="Delete chat: {{ conv.title }}"
-                  hx-delete="{{ mount_path }}/partials/chat/{{ conv.id }}"
-                  hx-target="#tab-content"
-                  hx-confirm="Delete conversation {{ conv.title }}?">{{ trash_icon() }}</button>
-        </div>
-      {% endfor %}
-      {% if chat_has_more %}
+  <details id="sidebar-notebooks-section" class="vscode-accordion vscode-accordion-primary" open>
+    <summary class="vscode-accordion-header">
+      <span class="vscode-accordion-title">
+        {{ chevron_icon(12) }}
+        <span>Notebooks</span>
+        {% if notebooks %}<span class="vscode-accordion-count">{{ notebooks | length }}</span>{% endif %}
+      </span>
+      <span class="vscode-accordion-actions">
         <button type="button"
-                class="btn btn-secondary btn-sm"
-                style="margin-top: 6px; width: 100%;"
-                hx-get="{{ mount_path }}/partials/chat/sidebar?limit={{ (chat_limit or 50) + 50 }}&amp;q={{ (chat_query or '') | urlencode }}&amp;active_id={{ active_conversation.id if active_conversation else '' }}&amp;active_notebook_id={{ active_notebook.id if active_notebook else '' }}"
-                hx-target="#sidebar-chats"
-                hx-swap="outerHTML">Load more</button>
+                class="vscode-icon-btn vscode-inline-new-nb"
+                title="New Notebook"
+                aria-label="Create new notebook"
+                hx-post="{{ mount_path }}/partials/notebooks/new"
+                hx-target="#tab-content"
+                hx-disabled-elt="this">{{ plus_icon(14) }}</button>
+      </span>
+    </summary>
+    <div class="vscode-accordion-body">
+      {% if notebooks %}
+        <div class="sidebar-notebook-list vscode-tree-list">
+          {% for nb in notebooks %}
+            {% set is_active_nb = is_notebook_view and active_notebook and nb.id == active_notebook.id %}
+            <div class="sidebar-notebook-accordion{% if is_active_nb %} is-open{% endif %}" data-notebook-accordion="{{ nb.id }}">
+              <div class="sidebar-chat-item sidebar-notebook-item vscode-tree-row {% if is_active_nb %}active{% endif %}">
+                {% if is_active_nb %}
+                  <button type="button"
+                          class="sidebar-notebook-toggle"
+                          data-toggle-notebook-accordion="{{ nb.id }}"
+                          aria-expanded="true"
+                          aria-label="Toggle {{ nb.title }}"
+                          title="Collapse or expand {{ nb.title }}">{{ chevron_icon(11) }}</button>
+                {% else %}
+                  <span class="sidebar-notebook-toggle-static" aria-hidden="true">{{ chevron_icon(11) }}</span>
+                {% endif %}
+                <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}"
+                   class="sidebar-chat-link sidebar-notebook-link vscode-tree-link"
+                   {% if is_active_nb %}aria-current="true"{% endif %}
+                   hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}"
+                   hx-target="#tab-content"
+                   hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}">
+                  {{ notebook_icon(14) }}
+                  <span class="vscode-tree-label">{{ nb.title }}</span>
+                </a>
+                <button type="button"
+                        class="sidebar-chat-rename sidebar-notebook-rename"
+                        title="Rename notebook"
+                        aria-label="Rename notebook: {{ nb.title }}"
+                        data-notebook-id="{{ nb.id }}"
+                        data-notebook-title="{{ nb.title }}">{{ pencil_icon() }}</button>
+                <button type="button"
+                        class="sidebar-chat-del"
+                        title="Delete notebook"
+                        aria-label="Delete notebook: {{ nb.title }}"
+                        hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/delete"
+                        hx-target="#tab-content"
+                        hx-confirm="Delete notebook {{ nb.title }} and all its sources and notes?">{{ trash_icon() }}</button>
+              </div>
+              {% if is_active_nb %}
+              <div class="sidebar-notebook-children vscode-tree-children" role="group" aria-label="{{ nb.title }} sections">
+                <details id="sidebar-notebook-chats-menu"
+                         class="sidebar-notebook-chats-group"
+                         {% if (notebook_view or 'chat') == 'chat' %}open{% endif %}>
+                  <summary class="sidebar-notebook-chats-summary {% if (notebook_view or 'chat') == 'chat' %}active{% endif %}"
+                           aria-label="Toggle {{ nb.title }} chats">
+                    {{ chevron_icon(11) }}
+                    {{ chat_icon(13) }}
+                    <span>Chats{% if notebook_conversations %} ({{ notebook_conversations | length }}){% endif %}</span>
+                  </summary>
+                  <div class="sidebar-notebook-chat-sublist" role="group" aria-label="{{ nb.title }} chats">
+                    {% if notebook_conversations %}
+                      {% for conv in notebook_conversations %}
+                        <div class="sidebar-chat-item sidebar-notebook-chat-item vscode-tree-row {% if (notebook_view or 'chat') == 'chat' and active_conversation and conv.id == active_conversation.id %}active{% endif %}">
+                          <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}"
+                             class="sidebar-chat-link sidebar-notebook-chat-link"
+                             {% if (notebook_view or 'chat') == 'chat' and active_conversation and conv.id == active_conversation.id %}aria-current="page"{% endif %}
+                             hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}"
+                             hx-target="#tab-content"
+                             hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat&amp;conversation_id={{ conv.id }}">
+                            {{ chat_icon(13) }}
+                            <span class="vscode-tree-label">{{ conv.title }}</span>
+                          </a>
+                          <button type="button"
+                                  class="sidebar-chat-rename"
+                                  title="Rename chat"
+                                  aria-label="Rename chat: {{ conv.title }}"
+                                  data-conv-id="{{ conv.id }}"
+                                  data-conv-title="{{ conv.title }}">{{ pencil_icon() }}</button>
+                          <button type="button"
+                                  class="sidebar-chat-del"
+                                  title="Delete chat"
+                                  aria-label="Delete chat: {{ conv.title }}"
+                                  hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/chats/{{ conv.id }}/delete"
+                                  hx-target="#tab-content"
+                                  hx-confirm="Delete conversation {{ conv.title }}?">{{ trash_icon() }}</button>
+                        </div>
+                      {% endfor %}
+                    {% else %}
+                      <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat"
+                         class="sidebar-chat-link sidebar-notebook-child sidebar-notebook-chat-link vscode-tree-link {% if (notebook_view or 'chat') == 'chat' %}active{% endif %}"
+                         {% if (notebook_view or 'chat') == 'chat' %}aria-current="page"{% endif %}
+                         hx-get="{{ mount_path }}/partials/notebooks?notebook_id={{ nb.id }}&amp;view=chat"
+                         hx-target="#tab-content"
+                         hx-push-url="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=chat">
+                        {{ chat_icon(13) }}
+                        <span class="vscode-tree-label">New Chat</span>
+                      </a>
+                    {% endif %}
+                  </div>
+                </details>
+                <details id="sidebar-notebook-sources-menu"
+                         class="sidebar-notebook-chats-group"
+                         open>
+                  <summary class="sidebar-notebook-chats-summary sidebar-tree-folder-summary"
+                           aria-label="Toggle {{ nb.title }} sources">
+                    <span class="sidebar-tree-folder-label">
+                      {{ chevron_icon(11) }}
+                      {{ file_icon("text", 13) }}
+                      <span>Sources ({{ notebook_sources | length if notebook_sources is defined else nb.source_count }})</span>
+                    </span>
+                    <button type="button"
+                            class="vscode-icon-btn sidebar-tree-quick-add"
+                            data-quick-new-source="{{ nb.id }}"
+                            title="New Markdown Source"
+                            aria-label="Create new Markdown source">{{ plus_icon(13) }}</button>
+                  </summary>
+                  <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=sources"
+                     class="sr-only sidebar-notebook-child"
+                     tabindex="-1">Sources ({{ nb.source_count }})</a>
+                  <div class="sidebar-notebook-chat-sublist sidebar-tree-sublist" role="group" aria-label="{{ nb.title }} sources">
+                    <details class="sidebar-add-source-details">
+                      <summary class="sidebar-add-source-summary">+ Upload or paste source</summary>
+                      <form class="stack sidebar-add-source-form"
+                            hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/sources"
+                            hx-encoding="multipart/form-data"
+                            hx-target="#notebook-right-sidebar"
+                            hx-swap="outerHTML">
+                        <input type="text" name="title" placeholder="Title (optional)" aria-label="Source title">
+                        <input type="file" name="file" accept=".md,.markdown,.txt,.rst,.pdf" aria-label="Upload source file">
+                        <textarea name="document_text" rows="2" placeholder="Or paste Markdown/text…" aria-label="Paste source text"></textarea>
+                        <button type="submit" class="btn btn-primary btn-sm">Add Source</button>
+                      </form>
+                    </details>
+                    {% if notebook_sources %}
+                      {% for src in notebook_sources %}
+                        {% set idx_status = src.indexing_status or 'ready' %}
+                        <div class="sidebar-chat-item vscode-tree-row sidebar-tree-source-row" data-source-row-id="{{ src.id }}">
+                          <input type="checkbox"
+                                 class="sidebar-tree-source-check"
+                                 {% if src.enabled %}checked{% endif %}
+                                 aria-label="Include {{ src.title }} in notebook context"
+                                 title="Include in notebook context"
+                                 hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/sources/{{ src.id }}/toggle"
+                                 hx-target="#notebook-right-sidebar"
+                                 hx-swap="outerHTML">
+                          <button type="button"
+                                  class="sidebar-tree-source-btn"
+                                  data-open-source="{{ src.id }}"
+                                  title="Open {{ src.title }} in editor ({{ src.chunk_count }} chunks)">
+                            {{ file_icon(src.source_type, 13) }}
+                            <span class="vscode-tree-label">{{ src.title }}</span>
+                            {% if idx_status in ('pending', 'indexing') %}
+                              <span class="sidebar-tree-status badge-waking" title="Smart indexing in progress">&bull;</span>
+                            {% elif idx_status == 'failed' %}
+                              <span class="sidebar-tree-status badge-sleeping" title="Fallback structural chunks">!</span>
+                            {% endif %}
+                          </button>
+                          <button type="button"
+                                  class="sidebar-chat-rename sidebar-tree-reindex"
+                                  title="Re-run smart indexing for {{ src.title }}"
+                                  aria-label="Reindex {{ src.title }}"
+                                  hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/sources/{{ src.id }}/reindex"
+                                  hx-target="#notebook-right-sidebar"
+                                  hx-swap="outerHTML">&#8635;</button>
+                          <button type="button"
+                                  class="sidebar-chat-del"
+                                  title="Delete source {{ src.title }}"
+                                  aria-label="Delete source: {{ src.title }}"
+                                  hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/sources/{{ src.id }}/delete"
+                                  hx-target="#notebook-right-sidebar"
+                                  hx-swap="outerHTML"
+                                  hx-confirm="Delete source {{ src.title }}?">{{ trash_icon() }}</button>
+                        </div>
+                      {% endfor %}
+                    {% else %}
+                      <p class="vscode-empty-hint">No sources yet.</p>
+                    {% endif %}
+                  </div>
+                </details>
+
+                <details id="sidebar-notebook-notes-menu"
+                         class="sidebar-notebook-chats-group"
+                         open>
+                  <summary class="sidebar-notebook-chats-summary sidebar-tree-folder-summary"
+                           aria-label="Toggle {{ nb.title }} notes">
+                    <span class="sidebar-tree-folder-label">
+                      {{ chevron_icon(11) }}
+                      {{ note_icon(13) }}
+                      <span>Notes ({{ notebook_notes | length if notebook_notes is defined else nb.note_count }})</span>
+                    </span>
+                    <button type="button"
+                            class="vscode-icon-btn sidebar-tree-quick-add"
+                            data-quick-new-note="{{ nb.id }}"
+                            title="New Note"
+                            aria-label="Create new note">{{ plus_icon(13) }}</button>
+                  </summary>
+                  <a href="{{ mount_path }}/?tab=notebooks&amp;notebook_id={{ nb.id }}&amp;view=notes"
+                     class="sr-only sidebar-notebook-child"
+                     tabindex="-1">Notes ({{ nb.note_count }})</a>
+                  <div class="sidebar-notebook-chat-sublist sidebar-tree-sublist" role="group" aria-label="{{ nb.title }} notes">
+                    <details class="sidebar-add-source-details sidebar-add-note-details">
+                      <summary class="sidebar-add-source-summary">+ New note</summary>
+                      <form class="stack sidebar-add-source-form"
+                            hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/notes"
+                            hx-target="#notebook-right-sidebar"
+                            hx-swap="outerHTML">
+                        <input type="text" name="title" placeholder="Note title" aria-label="Note title">
+                        <textarea name="content" rows="2" required placeholder="Write note…" aria-label="Note content"></textarea>
+                        <button type="submit" class="btn btn-primary btn-sm">Add Note</button>
+                      </form>
+                    </details>
+                    {% if notebook_notes %}
+                      {% for note in notebook_notes %}
+                        <div class="sidebar-chat-item vscode-tree-row sidebar-tree-source-row" data-note-row-id="{{ note.id }}">
+                          <button type="button"
+                                  class="sidebar-tree-source-btn"
+                                  data-open-note="{{ note.id }}"
+                                  data-note-title="{{ note.title }}"
+                                  data-note-content="{{ note.content }}"
+                                  title="Open note {{ note.title }} in editor">
+                            {{ note_icon(13) }}
+                            <span class="vscode-tree-label">{{ note.title }}</span>
+                          </button>
+                          <button type="button"
+                                  class="sidebar-chat-del"
+                                  title="Delete note {{ note.title }}"
+                                  aria-label="Delete note: {{ note.title }}"
+                                  hx-post="{{ mount_path }}/partials/notebooks/{{ nb.id }}/notes/{{ note.id }}/delete"
+                                  hx-target="#notebook-right-sidebar"
+                                  hx-swap="outerHTML"
+                                  hx-confirm="Delete note {{ note.title }}?">{{ trash_icon() }}</button>
+                        </div>
+                      {% endfor %}
+                    {% else %}
+                      <p class="vscode-empty-hint">No notes yet.</p>
+                    {% endif %}
+                  </div>
+                </details>
+              </div>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="vscode-empty-hint">No notebooks yet. Click + to create one.</p>
       {% endif %}
     </div>
-  {% endif %}
+  </details>
+
+  <div id="vscode-sidebar-panes-splitter"
+       class="vscode-pane-splitter"
+       role="separator"
+       aria-orientation="horizontal"
+       aria-label="Resize Notebooks and Chats sections"
+       aria-controls="sidebar-notebooks-section sidebar-chats-section"
+       aria-valuemin="15"
+       aria-valuemax="85"
+       aria-valuenow="55"
+       tabindex="0"></div>
+
+  <details id="sidebar-chats-section" class="vscode-accordion vscode-accordion-bottom" open>
+    <summary class="vscode-accordion-header">
+      <span class="vscode-accordion-title">
+        {{ chevron_icon(12) }}
+        <span>Chats</span>
+        {% if conversations %}<span class="vscode-accordion-count">{{ conversations | length }}</span>{% endif %}
+      </span>
+      <span class="vscode-accordion-actions">
+        <button type="button"
+                class="vscode-icon-btn vscode-inline-new-chat"
+                title="New Chat"
+                aria-label="Create new chat"
+                hx-post="{{ mount_path }}/partials/chat/new"
+                hx-target="#tab-content"
+                hx-push-url="{{ mount_path }}/?tab=chat"
+                hx-disabled-elt="this">{{ plus_icon(14) }}</button>
+      </span>
+    </summary>
+    <div class="vscode-accordion-body">
+      {% if conversations %}
+        <div class="sidebar-chat-list vscode-tree-list">
+          {% set grouped_convs = conversation_groups if conversation_groups is defined else [("Chats", conversations)] %}
+          {% for group_label, group_items in grouped_convs %}
+            <div class="sidebar-chat-group-label">{{ group_label }}</div>
+            {% for conv in group_items %}
+              <div class="sidebar-chat-item vscode-tree-row {% if (not is_notebook_view) and active_conversation and conv.id == active_conversation.id %}active{% endif %}">
+                <a href="{{ mount_path }}/?tab=chat&amp;conversation_id={{ conv.id }}"
+                   class="sidebar-chat-link vscode-tree-link"
+                   {% if (not is_notebook_view) and active_conversation and conv.id == active_conversation.id %}aria-current="true"{% endif %}
+                   hx-get="{{ mount_path }}/partials/chat?conversation_id={{ conv.id }}"
+                   hx-target="#tab-content"
+                   hx-push-url="{{ mount_path }}/?tab=chat&amp;conversation_id={{ conv.id }}">
+                  {{ chat_icon(14) }}
+                  <span class="vscode-tree-label">{{ conv.title }}</span>
+                </a>
+                <button type="button"
+                        class="sidebar-chat-rename"
+                        title="Rename chat"
+                        aria-label="Rename chat: {{ conv.title }}"
+                        data-conv-id="{{ conv.id }}"
+                        data-conv-title="{{ conv.title }}">{{ pencil_icon() }}</button>
+                <button type="button"
+                        class="sidebar-chat-del"
+                        title="Delete chat"
+                        aria-label="Delete chat: {{ conv.title }}"
+                        hx-delete="{{ mount_path }}/partials/chat/{{ conv.id }}"
+                        hx-target="#tab-content"
+                        hx-confirm="Delete conversation {{ conv.title }}?">{{ trash_icon() }}</button>
+              </div>
+            {% endfor %}
+          {% endfor %}
+          {% if chat_has_more %}
+            <button type="button"
+                    class="btn btn-secondary btn-sm"
+                    style="margin-top: 6px; width: 100%;"
+                    hx-get="{{ mount_path }}/partials/chat/sidebar?limit={{ (chat_limit or 50) + 50 }}&amp;q={{ (chat_query or '') | urlencode }}&amp;active_id={{ active_conversation.id if active_conversation else '' }}&amp;active_notebook_id={{ active_notebook.id if active_notebook else '' }}"
+                    hx-target="#sidebar-chats"
+                    hx-swap="outerHTML">Load more</button>
+          {% endif %}
+        </div>
+      {% else %}
+        <p class="vscode-empty-hint">No recent chats yet.</p>
+      {% endif %}
+    </div>
+  </details>
 </div>

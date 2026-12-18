@@ -18,7 +18,50 @@
     resizeObserver: null,
     mode: "edit", // "edit" | "diff" | "preview"
     chunksOpen: false,
+    autosaveTimer: null,
+    pendingApproval: null,
+    pendingProposedModel: null,
+    pendingHunkIdx: 0,
   };
+
+  function clearAutosaveTimer() {
+    if (state.autosaveTimer) {
+      window.clearTimeout(state.autosaveTimer);
+      state.autosaveTimer = null;
+    }
+  }
+
+  function syncStatusBar() {
+    var el = document.getElementById("statusbar-editor");
+    if (!el) return;
+    var tab = state.activeId ? state.tabs.get(state.activeId) : null;
+    if (!tab) {
+      el.textContent = "";
+      return;
+    }
+    var pos = state.editor ? state.editor.getPosition() : null;
+    var loc = pos ? "Ln " + pos.lineNumber + ", Col " + pos.column : "";
+    var saveLabel = tab.dirty ? "Unsaved" : "Saved";
+    var parts = [tab.language || "plaintext"];
+    if (loc) parts.push(loc);
+    if (!tab.isNote) parts.push(tab.chunks.length + " chunks");
+    parts.push(saveLabel);
+    el.textContent = parts.join(" \u00b7 ");
+  }
+
+  function scheduleAutoSave(tab) {
+    clearAutosaveTimer();
+    if (!tab || !tab.dirty) return;
+    if (UI.getEditorAutosaveEnabled && !UI.getEditorAutosaveEnabled()) return;
+    if (state.mode === "diff") return;
+    if (tab.conflictContent !== null && tab.conflictContent !== undefined) return;
+    state.autosaveTimer = window.setTimeout(function () {
+      state.autosaveTimer = null;
+      if (state.activeId === tab.id && tab.dirty && state.mode !== "diff") {
+        saveActiveSourceTab();
+      }
+    }, 1500);
+  }
 
   function getMountPath() {
     if (document.body && document.body.dataset && document.body.dataset.mountPath) {
@@ -79,10 +122,10 @@
                 inherit: true,
                 rules: [],
                 colors: {
-                  "editor.background": "#0d1117",
-                  "editorGutter.background": "#0d1117",
-                  "editorLineNumber.foreground": "#64748b",
-                  "editor.lineHighlightBackground": "#161b22",
+                  "editor.background": "#1f1f1f",
+                  "editorGutter.background": "#1f1f1f",
+                  "editorLineNumber.foreground": "#6e7681",
+                  "editor.lineHighlightBackground": "#282828",
                 },
               });
             }
@@ -216,8 +259,13 @@
     if (titleInput && titleInput.value !== tab.title) titleInput.value = tab.title;
     if (langBadge) langBadge.textContent = tab.language || "plaintext";
     if (statusText) {
-      statusText.textContent = tab.dirty ? "Unsaved" : "Saved (" + tab.chunks.length + " chunks)";
+      statusText.textContent = tab.dirty
+        ? "Unsaved"
+        : tab.isNote
+          ? "Saved"
+          : "Saved (" + tab.chunks.length + " chunks)";
     }
+    syncStatusBar();
     if (diffBtn) diffBtn.setAttribute("aria-pressed", state.mode === "diff" ? "true" : "false");
     if (prevBtn) prevBtn.setAttribute("aria-pressed", state.mode === "preview" ? "true" : "false");
     if (chunksBtn) chunksBtn.setAttribute("aria-pressed", state.chunksOpen ? "true" : "false");
@@ -377,8 +425,15 @@
     prevHost.hidden = state.mode !== "preview";
 
     if (state.editor && tab) {
-      state.editor.updateOptions({ readOnly: Boolean(tab.isNote) });
+      state.editor.updateOptions({ readOnly: false });
     }
+
+    var isPendingReview = Boolean(
+      state.pendingApproval &&
+        tab &&
+        String(state.pendingApproval.sourceId) === String(tab.id) &&
+        state.mode === "diff"
+    );
 
     if (state.mode === "preview" && tab) {
       var md = tab.model ? tab.model.getValue() : "";
@@ -392,12 +447,13 @@
         state.diffEditor = window.monaco.editor.createDiffEditor(diffHost, {
           theme: "llm-proxy-vs-dark",
           automaticLayout: false,
-          readOnly: Boolean(tab.isNote),
+          readOnly: isPendingReview,
           originalEditable: false,
           renderSideBySide: false,
         });
         state.diffEditor.onDidUpdateDiff(function () {
           renderHunksBar();
+          renderCopilotReviewBar();
         });
         var modEd = state.diffEditor.getModifiedEditor();
         if (modEd && window.monaco.KeyMod && window.monaco.KeyCode) {
@@ -406,31 +462,144 @@
           });
         }
       } else {
-        state.diffEditor.updateOptions({ readOnly: Boolean(tab.isNote) });
+        state.diffEditor.updateOptions({ readOnly: isPendingReview });
       }
       if (state.diffOriginalModel) {
         state.diffOriginalModel.dispose();
+        state.diffOriginalModel = null;
       }
-      var baseText =
-        tab.conflictContent !== null && tab.conflictContent !== undefined
-          ? tab.conflictContent
-          : tab.savedContent;
-      state.diffOriginalModel = window.monaco.editor.createModel(baseText, tab.language);
-      state.diffEditor.setModel({
-        original: state.diffOriginalModel,
-        modified: tab.model,
-      });
+      if (state.pendingProposedModel) {
+        state.pendingProposedModel.dispose();
+        state.pendingProposedModel = null;
+      }
+      if (isPendingReview) {
+        state.diffOriginalModel = window.monaco.editor.createModel(
+          state.pendingApproval.originalContent || "",
+          tab.language
+        );
+        state.pendingProposedModel = window.monaco.editor.createModel(
+          state.pendingApproval.proposedContent || "",
+          tab.language
+        );
+        state.diffEditor.setModel({
+          original: state.diffOriginalModel,
+          modified: state.pendingProposedModel,
+        });
+      } else {
+        var baseText =
+          tab.conflictContent !== null && tab.conflictContent !== undefined
+            ? tab.conflictContent
+            : tab.savedContent;
+        state.diffOriginalModel = window.monaco.editor.createModel(baseText, tab.language);
+        state.diffEditor.setModel({
+          original: state.diffOriginalModel,
+          modified: tab.model,
+        });
+      }
     }
     renderToolbar();
     renderHunksBar();
+    renderCopilotReviewBar();
     renderChunksDrawer();
     window.requestAnimationFrame(layoutMonaco);
+  }
+
+  function revealPendingHunk(idx) {
+    if (!state.diffEditor) return;
+    var changes = state.diffEditor.getLineChanges() || [];
+    if (!changes.length) return;
+    var clamped = ((idx % changes.length) + changes.length) % changes.length;
+    state.pendingHunkIdx = clamped;
+    var ch = changes[clamped];
+    var targetLine = ch.modifiedStartLineNumber || ch.originalStartLineNumber || 1;
+    var modEd = state.diffEditor.getModifiedEditor();
+    if (modEd) {
+      modEd.revealLineInCenter(targetLine);
+    }
+    var counter = document.getElementById("copilot-editor-hunk-counter");
+    if (counter) {
+      counter.textContent = (clamped + 1) + " of " + changes.length;
+    }
+  }
+
+  function renderCopilotReviewBar() {
+    var bar = document.getElementById("copilot-editor-review-bar");
+    if (!bar) return;
+    var tab = state.activeId ? state.tabs.get(state.activeId) : null;
+    var active = Boolean(
+      state.pendingApproval &&
+        tab &&
+        String(state.pendingApproval.sourceId) === String(tab.id) &&
+        state.mode === "diff"
+    );
+    bar.hidden = !active;
+    if (!active) return;
+    var changes = state.diffEditor ? state.diffEditor.getLineChanges() || [] : [];
+    var counter = document.getElementById("copilot-editor-hunk-counter");
+    if (counter) {
+      var total = Math.max(1, changes.length);
+      var cur = Math.min(state.pendingHunkIdx, total - 1);
+      counter.textContent = (cur + 1) + " of " + total;
+    }
+    if (changes.length && state.pendingHunkIdx === 0) {
+      revealPendingHunk(0);
+    }
+  }
+
+  function openPendingApprovalDiff(approval) {
+    if (!approval || !approval.sourceId) return Promise.resolve();
+    state.pendingApproval = approval;
+    state.pendingHunkIdx = 0;
+    return openSourceTab(approval.sourceId).then(function () {
+      state.mode = "diff";
+      renderStageMode();
+    });
+  }
+
+  function clearPendingApprovalDiff(approvalId) {
+    if (
+      approvalId &&
+      state.pendingApproval &&
+      String(state.pendingApproval.approvalId) !== String(approvalId)
+    ) {
+      return;
+    }
+    state.pendingApproval = null;
+    state.pendingHunkIdx = 0;
+    if (state.pendingProposedModel) {
+      state.pendingProposedModel.dispose();
+      state.pendingProposedModel = null;
+    }
+    var bar = document.getElementById("copilot-editor-review-bar");
+    if (bar) bar.hidden = true;
+    if (state.mode === "diff") {
+      state.mode = "edit";
+      renderStageMode();
+    }
+  }
+
+  function getAutocompleteOptions() {
+    var enabled = UI.getEditorAutocompleteEnabled ? UI.getEditorAutocompleteEnabled() : true;
+    return {
+      quickSuggestions: enabled,
+      suggestOnTriggerCharacters: enabled,
+      wordBasedSuggestions: enabled ? "currentDocument" : "off",
+      acceptSuggestionOnEnter: enabled ? "on" : "off",
+      tabCompletion: enabled ? "on" : "off",
+    };
+  }
+
+  function syncMonacoEditorOptions() {
+    if (state.editor) {
+      state.editor.updateOptions(getAutocompleteOptions());
+    }
   }
 
   function ensureEditorMounted(monaco) {
     var host = document.getElementById("monaco-editor-host");
     if (!host) return null;
     if (!state.editor) {
+      var acOpts = getAutocompleteOptions();
       state.editor = monaco.editor.create(host, {
         theme: "llm-proxy-vs-dark",
         automaticLayout: false,
@@ -440,9 +609,17 @@
         tabSize: 2,
         scrollBeyondLastLine: false,
         renderWhitespace: "selection",
+        quickSuggestions: acOpts.quickSuggestions,
+        suggestOnTriggerCharacters: acOpts.suggestOnTriggerCharacters,
+        wordBasedSuggestions: acOpts.wordBasedSuggestions,
+        acceptSuggestionOnEnter: acOpts.acceptSuggestionOnEnter,
+        tabCompletion: acOpts.tabCompletion,
       });
       state.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, function () {
         saveActiveSourceTab();
+      });
+      state.editor.onDidChangeCursorPosition(function () {
+        syncStatusBar();
       });
       if (!state.resizeObserver && typeof window.ResizeObserver === "function") {
         state.resizeObserver = new window.ResizeObserver(function () {
@@ -520,6 +697,7 @@
           renderTabs();
           renderToolbar();
         }
+        if (nowDirty) scheduleAutoSave(tabObj);
       });
       state.tabs.set(key, tabObj);
       if (state.tabOrder.indexOf(key) === -1) state.tabOrder.push(key);
@@ -557,6 +735,15 @@
     renderTabs();
     if (state.activeId) renderStageMode();
     saveTabLayout();
+  }
+
+  function refreshNotebookSidebar(nbId) {
+    if (!window.htmx || !nbId) return;
+    window.htmx.ajax(
+      "GET",
+      getMountPath() + "/partials/chat/sidebar?active_notebook_id=" + encodeURIComponent(nbId),
+      { target: "#sidebar-chats", swap: "outerHTML" }
+    );
   }
 
   function postSaveSource(nbId, tab, nextTitle, nextContent, keepRemainingModelEdits) {
@@ -613,13 +800,53 @@
         renderTabs();
         renderToolbar();
         renderHunksBar();
-        if (window.htmx) {
-          window.htmx.ajax(
-            "GET",
-            getMountPath() + "/partials/notebooks?notebook_id=" + encodeURIComponent(nbId) + "&view=sources",
-            { target: "#notebook-right-sidebar", select: "#notebook-right-sidebar", swap: "outerHTML" }
-          );
+        refreshNotebookSidebar(nbId);
+      })
+      .catch(function () {
+        if (statusText) statusText.textContent = "Save failed";
+      });
+  }
+
+  function postSaveNote(nbId, tab, nextTitle, nextContent) {
+    var statusText = document.getElementById("notebook-editor-status-text");
+    if (statusText) statusText.textContent = "Saving\u2026";
+    var saveUrl =
+      getMountPath() +
+      "/notebooks/" +
+      encodeURIComponent(nbId) +
+      "/notes/" +
+      encodeURIComponent(tab.noteId) +
+      "/save";
+    return window
+      .fetch(saveUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "HX-Request": "true",
+        },
+        body: JSON.stringify({
+          title: nextTitle,
+          content: nextContent,
+        }),
+      })
+      .then(function (resp) {
+        return resp.json().then(function (data) {
+          return { status: resp.status, data: data };
+        });
+      })
+      .then(function (res) {
+        if (res.status >= 400) {
+          if (statusText) {
+            statusText.textContent = (res.data && res.data.detail) || "Save failed";
+          }
+          return;
         }
+        tab.title = (res.data && res.data.title) || nextTitle;
+        tab.savedContent = nextContent;
+        tab.dirty = false;
+        renderTabs();
+        renderToolbar();
+        refreshNotebookSidebar(nbId);
       })
       .catch(function () {
         if (statusText) statusText.textContent = "Save failed";
@@ -627,13 +854,17 @@
   }
 
   function saveActiveSourceTab() {
+    clearAutosaveTimer();
     var panel = document.getElementById("notebooks-panel");
     var tab = state.activeId ? state.tabs.get(state.activeId) : null;
-    if (!panel || !tab || !tab.model || tab.isNote) return Promise.resolve();
+    if (!panel || !tab || !tab.model) return Promise.resolve();
     var nbId = panel.dataset.notebookId;
     var titleInput = document.getElementById("notebook-editor-title-input");
     var nextTitle = titleInput ? titleInput.value.trim() : tab.title;
     if (!nextTitle) nextTitle = tab.title;
+    if (tab.isNote) {
+      return postSaveNote(nbId, tab, nextTitle, tab.model.getValue());
+    }
     return postSaveSource(nbId, tab, nextTitle, tab.model.getValue(), false);
   }
 
@@ -682,8 +913,9 @@
         return;
       }
       var model = monaco.editor.createModel(content || "", "markdown");
-      state.tabs.set(key, {
+      var noteTab = {
         id: key,
+        noteId: String(noteId),
         isNote: true,
         title: title || "Note",
         language: "markdown",
@@ -695,7 +927,17 @@
         chunks: [],
         conflictContent: null,
         conflictSha256: null,
+      };
+      model.onDidChangeContent(function () {
+        var nowDirty = model.getValue() !== noteTab.savedContent;
+        if (nowDirty !== noteTab.dirty) {
+          noteTab.dirty = nowDirty;
+          renderTabs();
+          renderToolbar();
+        }
+        if (nowDirty) scheduleAutoSave(noteTab);
       });
+      state.tabs.set(key, noteTab);
       if (state.tabOrder.indexOf(key) === -1) state.tabOrder.push(key);
       activateSourceTab(key);
     });
@@ -766,6 +1008,8 @@
     state.notebookId = null;
     state.mode = "edit";
     state.chunksOpen = false;
+    clearAutosaveTimer();
+    syncStatusBar();
   }
 
   function initNotebookMonacoWorkbench() {
@@ -870,6 +1114,35 @@
       });
     }
 
+    var keepReviewBtn = document.getElementById("copilot-editor-keep-btn");
+    if (keepReviewBtn) {
+      keepReviewBtn.addEventListener("click", function () {
+        if (state.pendingApproval && typeof state.pendingApproval.onDecision === "function") {
+          state.pendingApproval.onDecision(true);
+        }
+      });
+    }
+    var undoReviewBtn = document.getElementById("copilot-editor-undo-btn");
+    if (undoReviewBtn) {
+      undoReviewBtn.addEventListener("click", function () {
+        if (state.pendingApproval && typeof state.pendingApproval.onDecision === "function") {
+          state.pendingApproval.onDecision(false);
+        }
+      });
+    }
+    var prevHunkBtn = document.getElementById("copilot-editor-prev-hunk-btn");
+    if (prevHunkBtn) {
+      prevHunkBtn.addEventListener("click", function () {
+        revealPendingHunk(state.pendingHunkIdx - 1);
+      });
+    }
+    var nextHunkBtn = document.getElementById("copilot-editor-next-hunk-btn");
+    if (nextHunkBtn) {
+      nextHunkBtn.addEventListener("click", function () {
+        revealPendingHunk(state.pendingHunkIdx + 1);
+      });
+    }
+
     // Restore previously open tabs for this notebook if their sources still exist
     var saved = loadTabLayout(nbId);
     if (saved && saved.order && saved.order.length) {
@@ -893,6 +1166,62 @@
   document.addEventListener("click", function (e) {
     var target = e.target;
     if (!(target instanceof Element)) return;
+    var quickBtn = target.closest("[data-quick-new-source]");
+    if (quickBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      var qNbId = quickBtn.getAttribute("data-quick-new-source");
+      if (!qNbId) return;
+      var quickTitle = window.prompt("New source filename:", "notes.md");
+      if (quickTitle === null) return;
+      var cleaned = quickTitle.trim() || "untitled.md";
+      window
+        .fetch(getMountPath() + "/notebooks/" + encodeURIComponent(qNbId) + "/sources/quick", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "HX-Request": "true" },
+          body: JSON.stringify({ title: cleaned }),
+        })
+        .then(function (r) {
+          if (!r.ok) throw new Error("Failed to create source");
+          return r.json();
+        })
+        .then(function (created) {
+          refreshNotebookSidebar(qNbId);
+          if (created && created.id) {
+            openSourceTab(created.id);
+          }
+        })
+        .catch(function () {});
+      return;
+    }
+    var quickNoteBtn = target.closest("[data-quick-new-note]");
+    if (quickNoteBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      var qnNbId = quickNoteBtn.getAttribute("data-quick-new-note");
+      if (!qnNbId) return;
+      var quickNoteTitle = window.prompt("New note title:", "Untitled Note");
+      if (quickNoteTitle === null) return;
+      var cleanedNoteTitle = quickNoteTitle.trim() || "Untitled Note";
+      window
+        .fetch(getMountPath() + "/notebooks/" + encodeURIComponent(qnNbId) + "/notes/quick", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "HX-Request": "true" },
+          body: JSON.stringify({ title: cleanedNoteTitle }),
+        })
+        .then(function (r) {
+          if (!r.ok) throw new Error("Failed to create note");
+          return r.json();
+        })
+        .then(function (created) {
+          refreshNotebookSidebar(qnNbId);
+          if (created && created.id) {
+            openNoteTab(created.id, created.title || cleanedNoteTitle, created.content || "");
+          }
+        })
+        .catch(function () {});
+      return;
+    }
     var openBtn = target.closest("[data-open-source]");
     if (openBtn) {
       var sid = openBtn.getAttribute("data-open-source");
@@ -926,6 +1255,9 @@
   UI.closeSourceTab = closeSourceTab;
   UI.saveActiveSourceTab = saveActiveSourceTab;
   UI.handleExternalSourceUpdates = handleExternalSourceUpdates;
+  UI.openPendingApprovalDiff = openPendingApprovalDiff;
+  UI.clearPendingApprovalDiff = clearPendingApprovalDiff;
   UI.disposeNotebookMonaco = disposeNotebookMonaco;
   UI.initNotebookMonacoWorkbench = initNotebookMonacoWorkbench;
+  UI.syncMonacoEditorOptions = syncMonacoEditorOptions;
 })();

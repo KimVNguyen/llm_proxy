@@ -25,7 +25,9 @@ def _client(
         batch_enqueue_fn=batch_enqueue,
         mount_ui_app=False,
     )
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
 
 
 async def test_sessions_lifecycle_wake_heartbeat_list_and_release(
@@ -48,7 +50,9 @@ async def test_sessions_lifecycle_wake_heartbeat_list_and_release(
         batch_enqueue=fake_batch_enqueue,
     ) as client:
         # Auth enforcement
-        assert (await client.post("/api/sessions", json={"owner": "harnass"})).status_code == 401
+        assert (
+            await client.post("/api/sessions", json={"owner": "harnass"})
+        ).status_code == 401
         assert (await client.get("/api/sessions")).status_code == 401
 
         # Create session -> wakes node & acquires lease
@@ -82,14 +86,18 @@ async def test_sessions_lifecycle_wake_heartbeat_list_and_release(
         assert hb.json()["expires_at"] != body["expires_at"]
 
         # Delete session -> releases lease cleanly
-        deleted = await client.delete(f"/api/sessions/{session_id}", headers=auth_headers)
+        deleted = await client.delete(
+            f"/api/sessions/{session_id}", headers=auth_headers
+        )
         assert deleted.status_code == 204
         assert await fake_db.count_active_leases("gpu-1") == 0
 
         # Unknown / already deleted session -> 404
         missing_id = uuid4()
         assert (
-            await client.post(f"/api/sessions/{missing_id}/heartbeat", headers=auth_headers)
+            await client.post(
+                f"/api/sessions/{missing_id}/heartbeat", headers=auth_headers
+            )
         ).status_code == 404
         assert (
             await client.delete(f"/api/sessions/{session_id}", headers=auth_headers)
@@ -113,7 +121,9 @@ async def test_sessions_error_cases_unconfigured_missing_and_boot_timeout(
         batch_enqueue=fake_batch_enqueue,
     ) as client:
         assert (
-            await client.post("/api/sessions", headers=auth_headers, json={"owner": "harnass"})
+            await client.post(
+                "/api/sessions", headers=auth_headers, json={"owner": "harnass"}
+            )
         ).status_code == 503
 
     fake_power_manager.wake_error = NodeBootTimeoutError("boot timed out")

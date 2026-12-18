@@ -116,12 +116,16 @@ async def build_notebooks_context(
         active_conv = nb_convs[0]
 
     nb_messages, sidebar_ctx = await asyncio.gather(
-        db.list_chat_messages(active_conv.id) if active_conv else asyncio.sleep(0, result=[]),
+        db.list_chat_messages(active_conv.id)
+        if active_conv
+        else asyncio.sleep(0, result=[]),
         build_sidebar_context(
             db,
             active_notebook=active_nb,
             active_conversation=active_conv,
             notebook_conversations=nb_convs,
+            notebook_sources=sources,
+            notebook_notes=notes,
             all_notebooks=notebooks,
         ),
     )
@@ -177,7 +181,9 @@ def register_notebooks_routes(
             message=message,
         )
         ctx["oob"] = oob
-        resp = templates.TemplateResponse(request=request, name="_notebooks_panel.html", context=ctx)
+        resp = templates.TemplateResponse(
+            request=request, name="_notebooks_panel.html", context=ctx
+        )
         if push_url:
             resp.headers["HX-Push-Url"] = push_url
         return resp
@@ -199,11 +205,19 @@ def register_notebooks_routes(
         )
         if active_nb is None:
             return await _render_panel(request, error=error or "Notebook not found.")
+        sidebar_ctx = await build_sidebar_context(
+            db,
+            active_notebook=active_nb,
+            notebook_sources=sources,
+            notebook_notes=notes,
+        )
         return templates.TemplateResponse(
             request=request,
             name="_notebook_right_sidebar.html",
             context={
                 "mount_path": mount_path,
+                "active_tab": "notebooks",
+                **sidebar_ctx,
                 "active_notebook": active_nb,
                 "notebook_sources": sources,
                 "notebook_notes": notes,
@@ -211,6 +225,8 @@ def register_notebooks_routes(
                 "right_tab": resolved_tab,
                 "notebook_error": error,
                 "notebook_message": message,
+                "oob_sidebar": True,
+                "oob": True,
             },
         )
 
@@ -238,8 +254,12 @@ def register_notebooks_routes(
             push_url=push_url,
         )
 
-    @router.post("/partials/notebooks/{notebook_id}/chats/new", response_class=HTMLResponse)
-    async def new_notebook_chat_partial(notebook_id: int, request: Request) -> HTMLResponse:
+    @router.post(
+        "/partials/notebooks/{notebook_id}/chats/new", response_class=HTMLResponse
+    )
+    async def new_notebook_chat_partial(
+        notebook_id: int, request: Request
+    ) -> HTMLResponse:
         """Create a new blank conversation scoped inside the given Notebook."""
         nb = await db.get_notebook(notebook_id)
         if nb is None:
@@ -316,8 +336,12 @@ def register_notebooks_routes(
             settings=settings,
         )
         ctx["oob"] = True
-        resp = templates.TemplateResponse(request=request, name="_chat_panel.html", context=ctx)
-        resp.headers["HX-Push-Url"] = f"{mount_path}/?tab=chat&conversation_id={conversation_id}"
+        resp = templates.TemplateResponse(
+            request=request, name="_chat_panel.html", context=ctx
+        )
+        resp.headers["HX-Push-Url"] = (
+            f"{mount_path}/?tab=chat&conversation_id={conversation_id}"
+        )
         return resp
 
     @router.post(
@@ -378,7 +402,9 @@ def register_notebooks_routes(
             return await _render_panel(
                 request,
                 notebook_id=notebook_id,
-                error=public_error_message(exc, fallback="Could not save chat as source."),
+                error=public_error_message(
+                    exc, fallback="Could not save chat as source."
+                ),
             )
         await maybe_enqueue_notebook_index(
             request.app.state,
@@ -441,7 +467,9 @@ def register_notebooks_routes(
             push_url=f"{mount_path}/?tab=notebooks&notebook_id={saved.id}",
         )
 
-    @router.post("/partials/notebooks/{notebook_id}/rename", response_class=HTMLResponse)
+    @router.post(
+        "/partials/notebooks/{notebook_id}/rename", response_class=HTMLResponse
+    )
     async def rename_notebook_partial(
         request: Request,
         notebook_id: int,
@@ -449,13 +477,17 @@ def register_notebooks_routes(
     ) -> HTMLResponse:
         existing = await db.get_notebook(notebook_id)
         if existing is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found")
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found"
+            )
         cleaned_title = title.strip()[:120]
         updated = existing
         if cleaned_title:
             maybe = await db.update_notebook(
                 notebook_id,
-                NotebookUpsertRequest(title=cleaned_title, description=existing.description),
+                NotebookUpsertRequest(
+                    title=cleaned_title, description=existing.description
+                ),
             )
             if maybe is not None:
                 updated = maybe
@@ -471,8 +503,12 @@ def register_notebooks_routes(
             },
         )
 
-    @router.post("/partials/notebooks/{notebook_id}/delete", response_class=HTMLResponse)
-    async def delete_notebook_partial(notebook_id: int, request: Request) -> HTMLResponse:
+    @router.post(
+        "/partials/notebooks/{notebook_id}/delete", response_class=HTMLResponse
+    )
+    async def delete_notebook_partial(
+        notebook_id: int, request: Request
+    ) -> HTMLResponse:
         deleted = await db.delete_notebook(notebook_id)
         if not deleted:
             return await _render_panel(request, error="Notebook not found.")
@@ -494,15 +530,22 @@ def register_notebooks_routes(
             push_url=next_url,
         )
 
-    @router.post("/partials/notebooks/{notebook_id}/sources", response_class=HTMLResponse)
-    async def add_notebook_source_partial(notebook_id: int, request: Request) -> HTMLResponse:
+    @router.post(
+        "/partials/notebooks/{notebook_id}/sources", response_class=HTMLResponse
+    )
+    async def add_notebook_source_partial(
+        notebook_id: int, request: Request
+    ) -> HTMLResponse:
         form = await request.form()
         title = str(form.get("title", "")).strip()
         pasted = str(form.get("document_text", "")).strip()
         upload = form.get("file")
 
         try:
-            if isinstance(upload, StarletteUploadFile) and (upload.filename or "").strip():
+            if (
+                isinstance(upload, StarletteUploadFile)
+                and (upload.filename or "").strip()
+            ):
                 raw_bytes = await upload.read(5 * 1024 * 1024 + 1)
                 filename = upload.filename or ""
             else:
@@ -552,10 +595,17 @@ def register_notebooks_routes(
         current = await db.get_notebook_source(notebook_id, source_id)
         if current is None:
             return await _render_right_sidebar(
-                request, notebook_id=notebook_id, view="sources", error="Source not found."
+                request,
+                notebook_id=notebook_id,
+                view="sources",
+                error="Source not found.",
             )
-        await db.set_notebook_source_enabled(notebook_id, source_id, not current.enabled)
-        return await _render_right_sidebar(request, notebook_id=notebook_id, view="sources")
+        await db.set_notebook_source_enabled(
+            notebook_id, source_id, not current.enabled
+        )
+        return await _render_right_sidebar(
+            request, notebook_id=notebook_id, view="sources"
+        )
 
     @router.get(
         "/partials/notebooks/{notebook_id}/sources/{source_id}",
@@ -573,6 +623,12 @@ def register_notebooks_routes(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Source not found"
             )
         chunks = await db.list_notebook_chunks(notebook_id, source_id=source_id)
+        count_fn = getattr(db, "count_notebook_source_embeddings", None)
+        if count_fn is not None:
+            total_chunks, embedded_count = await count_fn(notebook_id, source_id)
+        else:
+            total_chunks = len(chunks)
+            embedded_count = sum(1 for ch in chunks if ch.embedding)
         return templates.TemplateResponse(
             request=request,
             name="_notebook_source_viewer.html",
@@ -580,6 +636,8 @@ def register_notebooks_routes(
                 "mount_path": mount_path,
                 "source": source,
                 "chunks": chunks,
+                "total_chunks": total_chunks,
+                "embedded_count": embedded_count,
             },
         )
 
@@ -615,7 +673,10 @@ def register_notebooks_routes(
             )
         if result is None:
             return await _render_right_sidebar(
-                request, notebook_id=notebook_id, view="sources", error="Source not found."
+                request,
+                notebook_id=notebook_id,
+                view="sources",
+                error="Source not found.",
             )
         updated = result.source
         return await _render_right_sidebar(
@@ -687,7 +748,9 @@ def register_notebooks_routes(
                 if raw_body.get("content") is not None
                 else None
             )
-            expected_sha256 = str(raw_body.get("expected_sha256", "") or "").strip() or None
+            expected_sha256 = (
+                str(raw_body.get("expected_sha256", "") or "").strip() or None
+            )
         else:
             form = await request.form()
             title = str(form.get("title", "")).strip() or None
@@ -749,6 +812,163 @@ def register_notebooks_routes(
             }
         )
 
+    @router.post("/notebooks/{notebook_id}/sources/quick")
+    async def quick_create_notebook_source_json(
+        notebook_id: int,
+        request: Request,
+    ) -> JSONResponse:
+        """Create a blank Markdown source in one click and return JSON for immediate Monaco editing."""
+        nb = await db.get_notebook(notebook_id)
+        if nb is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found"
+            )
+        ctype = (request.headers.get("content-type") or "").lower()
+        title = "untitled.md"
+        if "application/json" in ctype:
+            raw_body = await request.json()
+            if isinstance(raw_body, dict) and raw_body.get("title"):
+                title = str(raw_body["title"]).strip() or "untitled.md"
+        heading = title.rsplit(".", 1)[0] if "." in title else title
+        initial_content = f"# {heading}\n\n"
+        try:
+            source = await ingest_source_to_notebook(
+                db,
+                notebook_id,
+                title=title,
+                raw_bytes=initial_content.encode("utf-8"),
+                filename=title,
+            )
+        except (ValueError, NotebookNotFoundError, LLMProxyError) as exc:
+            return JSONResponse(
+                {"detail": _clean_validation_error(exc)},
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        await maybe_enqueue_notebook_index(
+            request.app.state,
+            db,
+            settings,
+            notebook_id=notebook_id,
+            source_id=source.id,
+        )
+        await db.record_audit_event(
+            actor=actor_from_request(request),
+            action="notebook.source.quick_create",
+            target=f"{notebook_id}:{source.id}",
+            detail=f"chunks={source.chunk_count}",
+        )
+        return JSONResponse(
+            {
+                "id": source.id,
+                "notebook_id": source.notebook_id,
+                "title": source.title,
+                "source_type": source.source_type,
+                "language": resolve_editor_language(source.source_type),
+                "content": source.content,
+                "content_sha256": source.content_sha256,
+            }
+        )
+
+    @router.post("/notebooks/{notebook_id}/notes/quick")
+    async def quick_create_notebook_note_json(
+        notebook_id: int,
+        request: Request,
+    ) -> JSONResponse:
+        """Create a Markdown note in one click and return JSON for immediate Monaco editing."""
+        nb = await db.get_notebook(notebook_id)
+        if nb is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found"
+            )
+        ctype = (request.headers.get("content-type") or "").lower()
+        title = "Untitled Note"
+        custom_content: str | None = None
+        if "application/json" in ctype:
+            raw_body = await request.json()
+            if isinstance(raw_body, dict):
+                if raw_body.get("title"):
+                    title = str(raw_body["title"]).strip()[:120] or "Untitled Note"
+                if raw_body.get("content") is not None:
+                    custom_content = str(raw_body["content"]).strip()
+        initial_content = custom_content or f"# {title}\n\n"
+        try:
+            saved = await db.add_notebook_note(
+                notebook_id,
+                NotebookNoteCreateRequest(
+                    title=title,
+                    content=initial_content,
+                    note_type="note",
+                ),
+            )
+        except (ValueError, ValidationError, NotebookNotFoundError) as exc:
+            return JSONResponse(
+                {"detail": _clean_validation_error(exc)},
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        await db.record_audit_event(
+            actor=actor_from_request(request),
+            action="notebook.note.quick_create",
+            target=f"{notebook_id}:{saved.id}",
+        )
+        return JSONResponse(
+            {
+                "id": saved.id,
+                "notebook_id": saved.notebook_id,
+                "title": saved.title,
+                "note_type": saved.note_type,
+                "content": saved.content,
+            }
+        )
+
+    @router.post("/notebooks/{notebook_id}/notes/{note_id}/save")
+    async def save_notebook_note_json(
+        notebook_id: int,
+        note_id: int,
+        request: Request,
+    ) -> JSONResponse:
+        """Save Note edits from Monaco directly to the database."""
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            raw_body = await request.json()
+            if not isinstance(raw_body, dict):
+                return JSONResponse(
+                    {"detail": "Invalid JSON payload."},
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                )
+            title = str(raw_body.get("title", "")).strip() or None
+            content_raw = raw_body.get("content")
+            content = str(content_raw) if content_raw is not None else None
+        else:
+            form = await request.form()
+            title = str(form.get("title", "")).strip() or None
+            content_raw = form.get("content")
+            content = str(content_raw) if content_raw is not None else None
+
+        if content is not None and not content.strip():
+            return JSONResponse(
+                {"detail": "Note content cannot be empty."},
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        updated = await db.update_notebook_note(
+            notebook_id,
+            note_id,
+            title=title,
+            content=content,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Note not found"
+            )
+        return JSONResponse(
+            {
+                "id": updated.id,
+                "notebook_id": updated.notebook_id,
+                "title": updated.title,
+                "note_type": updated.note_type,
+                "content": updated.content,
+            }
+        )
+
     @router.post(
         "/partials/notebooks/{notebook_id}/sources/{source_id}/reindex",
         response_class=HTMLResponse,
@@ -762,7 +982,10 @@ def register_notebooks_routes(
         existing = await db.get_notebook_source(notebook_id, source_id)
         if existing is None:
             return await _render_right_sidebar(
-                request, notebook_id=notebook_id, view="sources", error="Source not found."
+                request,
+                notebook_id=notebook_id,
+                view="sources",
+                error="Source not found.",
             )
         enqueued = await maybe_enqueue_notebook_index(
             request.app.state,
@@ -772,6 +995,8 @@ def register_notebooks_routes(
             source_id=source_id,
             force=True,
         )
+        if request.query_params.get("viewer") == "1":
+            return await view_notebook_source_partial(notebook_id, source_id, request)
         msg = (
             f"Queued smart indexing for '{existing.title}'."
             if enqueued
@@ -797,19 +1022,26 @@ def register_notebooks_routes(
         deleted = await db.delete_notebook_source(notebook_id, source_id)
         if not deleted:
             return await _render_right_sidebar(
-                request, notebook_id=notebook_id, view="sources", error="Source not found."
+                request,
+                notebook_id=notebook_id,
+                view="sources",
+                error="Source not found.",
             )
         return await _render_right_sidebar(
             request, notebook_id=notebook_id, view="sources", message="Removed source."
         )
 
     @router.post("/partials/notebooks/{notebook_id}/notes", response_class=HTMLResponse)
-    async def create_notebook_note_partial(notebook_id: int, request: Request) -> HTMLResponse:
+    async def create_notebook_note_partial(
+        notebook_id: int, request: Request
+    ) -> HTMLResponse:
         form = await request.form()
         title = str(form.get("title", "")).strip() or "Pinned Note"
         content = str(form.get("content", "")).strip()
         try:
-            payload = NotebookNoteCreateRequest(title=title, content=content, note_type="note")
+            payload = NotebookNoteCreateRequest(
+                title=title, content=content, note_type="note"
+            )
             saved = await db.add_notebook_note(notebook_id, payload)
         except (ValueError, ValidationError, NotebookNotFoundError) as exc:
             return await _render_right_sidebar(
@@ -829,7 +1061,9 @@ def register_notebooks_routes(
         "/partials/notebooks/{notebook_id}/notes/generate",
         response_class=HTMLResponse,
     )
-    async def generate_notebook_note_partial(notebook_id: int, request: Request) -> HTMLResponse:
+    async def generate_notebook_note_partial(
+        notebook_id: int, request: Request
+    ) -> HTMLResponse:
         form = await request.form()
         raw_type = str(form.get("note_type", "summary")).strip().lower()
         model = str(form.get("model", "")).strip()
@@ -853,7 +1087,9 @@ def register_notebooks_routes(
         client = (
             app_http
             if app_http is not None
-            else build_upstream_client(settings, timeout=httpx.Timeout(120.0, connect=10.0))
+            else build_upstream_client(
+                settings, timeout=httpx.Timeout(120.0, connect=10.0)
+            )
         )
         stack = AsyncExitStack()
         try:
@@ -910,7 +1146,11 @@ def register_notebooks_routes(
                 )
             data = resp.json()
             choices = data.get("choices", []) if isinstance(data, dict) else []
-            msg = choices[0].get("message", {}) if choices and isinstance(choices[0], dict) else {}
+            msg = (
+                choices[0].get("message", {})
+                if choices and isinstance(choices[0], dict)
+                else {}
+            )
             generated_text = str(msg.get("content", "")).strip()
             if not generated_text:
                 return await _render_right_sidebar(
@@ -928,14 +1168,25 @@ def register_notebooks_routes(
                 ),
             )
             return await _render_right_sidebar(
-                request, notebook_id=notebook_id, view="notes", message=f"Generated {note_title}."
+                request,
+                notebook_id=notebook_id,
+                view="notes",
+                message=f"Generated {note_title}.",
             )
-        except (httpx.HTTPError, LLMProxyError, ValueError, RuntimeError, OSError) as exc:
+        except (
+            httpx.HTTPError,
+            LLMProxyError,
+            ValueError,
+            RuntimeError,
+            OSError,
+        ) as exc:
             return await _render_right_sidebar(
                 request,
                 notebook_id=notebook_id,
                 view="notes",
-                error=public_error_message(exc, fallback="Failed to generate notebook note."),
+                error=public_error_message(
+                    exc, fallback="Failed to generate notebook note."
+                ),
             )
         finally:
             await stack.aclose()
@@ -978,7 +1229,10 @@ def register_notebooks_routes(
             return await _render_panel(request, error="Notebook not found.")
         if msg is None:
             return await _render_right_sidebar(
-                request, notebook_id=notebook_id, view="notes", error="Message not found."
+                request,
+                notebook_id=notebook_id,
+                view="notes",
+                error="Message not found.",
             )
         conv = await db.get_conversation(msg.conversation_id)
         if conv is None or conv.notebook_id != notebook_id:
@@ -996,7 +1250,11 @@ def register_notebooks_routes(
                 error="Message content is empty.",
             )
         first_line = next(
-            (ln.strip().lstrip("#*_ ").rstrip("*_ ").strip() for ln in msg.content.splitlines() if ln.strip()),
+            (
+                ln.strip().lstrip("#*_ ").rstrip("*_ ").strip()
+                for ln in msg.content.splitlines()
+                if ln.strip()
+            ),
             "",
         )
         note_title = (first_line[:80] or "Saved Note").strip()

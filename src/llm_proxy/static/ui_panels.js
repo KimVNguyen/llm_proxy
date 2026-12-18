@@ -9,6 +9,8 @@
     (document.body && document.body.dataset.defaultBroadcastIp) || "192.168.1.255";
   var CTRL_ENTER_SEND_KEY = "llm_proxy_ctrl_enter_to_send";
   var FAST_WRITE_KEY = "llm_proxy_fast_write_finish";
+  var EDITOR_AUTOSAVE_KEY = "llm_proxy_editor_autosave";
+  var EDITOR_AUTOCOMPLETE_KEY = "llm_proxy_editor_autocomplete";
 
   function getCtrlEnterToSendEnabled() {
     try {
@@ -26,6 +28,22 @@
     }
   }
 
+  function getEditorAutosaveEnabled() {
+    try {
+      return window.localStorage.getItem(EDITOR_AUTOSAVE_KEY) !== "0";
+    } catch (err) {
+      return true;
+    }
+  }
+
+  function getEditorAutocompleteEnabled() {
+    try {
+      return window.localStorage.getItem(EDITOR_AUTOCOMPLETE_KEY) !== "0";
+    } catch (err) {
+      return true;
+    }
+  }
+
   function syncGeneralSettingsUI() {
     var ctrlEnterEnabled = getCtrlEnterToSendEnabled();
     var ctrlCb = document.getElementById("setting-ctrl-enter-to-send");
@@ -38,6 +56,10 @@
     });
     var fastCb = document.getElementById("setting-fast-write-finish");
     if (fastCb instanceof HTMLInputElement) fastCb.checked = getFastWriteFinishEnabled();
+    var autoCb = document.getElementById("setting-editor-autosave");
+    if (autoCb instanceof HTMLInputElement) autoCb.checked = getEditorAutosaveEnabled();
+    var acCb = document.getElementById("setting-editor-autocomplete");
+    if (acCb instanceof HTMLInputElement) acCb.checked = getEditorAutocompleteEnabled();
   }
 
   /* ---- Notebook Collapsible Right Sidebar (Sources & Notes) ---- */
@@ -76,6 +98,11 @@
   var autoCollapsedNotebook = false;
 
   function syncNotebookSidebarAutoCollapse(editorOpen) {
+    // In VS Code workbench mode, Sources & Notes live directly in the left Explorer tree,
+    // so keep the Explorer sidebar open when opening editor tabs.
+    if (document.body && document.body.classList.contains("vscode-workbench")) {
+      return;
+    }
     var panel = document.getElementById("notebooks-panel");
     if (panel && editorOpen && window.innerWidth >= 900) {
       if (!autoCollapsedNotebook) {
@@ -164,7 +191,11 @@
       expSplit.addEventListener("pointerdown", function (e) {
         if (window.innerWidth < 900) return;
         e.preventDefault();
+        if (expSplit.setPointerCapture) {
+          try { expSplit.setPointerCapture(e.pointerId); } catch (err) {}
+        }
         expSplit.classList.add("dragging");
+        document.body.classList.add("resizing-col");
         var startX = e.clientX;
         var drawer = document.getElementById("notebook-right-sidebar");
         var startW = drawer ? drawer.getBoundingClientRect().width : 280;
@@ -173,11 +204,17 @@
         }
         function onUp() {
           expSplit.classList.remove("dragging");
+          document.body.classList.remove("resizing-col");
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
         }
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+      expSplit.addEventListener("dblclick", function () {
+        setExplorerWidth(280);
       });
       expSplit.addEventListener("keydown", function (e) {
         var drawer = document.getElementById("notebook-right-sidebar");
@@ -197,7 +234,11 @@
       chatSplit.addEventListener("pointerdown", function (e) {
         if (window.innerWidth < 900) return;
         e.preventDefault();
+        if (chatSplit.setPointerCapture) {
+          try { chatSplit.setPointerCapture(e.pointerId); } catch (err) {}
+        }
         chatSplit.classList.add("dragging");
+        document.body.classList.add("resizing-col");
         var startX = e.clientX;
         var chatPane = document.getElementById("notebook-chat-pane");
         var startW = chatPane ? chatPane.getBoundingClientRect().width : 420;
@@ -206,11 +247,17 @@
         }
         function onUp() {
           chatSplit.classList.remove("dragging");
+          document.body.classList.remove("resizing-col");
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
         }
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+      chatSplit.addEventListener("dblclick", function () {
+        setChatWidth(420);
       });
       chatSplit.addEventListener("keydown", function (e) {
         var chatPane = document.getElementById("notebook-chat-pane");
@@ -315,6 +362,25 @@
         // Ignore storage errors in private browsing modes.
       }
       syncGeneralSettingsUI();
+      return;
+    }
+    if (target instanceof HTMLInputElement && target.id === "setting-editor-autosave") {
+      try {
+        window.localStorage.setItem(EDITOR_AUTOSAVE_KEY, target.checked ? "1" : "0");
+      } catch (err) {
+        // Ignore storage errors in private browsing modes.
+      }
+      syncGeneralSettingsUI();
+      return;
+    }
+    if (target instanceof HTMLInputElement && target.id === "setting-editor-autocomplete") {
+      try {
+        window.localStorage.setItem(EDITOR_AUTOCOMPLETE_KEY, target.checked ? "1" : "0");
+      } catch (err) {
+        // Ignore storage errors in private browsing modes.
+      }
+      syncGeneralSettingsUI();
+      if (UI.syncMonacoEditorOptions) UI.syncMonacoEditorOptions();
     }
   });
 
@@ -442,6 +508,8 @@
 
   UI.getCtrlEnterToSendEnabled = getCtrlEnterToSendEnabled;
   UI.getFastWriteFinishEnabled = getFastWriteFinishEnabled;
+  UI.getEditorAutosaveEnabled = getEditorAutosaveEnabled;
+  UI.getEditorAutocompleteEnabled = getEditorAutocompleteEnabled;
   UI.syncGeneralSettingsUI = syncGeneralSettingsUI;
   UI.syncNotebookRightSidebar = syncNotebookRightSidebar;
   UI.syncNotebookSplitters = syncNotebookSplitters;

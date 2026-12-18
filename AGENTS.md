@@ -10,8 +10,9 @@ Follow this workflow, engineering discipline, and verification standard for ever
    - Inspect the repository layout, package manifests/lockfiles (`pyproject.toml`, `uv.lock`, `package.json`, etc.), existing patterns, and relevant tests before proposing changes.
    - **Do not trust training data for library APIs or syntax:** Always validate code, signatures, and configuration patterns against the **exact dependency versions** defined in the project's package/lock files (via official current docs/examples or inspecting the installed package directly).
    - Never assume file paths, symbol names, APIs, or configs—verify them directly in the codebase.
-2. **Develop the plan first:**
-   - Define scope, module boundaries, data/API contracts, edge cases, failure modes, and acceptance criteria before writing implementation code.
+2. **Develop the plan first (Pre-Implementation Design & PRR Consultation):**
+   - Consult the **Architecture & Production Readiness Review (PRR) Team** (Section 5) during design/planning *before* writing implementation code for any new feature or architectural change.
+   - Define scope, module boundaries, data/API contracts, security/SSRF/injection boundaries, operational bounds, edge cases, failure modes, and acceptance criteria.
    - Ask for clarification when requirements are ambiguous or involve breaking schema/API changes.
 3. **Write unit tests first:**
    - Author deterministic unit tests covering expected behavior, boundary conditions, and error paths before implementing the feature.
@@ -70,7 +71,46 @@ Before marking a feature or task complete:
 - [ ] Unit, integration, smoke, and E2E tests pass after the **final** edit.
 - [ ] New features and runtime/configuration changes are rebuilt and deployed to the active environment, and service health is verified before completion.
 - [ ] Inline docstrings, architecture diagrams, feature instructions, and `CHANGELOG.md` are updated for the change.
-- [ ] Full architectural review completed (maintainability, DRY, security, edge cases, usability/accessibility, and test coverage) with all **High** and **Medium** findings remediated.
+- [ ] Full architectural & PRR review completed across all applicable Section 5 workstreams (including pre-implementation design consultation and post-implementation verification) with all **Critical**, **High**, and **Medium** findings remediated.
 - [ ] Linters and security/secret scans pass with zero issues.
 - [ ] No tests or validation gates were weakened or bypassed.
 - [ ] Final summary cites only directly observed file paths, symbols, and command outputs.
+
+---
+
+## 5. Architecture & Production Readiness Review (PRR) Team
+
+Before implementing any new feature (during **Section 1, Step 2**) and before final sign-off (**Section 4**), evaluate the design and implementation as if each workstream is performed independently by a **Senior-level Architect** in that role:
+
+1. **Senior DRY & Maintainability Architect:**
+   - Eliminate duplication across API routes, UI/HTMX handlers, services, DB queries, frontend JS, and templates.
+   - Prevent god files/functions, deep nesting, tight coupling, leaky abstractions, dead/shadowed code, and missing docstrings/typing.
+2. **Senior Data Architect:**
+   - Review schema design, normalization, foreign keys, constraints, and index coverage (including vector/full-text indexes).
+   - Enforce safe, versioned/idempotent migrations with rollback paths, avoid DML-in-DDL or schema drift, prevent N+1 queries and lock/pool contention, and define retention/archival/PII deletion policies.
+3. **Senior Security & Privacy Architect:**
+   - Verify authentication, authorization, constant-time secret checks, secure-by-default bindings, CSRF, CORS, strict CSP (`script-src 'self'`), and security headers.
+   - Audit SQL parameterization, shell/SSH/subprocess safety, path traversal, XSS, SSRF/network boundaries, cryptography/key rotation, client error scrubbing, and container/host isolation.
+4. **Senior AI / Agentic Safety & Prompt Injection Architect:**
+   - Audit indirect prompt injection surfaces (fetched URLs, uploaded documents, RAG chunks, MCP/tool outputs).
+   - Enforce tool-call argument validation, destructive-action approval gates, workspace/terminal blast-radius controls, token/loop/recursion budgets, and PII/secret redaction before upstream LLM calls or logging.
+5. **Senior Operational, Reliability & Performance Architect:**
+   - Verify startup/shutdown lifecycle, graceful draining of active streams/tasks, connection pool sizing, timeouts, retries, circuit breakers, and worker durability (DLQ, idempotency, stale-job recovery).
+   - Audit multi-worker/horizontal scalability (no unshared per-process state), resource bounds (queues, buffers, caches, no blocking sync I/O on async loops), observability (`/readyz`, structured JSON logs, correlation IDs, metrics, alerts), and Chaos/FMEA/DR readiness (RPO/RTO, backup/restore).
+6. **Senior Capacity, Load & FinOps / Efficiency Architect:**
+   - Assess concurrency saturation points, backpressure behavior, sustained-load memory/FD stability, and compute/GPU wake-vs-idle or token/context-window efficiency.
+7. **Senior Workflow, CI/CD & Release Engineering Architect:**
+   - Verify CI/CD triggers, automated PR/release gates, lint/format/typecheck enforcement, lockfile hygiene, configuration parity (`.env.example`, `config.py`, Compose, `README.md`), zero-downtime deployment/rollback, and `CHANGELOG.md` / runbooks.
+8. **Senior API Contracts & Backward Compatibility Architect:**
+   - Ensure OpenAI API compatibility, uniform error envelopes, consistent HTTP status codes, bounded pagination, API versioning, and backward-compatible schema/env/CLI contracts.
+9. **Senior Accessibility (WCAG 2.1 AA) & Frontend Performance Architect:**
+   - Audit semantic HTML, heading hierarchy, keyboard navigation, `:focus-visible`, ARIA roles/live regions during streaming updates, `44px` touch targets, `prefers-reduced-motion`, and frontend asset/bundle delivery.
+10. **Senior Supply Chain, Licensing & Compliance Architect:**
+    - Check dependency vulnerability scans, container base image version/digest pinning, SBOM readiness, OSS license compatibility (including vendored assets), and audit-trail completeness.
+11. **Senior Test Coverage & Verification Architect:**
+    - Identify unit, real-DB integration, smoke, and browser E2E/A11Y coverage gaps; prevent fake-vs-real divergence; ensure proper pytest markers (never silently skipped in CI), deterministic assertions, static type checking, and JS lint/test gates.
+
+### Mandatory PRR Evidence & Output Standard
+
+- **Evidence-Only Policy:** Inspect actual files and run verification commands before making claims. Every finding must cite **Severity** (`Critical` | `High` | `Medium` | `Low`), **Location** (file path, line range, symbol), **Evidence**, and **Remediation**.
+- **Audit Deliverable:** Executive Verdict (`GO` | `CONDITIONAL GO` | `NO-GO`) with scorecard, P0 Blockers, Detailed Findings by Workstream, and Prioritized Remediation Roadmap (`P0` -> `P1` -> `P2` -> `P3`).

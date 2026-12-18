@@ -39,10 +39,13 @@ async def test_smoke_app_startup_health_and_primary_routes(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-    ) as client:
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client,
+    ):
         health = await client.get("/healthz")
         assert health.status_code == 200
         assert health.json() == {"status": "ok"}
@@ -68,7 +71,11 @@ async def test_smoke_app_startup_health_and_primary_routes(
             "/v1/models",
         ):
             resp = await client.get(path, headers=auth_headers)
-            assert resp.status_code == 200, f"Expected 200 for {path}, got {resp.status_code}"
+            assert resp.status_code == 200, (
+                f"Expected 200 for {path}, got {resp.status_code}"
+            )
 
         # Expected failure: unknown route returns 404
-        assert (await client.get("/nonexistent-smoke-route", headers=auth_headers)).status_code == 404
+        assert (
+            await client.get("/nonexistent-smoke-route", headers=auth_headers)
+        ).status_code == 404

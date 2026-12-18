@@ -24,7 +24,9 @@ def _client(
         batch_enqueue_fn=batch_enqueue,
         mount_ui_app=False,
     )
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
 
 
 async def test_healthz_is_public_and_api_requires_bearer_auth(
@@ -50,7 +52,9 @@ async def test_healthz_is_public_and_api_requires_bearer_auth(
             await client.get("/api/nodes", headers={"Authorization": "Basic abc"})
         ).status_code == 401
         assert (
-            await client.get("/api/nodes", headers={"Authorization": "Bearer wrong-token"})
+            await client.get(
+                "/api/nodes", headers={"Authorization": "Bearer wrong-token"}
+            )
         ).status_code == 401
 
         ok = await client.get("/api/nodes", headers=auth_headers)
@@ -84,7 +88,10 @@ async def test_put_node_explicit_mac_override_and_arp_discovery(
         data = explicit.json()
         assert data["node_name"] == "gpu-main"
         assert data["mac_address"] == "11:22:33:44:55:66"
-        assert ("192.168.1.160", "11-22-33-44-55-66") in fake_power_manager.resolve_calls
+        assert (
+            "192.168.1.160",
+            "11-22-33-44-55-66",
+        ) in fake_power_manager.resolve_calls
 
         fake_power_manager.resolved_mac = "aa:11:bb:22:cc:33"
         auto = await client.put(
@@ -192,7 +199,10 @@ async def test_manual_wake_and_node_status_routes(
 ) -> None:
     """POST /wake and GET /status expose node power, health, and lease state."""
     fake_db.nodes["gpu-1"] = fake_db.nodes["gpu-1"].model_copy(
-        update={"last_activity_at": utcnow() - timedelta(seconds=100), "idle_seconds": 900}
+        update={
+            "last_activity_at": utcnow() - timedelta(seconds=100),
+            "idle_seconds": 900,
+        }
     )
     fake_power_manager.online = False
     fake_power_manager.healthy = False
@@ -222,8 +232,12 @@ async def test_manual_wake_and_node_status_routes(
         assert busy_status.json()["active_leases"] == 1
         assert busy_status.json()["seconds_until_idle_shutdown"] is None
 
-        assert (await client.post("/api/nodes/missing/wake", headers=auth_headers)).status_code == 404
-        assert (await client.get("/api/nodes/missing/status", headers=auth_headers)).status_code == 404
+        assert (
+            await client.post("/api/nodes/missing/wake", headers=auth_headers)
+        ).status_code == 404
+        assert (
+            await client.get("/api/nodes/missing/status", headers=auth_headers)
+        ).status_code == 404
 
         fake_power_manager.wake_error = NodeBootTimeoutError("timed out")
         timeout_resp = await client.post("/api/nodes/gpu-1/wake", headers=auth_headers)
@@ -265,7 +279,9 @@ async def test_node_status_checks_child_instances_when_node_url_blank(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     ) as client:
-        no_enabled = await client.get("/api/nodes/gpu-node-1/status", headers=auth_headers)
+        no_enabled = await client.get(
+            "/api/nodes/gpu-node-1/status", headers=auth_headers
+        )
         assert no_enabled.status_code == 200
         assert no_enabled.json()["llm_healthy"] is False
 
@@ -277,7 +293,9 @@ async def test_node_status_checks_child_instances_when_node_url_blank(
                 enabled=True,
             ),
         )
-        with_enabled = await client.get("/api/nodes/gpu-node-1/status", headers=auth_headers)
+        with_enabled = await client.get(
+            "/api/nodes/gpu-node-1/status", headers=auth_headers
+        )
         assert with_enabled.status_code == 200
         assert with_enabled.json()["llm_healthy"] is True
 
@@ -353,7 +371,9 @@ async def test_node_and_instance_validation_rejects_ssrf_and_flag_injection(
             )
             assert inst_resp.status_code == 422
 
-    loopback_settings = test_settings.model_copy(update={"allow_loopback_upstreams": True})
+    loopback_settings = test_settings.model_copy(
+        update={"allow_loopback_upstreams": True}
+    )
     async with _client(
         settings=loopback_settings,
         db=fake_db,
@@ -413,14 +433,18 @@ async def test_instances_api_full_crud_and_error_paths(
         assert listed_all.status_code == 200
         assert any(i["instance_name"] == "vllm-main" for i in listed_all.json())
 
-        listed_filtered = await client.get("/api/instances?node_name=gpu-1", headers=auth_headers)
+        listed_filtered = await client.get(
+            "/api/instances?node_name=gpu-1", headers=auth_headers
+        )
         assert listed_filtered.status_code == 200
         assert [i["instance_name"] for i in listed_filtered.json()] == ["vllm-main"]
 
         fetched = await client.get("/api/instances/vllm-main", headers=auth_headers)
         assert fetched.status_code == 200
         assert fetched.json()["model_name"] == "qwen-32b"
-        assert (await client.get("/api/instances/missing", headers=auth_headers)).status_code == 404
+        assert (
+            await client.get("/api/instances/missing", headers=auth_headers)
+        ).status_code == 404
 
         updated = await client.put(
             "/api/instances/vllm-main",
@@ -452,7 +476,9 @@ async def test_instances_api_full_crud_and_error_paths(
         assert cleared.json()["has_api_key"] is False
         assert await fake_db.get_instance_api_key("vllm-main") == ""
 
-        synced = await client.post("/api/instances/vllm-main/sync", headers=auth_headers)
+        synced = await client.post(
+            "/api/instances/vllm-main/sync", headers=auth_headers
+        )
         assert synced.status_code == 200
         assert "synced" in synced.json()
         assert (
@@ -461,7 +487,9 @@ async def test_instances_api_full_crud_and_error_paths(
 
         deleted = await client.delete("/api/instances/vllm-main", headers=auth_headers)
         assert deleted.status_code == 204
-        assert (await client.get("/api/instances/vllm-main", headers=auth_headers)).status_code == 404
+        assert (
+            await client.get("/api/instances/vllm-main", headers=auth_headers)
+        ).status_code == 404
         assert (
             await client.delete("/api/instances/vllm-main", headers=auth_headers)
         ).status_code == 404

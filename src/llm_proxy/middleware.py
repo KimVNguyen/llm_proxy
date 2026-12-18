@@ -50,14 +50,19 @@ class SecurityHeadersMiddleware:
                 for key, value in _STATIC_HEADERS.items():
                     if key not in headers:
                         headers[key] = value
-                if path not in _CSP_EXEMPT_PATHS and "content-security-policy" not in headers:
+                if (
+                    path not in _CSP_EXEMPT_PATHS
+                    and "content-security-policy" not in headers
+                ):
                     headers["content-security-policy"] = CONTENT_SECURITY_POLICY
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
 
 
-async def _send_json(send: Send, status: int, body: dict[str, Any], extra: dict[str, str]) -> None:
+async def _send_json(
+    send: Send, status: int, body: dict[str, Any], extra: dict[str, str]
+) -> None:
     payload = json.dumps(body).encode("utf-8")
     headers = [
         (b"content-type", b"application/json"),
@@ -137,7 +142,12 @@ class BodySizeLimitMiddleware:
         await _send_json(
             send,
             413,
-            {"error": {"message": f"Request body exceeds {limit} bytes", "type": "invalid_request_error"}},
+            {
+                "error": {
+                    "message": f"Request body exceeds {limit} bytes",
+                    "type": "invalid_request_error",
+                }
+            },
             {"connection": "close"},
         )
 
@@ -193,7 +203,9 @@ class RateLimitMiddleware:
         return (1.0 - tokens) / rate
 
     def _prune(self, now: float) -> None:
-        stale = [key for key, (_tokens, last) in self._buckets.items() if now - last > 300.0]
+        stale = [
+            key for key, (_tokens, last) in self._buckets.items() if now - last > 300.0
+        ]
         for key in stale:
             del self._buckets[key]
 
@@ -211,7 +223,12 @@ class RateLimitMiddleware:
                 await _send_json(
                     send,
                     429,
-                    {"error": {"message": "Rate limit exceeded", "type": "rate_limit_error"}},
+                    {
+                        "error": {
+                            "message": "Rate limit exceeded",
+                            "type": "rate_limit_error",
+                        }
+                    },
                     {"retry-after": retry_after},
                 )
                 return

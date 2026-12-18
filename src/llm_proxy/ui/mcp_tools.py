@@ -51,7 +51,9 @@ async def build_openai_tools_for_servers(
     if not unique_names:
         return tools, registry
 
-    server_records = await asyncio.gather(*(db.get_mcp_server(name) for name in unique_names))
+    server_records = await asyncio.gather(
+        *(db.get_mcp_server(name) for name in unique_names)
+    )
     enabled_servers = [s for s in server_records if s is not None and s.enabled]
     if not enabled_servers:
         return tools, registry
@@ -61,7 +63,9 @@ async def build_openai_tools_for_servers(
             return ""
         return await db.get_mcp_server_api_key(srv.server_name)
 
-    api_keys = await asyncio.gather(*(_get_key_if_configured(srv) for srv in enabled_servers))
+    api_keys = await asyncio.gather(
+        *(_get_key_if_configured(srv) for srv in enabled_servers)
+    )
 
     for server, api_key in zip(enabled_servers, api_keys, strict=True):
         for tool in server.cached_tools:
@@ -120,7 +124,11 @@ class ToolCallAccumulator:
 
     def finalize(self) -> list[dict[str, Any]]:
         """Return accumulated tool calls ordered by stream index."""
-        return [self._calls[idx] for idx in sorted(self._calls) if self._calls[idx]["function"]["name"]]
+        return [
+            self._calls[idx]
+            for idx in sorted(self._calls)
+            if self._calls[idx]["function"]["name"]
+        ]
 
 
 async def _execute_single_tool_call(
@@ -130,7 +138,8 @@ async def _execute_single_tool_call(
     http_client: httpx.AsyncClient,
     settings: Settings,
     builtin_map: dict[str, Callable[[dict[str, Any]], Awaitable[str]]],
-    approval_fn: Callable[[str, dict[str, Any]], Awaitable[bool | tuple[bool, str]]] | None,
+    approval_fn: Callable[[str, dict[str, Any]], Awaitable[bool | tuple[bool, str]]]
+    | None,
     prevalidate_fn: Callable[[str, dict[str, Any]], Awaitable[str | None]] | None,
     on_tool_start: Callable[[str], Awaitable[None]] | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -163,7 +172,9 @@ async def _execute_single_tool_call(
         if prevalidate_fn is not None and namespaced in _APPROVAL_REQUIRED_TOOLS:
             pre_err = await prevalidate_fn(namespaced, parsed_args)
             if pre_err:
-                clean_pre_err = sanitize_error_text(pre_err) or "Tool validation failed."
+                clean_pre_err = (
+                    sanitize_error_text(pre_err) or "Tool validation failed."
+                )
                 return (
                     {"role": "tool", "tool_call_id": call_id, "content": clean_pre_err},
                     {
@@ -244,9 +255,12 @@ async def execute_tool_calls(
     *,
     http_client: httpx.AsyncClient,
     settings: Settings,
-    builtin_handlers: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] | None = None,
-    approval_fn: Callable[[str, dict[str, Any]], Awaitable[bool | tuple[bool, str]]] | None = None,
-    prevalidate_fn: Callable[[str, dict[str, Any]], Awaitable[str | None]] | None = None,
+    builtin_handlers: dict[str, Callable[[dict[str, Any]], Awaitable[str]]]
+    | None = None,
+    approval_fn: Callable[[str, dict[str, Any]], Awaitable[bool | tuple[bool, str]]]
+    | None = None,
+    prevalidate_fn: Callable[[str, dict[str, Any]], Awaitable[str | None]]
+    | None = None,
     on_tool_start: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Execute tool calls concurrently across contiguous read-only built-ins and return FIFO results."""

@@ -71,6 +71,94 @@
     }
   }
 
+  var pendingSourceApprovals = new Map();
+
+  function renderCopilotReviewTray() {
+    var tray = document.getElementById("copilot-review-tray");
+    if (!tray) return;
+    var entries = Array.from(pendingSourceApprovals.values());
+    if (!entries.length) {
+      tray.hidden = true;
+      return;
+    }
+    tray.hidden = false;
+    var totalAdd = 0;
+    var totalDel = 0;
+    entries.forEach(function (item) {
+      totalAdd += Number(item.additions || 0);
+      totalDel += Number(item.deletions || 0);
+    });
+
+    var summary = document.getElementById("copilot-review-summary");
+    if (summary) {
+      summary.textContent = "";
+      var label = document.createElement("span");
+      label.textContent =
+        entries.length + (entries.length === 1 ? " file changed " : " files changed ");
+      summary.appendChild(label);
+      var addSpan = document.createElement("span");
+      addSpan.className = "copilot-diff-add";
+      addSpan.textContent = "+" + totalAdd;
+      summary.appendChild(addSpan);
+      summary.appendChild(document.createTextNode(" "));
+      var delSpan = document.createElement("span");
+      delSpan.className = "copilot-diff-del";
+      delSpan.textContent = "-" + totalDel;
+      summary.appendChild(delSpan);
+    }
+
+    var filesList = document.getElementById("copilot-review-files");
+    if (filesList) {
+      filesList.textContent = "";
+      entries.forEach(function (item) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "copilot-review-file-btn";
+        var nameSpan = document.createElement("span");
+        nameSpan.className = "copilot-review-file-name";
+        nameSpan.textContent = item.sourceTitle || "Source";
+        var statsSpan = document.createElement("span");
+        statsSpan.className = "copilot-review-file-stats";
+        var aSpan = document.createElement("span");
+        aSpan.className = "copilot-diff-add";
+        aSpan.textContent = "+" + Number(item.additions || 0);
+        var dSpan = document.createElement("span");
+        dSpan.className = "copilot-diff-del";
+        dSpan.textContent = "-" + Number(item.deletions || 0);
+        statsSpan.appendChild(aSpan);
+        statsSpan.appendChild(document.createTextNode(" "));
+        statsSpan.appendChild(dSpan);
+        btn.appendChild(nameSpan);
+        btn.appendChild(statsSpan);
+        btn.addEventListener("click", function () {
+          if (typeof UI.openPendingApprovalDiff === "function") {
+            UI.openPendingApprovalDiff(item);
+          }
+        });
+        filesList.appendChild(btn);
+      });
+    }
+
+    var keepAllBtn = document.getElementById("copilot-tray-keep-btn");
+    if (keepAllBtn && !keepAllBtn.dataset.boundCopilot) {
+      keepAllBtn.dataset.boundCopilot = "1";
+      keepAllBtn.addEventListener("click", function () {
+        Array.from(pendingSourceApprovals.values()).forEach(function (item) {
+          if (typeof item.onDecision === "function") item.onDecision(true);
+        });
+      });
+    }
+    var undoAllBtn = document.getElementById("copilot-tray-undo-btn");
+    if (undoAllBtn && !undoAllBtn.dataset.boundCopilot) {
+      undoAllBtn.dataset.boundCopilot = "1";
+      undoAllBtn.addEventListener("click", function () {
+        Array.from(pendingSourceApprovals.values()).forEach(function (item) {
+          if (typeof item.onDecision === "function") item.onDecision(false);
+        });
+      });
+    }
+  }
+
   function renderApprovalCard(assistantTurn, payload, ctx) {
     var wrap = assistantTurn && (assistantTurn.wrap || (assistantTurn.prose && assistantTurn.prose.parentElement));
     if (!wrap || !payload) return;
@@ -80,34 +168,61 @@
       var existing = wrap.querySelector('.chat-approval-card[data-approval-id="' + aid + '"]');
       if (existing) existing.remove();
     }
+
+    var isSourceInlineDiff = Boolean(
+      payload.source_id && payload.proposed_content !== undefined && payload.proposed_content !== null
+    );
+    var additions = Number(payload.additions || 0);
+    var deletions = Number(payload.deletions || 0);
+    var sourceTitle = String(payload.source_title || payload.name || "Source");
+
     var card = document.createElement("div");
-    card.className = "chat-approval-card";
+    card.className = isSourceInlineDiff
+      ? "chat-approval-card chat-approval-card-compact"
+      : "chat-approval-card";
     if (aid) card.setAttribute("data-approval-id", aid);
+
     var title = document.createElement("div");
     title.className = "chat-approval-title";
-    title.textContent = "Approve tool: " + (payload.name || "tool");
-    var pre = document.createElement("pre");
-    pre.className = "chat-approval-preview";
-    var previewText = String(payload.preview || "");
-    if (payload.is_diff && previewText) {
-      previewText.split("\n").forEach(function (dline) {
-        var row = document.createElement("div");
-        row.className = "diff-line";
-        if (dline.indexOf("+++") === 0 || dline.indexOf("---") === 0 || dline.indexOf("@@") === 0) {
-          row.className += " diff-hunk";
-        } else if (dline.indexOf("+") === 0) {
-          row.className += " diff-add";
-        } else if (dline.indexOf("-") === 0) {
-          row.className += " diff-del";
-        }
-        row.textContent = dline;
-        pre.appendChild(row);
-      });
+    if (isSourceInlineDiff) {
+      var editLabel = document.createElement("span");
+      editLabel.textContent = "Edited " + sourceTitle + " ";
+      title.appendChild(editLabel);
+      var aEl = document.createElement("span");
+      aEl.className = "copilot-diff-add";
+      aEl.textContent = "+" + additions;
+      title.appendChild(aEl);
+      title.appendChild(document.createTextNode(" "));
+      var dEl = document.createElement("span");
+      dEl.className = "copilot-diff-del";
+      dEl.textContent = "-" + deletions;
+      title.appendChild(dEl);
+      card.appendChild(title);
     } else {
-      pre.textContent = previewText;
+      title.textContent = "Approve tool: " + (payload.name || "tool");
+      var pre = document.createElement("pre");
+      pre.className = "chat-approval-preview";
+      var previewText = String(payload.preview || "");
+      if (payload.is_diff && previewText) {
+        previewText.split("\n").forEach(function (dline) {
+          var row = document.createElement("div");
+          row.className = "diff-line";
+          if (dline.indexOf("+++") === 0 || dline.indexOf("---") === 0 || dline.indexOf("@@") === 0) {
+            row.className += " diff-hunk";
+          } else if (dline.indexOf("+") === 0) {
+            row.className += " diff-add";
+          } else if (dline.indexOf("-") === 0) {
+            row.className += " diff-del";
+          }
+          row.textContent = dline;
+          pre.appendChild(row);
+        });
+      } else {
+        pre.textContent = previewText;
+      }
+      card.appendChild(title);
+      if (payload.preview) card.appendChild(pre);
     }
-    card.appendChild(title);
-    if (payload.preview) card.appendChild(pre);
 
     var statusVal = String(payload.status || "pending");
     var btnRow = document.createElement("div");
@@ -121,8 +236,8 @@
           : (statusVal === "feedback" ? "badge-waking" : "badge-sleeping"));
       staticBadge.textContent =
         statusVal === "approved"
-          ? "Approved"
-          : (statusVal === "feedback" ? "Feedback sent" : "Denied");
+          ? (isSourceInlineDiff ? "Kept" : "Approved")
+          : (statusVal === "feedback" ? "Feedback sent" : (isSourceInlineDiff ? "Undone" : "Denied"));
       btnRow.appendChild(staticBadge);
       if (statusVal === "feedback" && payload.feedback) {
         var noteEl = document.createElement("span");
@@ -140,7 +255,9 @@
     var fbInput = document.createElement("input");
     fbInput.type = "text";
     fbInput.className = "chat-approval-feedback-input";
-    fbInput.placeholder = "Ask a question or request changes before approving…";
+    fbInput.placeholder = isSourceInlineDiff
+      ? "Request changes to this edit…"
+      : "Ask a question or request changes before approving…";
     fbInput.setAttribute("aria-label", "Revision feedback for tool approval");
     fbWrap.appendChild(fbInput);
     card.appendChild(fbWrap);
@@ -148,22 +265,47 @@
     var approveBtn = document.createElement("button");
     approveBtn.type = "button";
     approveBtn.className = "btn btn-primary btn-sm";
-    approveBtn.textContent = "Approve";
+    approveBtn.textContent = isSourceInlineDiff ? "Keep" : "Approve";
     var fbBtn = document.createElement("button");
     fbBtn.type = "button";
     fbBtn.className = "btn btn-secondary btn-sm";
     fbBtn.textContent = "Send Feedback";
     var denyBtn = document.createElement("button");
     denyBtn.type = "button";
-    denyBtn.className = "btn btn-danger btn-sm";
-    denyBtn.textContent = "Deny";
+    denyBtn.className = isSourceInlineDiff ? "btn btn-secondary btn-sm" : "btn btn-danger btn-sm";
+    denyBtn.textContent = isSourceInlineDiff ? "Undo" : "Deny";
+
+    if (isSourceInlineDiff) {
+      var viewDiffBtn = document.createElement("button");
+      viewDiffBtn.type = "button";
+      viewDiffBtn.className = "btn btn-ghost btn-sm";
+      viewDiffBtn.textContent = "View Diff";
+      viewDiffBtn.addEventListener("click", function () {
+        var entry = pendingSourceApprovals.get(aid);
+        if (entry && typeof UI.openPendingApprovalDiff === "function") {
+          UI.openPendingApprovalDiff(entry);
+        }
+      });
+      btnRow.appendChild(viewDiffBtn);
+    }
+
     btnRow.appendChild(approveBtn);
-    btnRow.appendChild(fbBtn);
     btnRow.appendChild(denyBtn);
+    btnRow.appendChild(fbBtn);
     card.appendChild(btnRow);
     wrap.appendChild(card);
 
+    var decided = false;
     function sendDecision(decision, feedbackText) {
+      if (decided) return;
+      decided = true;
+      if (aid && pendingSourceApprovals.has(aid)) {
+        pendingSourceApprovals.delete(aid);
+        renderCopilotReviewTray();
+      }
+      if (isSourceInlineDiff && typeof UI.clearPendingApprovalDiff === "function") {
+        UI.clearPendingApprovalDiff(aid);
+      }
       if (ctx && typeof ctx.onDecisionSent === "function") {
         ctx.onDecisionSent(aid);
       }
@@ -187,8 +329,8 @@
             : (decision === "feedback" ? "badge-waking" : "badge-sleeping"));
         badge.textContent =
           decision === "approve"
-            ? "Approved"
-            : (decision === "feedback" ? "Feedback sent" : "Denied");
+            ? (isSourceInlineDiff ? "Kept" : "Approved")
+            : (decision === "feedback" ? "Feedback sent" : (isSourceInlineDiff ? "Undone" : "Denied"));
         btnRow.innerHTML = "";
         btnRow.appendChild(badge);
         if (decision === "feedback" && feedbackText) {
@@ -199,6 +341,27 @@
         }
         fbWrap.remove();
       });
+    }
+
+    if (isSourceInlineDiff && aid) {
+      var approvalEntry = {
+        approvalId: aid,
+        notebookId: String(payload.notebook_id || ""),
+        sourceId: String(payload.source_id || ""),
+        sourceTitle: sourceTitle,
+        originalContent: String(payload.original_content || ""),
+        proposedContent: String(payload.proposed_content || ""),
+        additions: additions,
+        deletions: deletions,
+        onDecision: function (keep) {
+          sendDecision(keep ? "approve" : "deny", "");
+        },
+      };
+      pendingSourceApprovals.set(aid, approvalEntry);
+      renderCopilotReviewTray();
+      if (typeof UI.openPendingApprovalDiff === "function") {
+        UI.openPendingApprovalDiff(approvalEntry);
+      }
     }
 
     if (aid && ctx && typeof ctx.onPendingApproval === "function") {

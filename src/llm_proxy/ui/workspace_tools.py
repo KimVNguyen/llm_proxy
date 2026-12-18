@@ -16,7 +16,9 @@ from llm_proxy.ui.patch_engine import (
 
 _MAX_READ_LINES = 400
 _MAX_OUTPUT_CHARS = 24_000
-_IGNORED_DIRS = frozenset({".git", ".venv", "__pycache__", "node_modules", ".pytest_cache"})
+_IGNORED_DIRS = frozenset(
+    {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache"}
+)
 _PROTECTED_FILENAMES = frozenset({".env", "id_rsa", "id_ed25519", "authorized_keys"})
 _PROTECTED_EXTS = frozenset({".pem", ".key", ".p12", ".pfx"})
 
@@ -48,7 +50,9 @@ def resolve_workspace_path(workspace_root: str, raw_path: str) -> Path:
     if "\x00" in cleaned:
         raise ValueError("Invalid path: null byte")
     candidate = Path(cleaned)
-    target = (candidate if candidate.is_absolute() else (root / candidate)).resolve(strict=False)
+    target = (candidate if candidate.is_absolute() else (root / candidate)).resolve(
+        strict=False
+    )
     if target != root and not target.is_relative_to(root):
         raise ValueError("Path resolves outside workspace root")
     rel = target.relative_to(root)
@@ -97,7 +101,9 @@ def list_files(
             ):
                 results.append(rel_str)
                 if len(results) >= safe_limit:
-                    return "\n".join(results) + f"\n... (truncated at {safe_limit} files)"
+                    return (
+                        "\n".join(results) + f"\n... (truncated at {safe_limit} files)"
+                    )
     return "\n".join(results) if results else "(no matching files)"
 
 
@@ -254,7 +260,9 @@ def prepare_file_patch(
             end_line=end_line,
             replace_all=replace_all,
         )
-        diff_txt = _build_unified_diff(original, updated, fromfile=f"a/{rel}", tofile=f"b/{rel}")
+        diff_txt = _build_unified_diff(
+            original, updated, fromfile=f"a/{rel}", tofile=f"b/{rel}"
+        )
         return None, diff_txt or f"{rel} (no changes)"
     except (ValueError, TypeError) as exc:
         return str(exc), _format_fallback_diff(
@@ -335,8 +343,12 @@ def preview_file_write(
         try:
             original = target.read_text(encoding="utf-8")
         except (ValueError, OSError):
-            return _format_fallback_diff(f"--- a/{rel}\n+++ b/{rel}", old_text="", new_text=content)
-        diff_txt = _build_unified_diff(original, content, fromfile=f"a/{rel}", tofile=f"b/{rel}")
+            return _format_fallback_diff(
+                f"--- a/{rel}\n+++ b/{rel}", old_text="", new_text=content
+            )
+        diff_txt = _build_unified_diff(
+            original, content, fromfile=f"a/{rel}", tofile=f"b/{rel}"
+        )
         return diff_txt or f"{rel} (no changes)"
     new_header = f"--- /dev/null\n+++ b/{rel}"
     if not content:
@@ -373,7 +385,9 @@ async def run_terminal_command(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
+        stdout_b, stderr_b = await asyncio.wait_for(
+            proc.communicate(), timeout=timeout_seconds
+        )
     except TimeoutError as exc:
         proc.kill()
         await proc.wait()

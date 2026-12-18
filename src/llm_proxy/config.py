@@ -60,7 +60,9 @@ class Settings(BaseSettings):
     agent_allow_terminal: bool = False
     agent_require_tool_approval: bool = True
     agent_command_timeout_seconds: float = 30.0
-    web_search_provider: Literal["none", "duckduckgo", "searxng", "brave", "tavily"] = "brave"
+    web_search_provider: Literal["none", "duckduckgo", "searxng", "brave", "tavily"] = (
+        "brave"
+    )
     web_search_url: str = ""
     web_search_api_key: str = ""
     web_search_cache_ttl_seconds: int = 300
@@ -157,13 +159,17 @@ class Settings(BaseSettings):
     def parsed_allowed_users(self) -> frozenset[str]:
         """Parse comma-separated lowercase allowed UI usernames/emails."""
         return frozenset(
-            item.strip().lower() for item in self.ui_allowed_users.split(",") if item.strip()
+            item.strip().lower()
+            for item in self.ui_allowed_users.split(",")
+            if item.strip()
         )
 
     @model_validator(mode="after")
     def _validate_lease_timing(self) -> "Settings":
         if self.lease_heartbeat_seconds >= self.lease_ttl_seconds:
-            raise ValueError("lease_heartbeat_seconds must be less than lease_ttl_seconds")
+            raise ValueError(
+                "lease_heartbeat_seconds must be less than lease_ttl_seconds"
+            )
         return self
 
     @model_validator(mode="after")
@@ -187,7 +193,6 @@ class Settings(BaseSettings):
                     "Placeholder 'change-me*' secret is not allowed; generate a strong random value."
                 )
         return self
-
 
     def security_warnings(self) -> list[str]:
         """Return non-fatal warnings for weak defaults or missing secrets."""

@@ -78,7 +78,9 @@ def mount_ui(
         mount_path = "/ui"
 
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
-    app.mount(f"{mount_path}/static", StaticFiles(directory=str(STATIC_DIR)), name="ui-static")
+    app.mount(
+        f"{mount_path}/static", StaticFiles(directory=str(STATIC_DIR)), name="ui-static"
+    )
 
     router = APIRouter(
         prefix=mount_path,
@@ -137,7 +139,8 @@ def mount_ui(
     ) -> HTMLResponse:
         active_tab = (
             tab
-            if tab in {"chat", "settings", "nodes", "requests", "batch", "mcp", "notebooks"}
+            if tab
+            in {"chat", "settings", "nodes", "requests", "batch", "mcp", "notebooks"}
             else "chat"
         )
         context: dict[str, Any] = {
@@ -174,7 +177,12 @@ def mount_ui(
             "error": None,
             "message": None,
         }
-        if active_tab == "settings" or active_tab in {"nodes", "requests", "batch", "mcp"}:
+        if active_tab == "settings" or active_tab in {
+            "nodes",
+            "requests",
+            "batch",
+            "mcp",
+        }:
             target_section = section if active_tab == "settings" else active_tab
             settings_ctx, sb_ctx = await asyncio.gather(
                 _load_settings_context(target_section),
@@ -203,13 +211,19 @@ def mount_ui(
                     view=view,
                 )
             )
-        return templates.TemplateResponse(request=request, name="base.html", context=context)
+        return templates.TemplateResponse(
+            request=request, name="base.html", context=context
+        )
 
     @router.get("/partials/settings", response_class=HTMLResponse)
-    async def partial_settings(request: Request, section: str = "general") -> HTMLResponse:
+    async def partial_settings(
+        request: Request, section: str = "general"
+    ) -> HTMLResponse:
         """Render the unified Settings workspace with the requested sidebar section."""
         ctx = await _load_settings_context(section)
-        return templates.TemplateResponse(request=request, name="_settings_panel.html", context=ctx)
+        return templates.TemplateResponse(
+            request=request, name="_settings_panel.html", context=ctx
+        )
 
     register_nodes_routes(
         router,

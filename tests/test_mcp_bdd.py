@@ -60,7 +60,9 @@ async def test_bdd_admin_registers_syncs_mcp_server_and_handles_unreachable(
         )
     )
     respx.post("http://192.168.1.51:8080/mcp").mock(
-        side_effect=httpx.ConnectError("Connection refused http://192.168.1.51:8080/mcp")
+        side_effect=httpx.ConnectError(
+            "Connection refused http://192.168.1.51:8080/mcp"
+        )
     )
 
     app, client = _ui_client(
@@ -69,7 +71,11 @@ async def test_bdd_admin_registers_syncs_mcp_server_and_handles_unreachable(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         tab = await client.get("/ui/?tab=mcp")
@@ -161,9 +167,13 @@ async def test_bdd_chat_with_mcp_enabled_executes_tool_call_and_persists_trace(
                 b'data: {"choices":[{"delta":{"content":"GPU 1 is online at 42C."},"finish_reason":"stop"}]}\n\n'
                 b"data: [DONE]\n\n"
             )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
     respx.post("http://192.168.1.50:8080/mcp").mock(
         return_value=httpx.Response(
             200,
@@ -181,7 +191,11 @@ async def test_bdd_chat_with_mcp_enabled_executes_tool_call_and_persists_trace(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -195,7 +209,10 @@ async def test_bdd_chat_with_mcp_enabled_executes_tool_call_and_persists_trace(
         assert "GPU 1 is online at 42C." in resp.text
         assert "tool_call" in resp.text
         assert len(llm_calls) == 2
-        assert any(t["function"]["name"] == "infravision__get_metrics" for t in llm_calls[0]["tools"])  # type: ignore[index]
+        assert any(
+            t["function"]["name"] == "infravision__get_metrics"
+            for t in llm_calls[0]["tools"]
+        )  # type: ignore[index]
 
 
 @respx.mock
@@ -252,9 +269,13 @@ async def test_bdd_chat_handles_disallowed_tool_timeout_and_toggled_off(
                 b'data: {"choices":[{"delta":{"content":"Unable to run that tool."},"finish_reason":"stop"}]}\n\n'
                 b"data: [DONE]\n\n"
             )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     app, client = _ui_client(
         settings=test_settings,
@@ -262,7 +283,11 @@ async def test_bdd_chat_handles_disallowed_tool_timeout_and_toggled_off(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -398,7 +423,11 @@ async def test_saving_enabled_mcp_server_auto_syncs_tools_in_background(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/partials/mcp",

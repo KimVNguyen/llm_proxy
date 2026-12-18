@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Readiness Probe (`server.py`, `protocols.py`):**
+  - Added `GET /readyz` verifying live PostgreSQL connectivity via `Database.check_health()` (returns `200 {"status": "ready", "database": "ok"}` or `503 {"status": "not_ready", "database": "unreachable"}`).
+
+### Changed
+- **VS Code Dark Modern Workbench UI (`base.html`, `ui.css`, `ui.js`, `_icons.html`):**
+  - Redesigned the web UI shell with a VS Code Dark Modern palette (`#181818` chrome, `#1f1f1f` editor/canvas, `#2b2b2b` crisp borders), compact Top Title Bar with Primary/Chat sidebar toggle buttons, far-left `48px` Activity Bar (Explorer, Search, and bottom-pinned Settings gear), resizable Primary Left Sidebar splitter, and Bottom Status Bar (`#vscode-statusbar`).
+  - Added dedicated **Notebooks** (`#activity-explorer-btn`) and **Chats** (`#activity-chats-btn`) icons to the far-left Activity Bar that switch the Primary Left Sidebar between a flat full-height Notebooks view and a flat full-height Chats view (no top-level collapsible split sections). Each Notebook renders as a full-height collapsible accordion (`.sidebar-notebook-accordion`) that fills the sidebar when opened and pins collapsed notebooks below it to the bottom without nested inner scrollbars; inside an active Notebook, **Chats**, **Sources**, and **Notes** remain collapsible tree sections, while standalone **Chats** are grouped by recency (**Today**, **This Week**, **Older** via `group_conversations_by_recency` in `sidebar.py`).
+  - Expanded active chats (`_chat_panel.html` and Notebook chats with no editor tab open) to fill all remaining screen width to the right of the left sidebar, while docking Chat on the right when a Monaco editor tab is open.
+- **Simplified Unified Monaco Editing (`_notebooks_panel.html`, `_notebook_right_sidebar.html`, `_notebook_source_viewer.html`, `ui_monaco.js`, `ui_panels.js`, `routes_notebooks.py`):**
+  - Removed the redundant legacy inline `<textarea data-code-editor>` form in favor of unified Monaco editing.
+  - Moved Inline Diff, Markdown Preview, Indexed Chunks, Save, and Close actions into compact VS Code-style icon buttons on the right of the tab bar, paired with a slim inline-editable breadcrumb bar (`#notebook-editor-breadcrumb`) and live cursor/save sync in the bottom Status Bar.
+  - Made Notebook **Notes** directly editable and saveable in Monaco via `POST /ui/notebooks/{notebook_id}/notes/{note_id}/save`.
+  - Added 1-click quick Markdown source creation (`POST /ui/notebooks/{notebook_id}/sources/quick` + `+` icon in Sources header), 1-click quick Note creation (`POST /ui/notebooks/{notebook_id}/notes/quick` + `+` icon and collapsible `+ New note` inline form in the Explorer Notes tree), and debounced 1.5s auto-save (paused during Inline Diff review and conflicts) with an **Auto-save editor changes** toggle in General Settings (`#setting-editor-autosave`).
+  - Added an **Editor autocomplete** toggle in General Settings (`#setting-editor-autocomplete`, enabled by default) persisted in `localStorage` (`llm_proxy_editor_autocomplete`) and wired live to Monaco's suggestion options (`quickSuggestions`, `suggestOnTriggerCharacters`, `wordBasedSuggestions`, `acceptSuggestionOnEnter`, `tabCompletion`).
+  - Added an **Index Status** card (`#notebook-source-index-card`) to the Notebook Source Inspector (`_notebook_source_viewer.html`) showing indexing status (`Smart`, `Fast`, `Refining…`, `Fallback`), chunking mode, `embedded_count / total_chunks` vector progress, one-click `Re-index`, and 3s auto-refresh while refining.
+  - Added local `llama.cpp` services (`llama-embed` serving `embeddinggemma-2` and `llama-chunker` serving `gemma-4-e2b-it`) to `docker-compose.yml` so Notebook RAG chunking and embeddings run locally on `bosgame` without waking the remote GPU node.
+- **Copilot-Style Inline Source Diff & Keep/Undo Review (`notebook_tools.py`, `chat_runner.py`, `_notebooks_panel.html`, `ui_monaco.js`, `ui_chat_cards.js`, `ui.css`):**
+  - Enriched `patch_notebook_source` `tool_approval` SSE events with structured diff metadata (`source_id`, `source_title`, `original_content`, `proposed_content`, `additions`, `deletions`) in a single DB read via `prepare_notebook_source_patch_with_meta`.
+  - Added a compact **Changed Files** review tray above the Chat composer (`#copilot-review-tray`) showing changed files with `+X -Y` line stats, clickable file focus, and `Keep` / `Undo` actions, plus compact `Edited <source> +X -Y` stream cards.
+  - Added automatic inline Monaco diff preview scrolled to the first changed hunk with a floating bottom-center **`Keep` | `Undo` | `1 of N ↑ ↓`** review bar (`#copilot-editor-review-bar`) synced across editor, tray, and chat card decisions.
+
+### Fixed
+- **Notebook Smart Indexing Fallback on Multi-Model Instances & Thinking Models (`notebooks_rag.py`):**
+  - Fixed `index_notebook_source_job` to fall back to `instance.model_name` or `instance.models[0]` when `NOTEBOOK_CHUNKING_MODEL` is unset, preventing empty `"model"` requests that caused sources to land in `Fallback` (`failed`) status.
+  - Updated `_extract_json_array` to strip `<think>...</think>` blocks before extracting JSON chunk spans and added structured warning logs for upstream HTTP/parse failures.
+
 ## [0.4.1] - 2026-12-14
 
 ### Added

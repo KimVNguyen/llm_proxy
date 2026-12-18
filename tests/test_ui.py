@@ -47,7 +47,9 @@ def _mounted_client(
         batch_enqueue_fn=batch_enqueue,
         mount_ui_app=True,
     )
-    resolved_headers = {"HX-Request": "true"} if default_headers is None else default_headers
+    resolved_headers = (
+        {"HX-Request": "true"} if default_headers is None else default_headers
+    )
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, client=client_addr),
         base_url="http://test",
@@ -71,7 +73,9 @@ async def test_ui_controller_load_dashboard_save_and_delete_node(
         status="completed",
         request_json={"model": "qwen-32b"},
     )
-    controller = UIController(fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue)
+    controller = UIController(
+        fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue
+    )
 
     state = await controller.load_dashboard_state()
     assert len(state["nodes"]) == 1
@@ -92,7 +96,9 @@ async def test_ui_controller_load_dashboard_save_and_delete_node(
     with pytest.raises(MacDiscoveryError):
         await controller.save_node(
             "gpu-arp-fail",
-            NodeUpsertRequest(host="192.168.1.200", llm_base_url="http://192.168.1.200:8000"),
+            NodeUpsertRequest(
+                host="192.168.1.200", llm_base_url="http://192.168.1.200:8000"
+            ),
         )
     fake_power_manager.mac_error = None
 
@@ -185,7 +191,9 @@ async def test_htmx_nodes_partial_create_error_and_delete(
         assert "11:22:33:44:55:66" in created.text
         assert await fake_db.get_node("gpu-2") is not None
 
-        fake_power_manager.mac_error = MacDiscoveryError("No ARP entry found for 192.168.1.200")
+        fake_power_manager.mac_error = MacDiscoveryError(
+            "No ARP entry found for 192.168.1.200"
+        )
         failed = await client.post(
             "/ui/partials/nodes",
             data={
@@ -227,7 +235,9 @@ async def test_ui_controller_wake_and_shutdown_node(
     fake_batch_enqueue: FakeBatchEnqueue,
 ) -> None:
     """Phase 2: UIController wake_node and lease-guarded shutdown_node."""
-    controller = UIController(fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue)
+    controller = UIController(
+        fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue
+    )
 
     woke = await controller.wake_node("gpu-1")
     assert woke.llm_healthy is True
@@ -311,7 +321,10 @@ async def test_htmx_requests_partial_renders_and_filters_logs(
         model="qwen-32b",
         stream=True,
         status="completed",
-        request_json={"model": "qwen-32b", "messages": [{"role": "user", "content": "hi"}]},
+        request_json={
+            "model": "qwen-32b",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
     )
     await fake_db.complete_request(
         req_ok.id,
@@ -407,7 +420,9 @@ async def test_htmx_nodes_tab_renders_status_badge_and_request_metrics(
         status="completed",
         request_json={"model": "qwen-32b"},
     )
-    await fake_db.complete_request(req_ok.id, status="completed", response_json={"ok": True})
+    await fake_db.complete_request(
+        req_ok.id, status="completed", response_json={"ok": True}
+    )
     req_fail = await fake_db.create_request(
         node_name="gpu-1",
         path="/v1/chat/completions",
@@ -596,7 +611,11 @@ async def test_htmx_chat_tab_conversations_and_sse_streaming(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         tab_page = await client.get("/ui/?tab=chat")
@@ -668,7 +687,9 @@ async def test_chat_rolling_summary_compacts_older_turns_when_over_context_limit
         if not body.get("stream"):
             return httpx.Response(
                 200,
-                json={"choices": [{"message": {"content": "Preserved nuance summary."}}]},
+                json={
+                    "choices": [{"message": {"content": "Preserved nuance summary."}}]
+                },
             )
         return httpx.Response(
             200,
@@ -676,7 +697,9 @@ async def test_chat_rolling_summary_compacts_older_turns_when_over_context_limit
             content=b'data: {"choices":[{"delta":{"content":"Final reply."}}]}\n\ndata: [DONE]\n\n',
         )
 
-    respx.post("http://192.168.1.150:8005/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.150:8005/v1/chat/completions").mock(
+        side_effect=handler
+    )
 
     app, client = _mounted_client(
         settings=test_settings,
@@ -684,7 +707,11 @@ async def test_chat_rolling_summary_compacts_older_turns_when_over_context_limit
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -755,7 +782,9 @@ async def test_ui_controller_submit_batch_job(
     fake_batch_enqueue: FakeBatchEnqueue,
 ) -> None:
     """Phase 4 (TDD red): UIController validates JSON and forces stream=False on batch submit."""
-    controller = UIController(fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue)
+    controller = UIController(
+        fake_db, fake_power_manager, batch_enqueue_fn=fake_batch_enqueue
+    )
 
     with pytest.raises(ValueError):
         await controller.submit_batch_job(
@@ -802,7 +831,11 @@ async def test_htmx_batch_tab_renders_and_submits_jobs(
 
         bad = await client.post(
             "/ui/partials/batch/submit",
-            data={"node": "gpu-1", "path": "/v1/chat/completions", "payload_text": "{bad"},
+            data={
+                "node": "gpu-1",
+                "path": "/v1/chat/completions",
+                "payload_text": "{bad",
+            },
         )
         assert bad.status_code == 200
         assert "Invalid JSON payload" in bad.text
@@ -889,7 +922,9 @@ async def test_htmx_chat_sanitizes_model_paths_in_ui_and_translates_upstream(
 
     from llm_proxy.models import InstanceUpsertRequest
 
-    raw_path = "/home/user/.cache/huggingface/hub/gemma/snapshots/999/gemma-4-E4B.Q4_K_M.gguf"
+    raw_path = (
+        "/home/user/.cache/huggingface/hub/gemma/snapshots/999/gemma-4-E4B.Q4_K_M.gguf"
+    )
     await fake_db.upsert_instance(
         "llama",
         InstanceUpsertRequest(
@@ -919,7 +954,11 @@ async def test_htmx_chat_sanitizes_model_paths_in_ui_and_translates_upstream(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         ui_resp = await client.get("/ui/")
@@ -1031,7 +1070,11 @@ async def test_chat_keep_awake_renews_single_lease_and_skips_on_boot_timeout(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         fake_power_manager.wake_error = NodeBootTimeoutError("boot timed out")
@@ -1106,7 +1149,9 @@ async def test_chat_model_disambiguation_and_conversation_rename(
             content=b'data: {"choices":[{"delta":{"content":"From B"}}]}\n\ndata: [DONE]\n\n',
         )
 
-    respx.post("http://192.168.1.151:8001/v1/chat/completions").mock(side_effect=handler_b)
+    respx.post("http://192.168.1.151:8001/v1/chat/completions").mock(
+        side_effect=handler_b
+    )
 
     app, client = _mounted_client(
         settings=test_settings,
@@ -1114,7 +1159,11 @@ async def test_chat_model_disambiguation_and_conversation_rename(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         page = await client.get("/ui/")
@@ -1164,7 +1213,11 @@ async def test_chat_streaming_handles_split_utf8_trailing_line_and_resume_gap(
 
     conv = await fake_db.create_conversation(title="ZombieCheck", model="qwen-32b")
     zombie = await fake_db.add_chat_message(
-        conv.id, role="assistant", content="partial", status="streaming", model="qwen-32b"
+        conv.id,
+        role="assistant",
+        content="partial",
+        status="streaming",
+        model="qwen-32b",
     )
 
     class _SplitUtf8Stream(httpx.AsyncByteStream):
@@ -1191,13 +1244,20 @@ async def test_chat_streaming_handles_split_utf8_trailing_line_and_resume_gap(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         cleared = await fake_db.mark_stale_streaming_messages_stopped()
         assert cleared == 1
         zombie_after_cleanup = await fake_db.get_chat_message(zombie.id)
-        assert zombie_after_cleanup is not None and zombie_after_cleanup.status == "stopped"
+        assert (
+            zombie_after_cleanup is not None
+            and zombie_after_cleanup.status == "stopped"
+        )
 
         send_resp = await client.post(
             "/ui/chat/send",
@@ -1370,7 +1430,9 @@ async def test_ui_csrf_blocks_missing_custom_header_and_cross_site_requests(
         default_headers={},
     )
     async with app.router.lifespan_context(app), bare_client:
-        no_hdr = await bare_client.post("/ui/partials/chat/new", data={"model": "qwen-32b"})
+        no_hdr = await bare_client.post(
+            "/ui/partials/chat/new", data={"model": "qwen-32b"}
+        )
         assert no_hdr.status_code == 403
 
         cross_fetch = await bare_client.post(
@@ -1469,7 +1531,12 @@ async def test_security_headers_csp_external_js_body_limit_and_rate_limit(
     monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     monkeypatch.delenv("UI_TRUSTED_PROXIES", raising=False)
     with pytest.raises(ValueError, match="ui_require_auth"):
-        Settings(_env_file=None, ui_require_auth=True, llm_proxy_api_key="", ui_trusted_proxies="")
+        Settings(
+            _env_file=None,
+            ui_require_auth=True,
+            llm_proxy_api_key="",
+            ui_trusted_proxies="",
+        )
 
     strict_settings = test_settings.model_copy(
         update={
@@ -1551,16 +1618,28 @@ async def test_edge_cases_chat_context_lazy_requests_sidebar_search_and_node_cac
     )
 
     # EDGE-16: seed failed and empty assistant turns that must NOT be replayed.
-    conv = await fake_db.create_conversation(title="Context Filter Test", model="qwen-32b")
-    await fake_db.add_chat_message(conv.id, role="user", content="Valid Q1", model="qwen-32b")
+    conv = await fake_db.create_conversation(
+        title="Context Filter Test", model="qwen-32b"
+    )
     await fake_db.add_chat_message(
-        conv.id, role="assistant", content="Error: boom", status="failed", model="qwen-32b"
+        conv.id, role="user", content="Valid Q1", model="qwen-32b"
+    )
+    await fake_db.add_chat_message(
+        conv.id,
+        role="assistant",
+        content="Error: boom",
+        status="failed",
+        model="qwen-32b",
     )
     await fake_db.add_chat_message(
         conv.id, role="assistant", content="   ", status="completed", model="qwen-32b"
     )
     await fake_db.add_chat_message(
-        conv.id, role="assistant", content="Valid A1", status="completed", model="qwen-32b"
+        conv.id,
+        role="assistant",
+        content="Valid A1",
+        status="completed",
+        model="qwen-32b",
     )
 
     # EDGE-19: seed extra conversations for sidebar search & pagination.
@@ -1588,7 +1667,9 @@ async def test_edge_cases_chat_context_lazy_requests_sidebar_search_and_node_cac
             content=b'data: {"choices":[{"delta":{"content":"Ok"}}]}\n\ndata: [DONE]\n\n',
         )
 
-    respx.post("http://192.168.1.160:8000/v1/chat/completions").mock(side_effect=chat_handler)
+    respx.post("http://192.168.1.160:8000/v1/chat/completions").mock(
+        side_effect=chat_handler
+    )
 
     app, client = _mounted_client(
         settings=test_settings,
@@ -1596,7 +1677,11 @@ async def test_edge_cases_chat_context_lazy_requests_sidebar_search_and_node_cac
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         # EDGE-18 & EDGE-20
@@ -1615,7 +1700,11 @@ async def test_edge_cases_chat_context_lazy_requests_sidebar_search_and_node_cac
         # EDGE-16
         send_resp = await client.post(
             "/ui/chat/send",
-            data={"conversation_id": str(conv.id), "model": "qwen-32b", "message": "Q2"},
+            data={
+                "conversation_id": str(conv.id),
+                "model": "qwen-32b",
+                "message": "Q2",
+            },
         )
         assert send_resp.status_code == 200
         replayed = sent_payloads[0]["messages"]
@@ -1666,8 +1755,12 @@ async def test_ux7_chat_edit_regenerate_delete_and_export(
             llm_base_url="http://192.168.1.150:8000",
         ),
     )
-    conv = await fake_db.create_conversation(title="Export & Edit Chat", model="qwen-32b")
-    u1 = await fake_db.add_chat_message(conv.id, role="user", content="First prompt", model="qwen-32b")
+    conv = await fake_db.create_conversation(
+        title="Export & Edit Chat", model="qwen-32b"
+    )
+    u1 = await fake_db.add_chat_message(
+        conv.id, role="user", content="First prompt", model="qwen-32b"
+    )
     a1 = await fake_db.add_chat_message(
         conv.id,
         role="assistant",
@@ -1692,7 +1785,11 @@ async def test_ux7_chat_edit_regenerate_delete_and_export(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         # Export Markdown & JSON
@@ -1826,7 +1923,10 @@ async def test_low_fixes_audit_error_scrubbing_batch_actions_ux8_and_a11y5(
             model="qwen-32b",
             stream=False,
             status="failed" if i == 0 else "queued",
-            request_json={"model": "qwen-32b", "messages": [{"role": "user", "content": f"b{i}"}]},
+            request_json={
+                "model": "qwen-32b",
+                "messages": [{"role": "user", "content": f"b{i}"}],
+            },
         )
         await fake_db.set_request_job_id(rec.id, 1000 + i)
 
@@ -1838,7 +1938,9 @@ async def test_low_fixes_audit_error_scrubbing_batch_actions_ux8_and_a11y5(
     )
     async with app.router.lifespan_context(app), client:
         # SEC-13: UI wake records an audit event
-        wake_resp = await client.post("/ui/partials/power/gpu-1/wake", headers={"HX-Request": "true"})
+        wake_resp = await client.post(
+            "/ui/partials/power/gpu-1/wake", headers={"HX-Request": "true"}
+        )
         assert wake_resp.status_code == 200
         events = await fake_db.list_audit_events(limit=10)
         assert any(e.action == "ui.node.wake" and e.target == "gpu-1" for e in events)
@@ -1853,11 +1955,15 @@ async def test_low_fixes_audit_error_scrubbing_batch_actions_ux8_and_a11y5(
         assert "Previous" in page2.text
         assert "Retry" in page2.text
 
-        retry_resp = await client.post("/ui/partials/batch/1/retry", headers={"HX-Request": "true"})
+        retry_resp = await client.post(
+            "/ui/partials/batch/1/retry", headers={"HX-Request": "true"}
+        )
         assert retry_resp.status_code == 200
         assert "Retried batch request #1" in retry_resp.text
 
-        cancel_resp = await client.post("/ui/partials/batch/2/cancel", headers={"HX-Request": "true"})
+        cancel_resp = await client.post(
+            "/ui/partials/batch/2/cancel", headers={"HX-Request": "true"}
+        )
         assert cancel_resp.status_code == 200
         assert "Marked batch request #2 as cancelled." in cancel_resp.text
 
@@ -1910,7 +2016,9 @@ async def test_notebook_chat_renders_streaming_resume_marker_and_url_sync(
 ) -> None:
     """Notebook chat renders data-streaming-message-id on refresh and ui.js syncs URL."""
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Research NB"))
-    conv = await fake_db.create_conversation(title="NB Chat", model="qwen-32b", notebook_id=nb.id)
+    conv = await fake_db.create_conversation(
+        title="NB Chat", model="qwen-32b", notebook_id=nb.id
+    )
     await fake_db.add_chat_message(conv.id, role="user", content="Summarize sources")
     asst = await fake_db.add_chat_message(
         conv.id,
@@ -1957,7 +2065,11 @@ async def test_chat_resume_stream_replays_sources_approval_and_terminal_states(
         conv.id, role="assistant", content="Half", status="stopped", model="qwen-32b"
     )
     failed_msg = await fake_db.add_chat_message(
-        conv.id, role="assistant", content="Error: boom", status="failed", model="qwen-32b"
+        conv.id,
+        role="assistant",
+        content="Error: boom",
+        status="failed",
+        model="qwen-32b",
     )
 
     app, client = _mounted_client(
@@ -1973,12 +2085,26 @@ async def test_chat_resume_stream_replays_sources_approval_and_terminal_states(
             mgr.publish(
                 job,
                 "sources",
-                {"sources": [{"index": 1, "title": "Doc", "collection": "NB", "snippet": "hi"}]},
+                {
+                    "sources": [
+                        {
+                            "index": 1,
+                            "title": "Doc",
+                            "collection": "NB",
+                            "snippet": "hi",
+                        }
+                    ]
+                },
             )
             mgr.publish(
                 job,
                 "tool_approval",
-                {"approval_id": "ap1", "name": "run_command", "preview": "ls", "is_diff": False},
+                {
+                    "approval_id": "ap1",
+                    "name": "run_command",
+                    "preview": "ls",
+                    "is_diff": False,
+                },
             )
             await asyncio.sleep(0.05)
 
@@ -2008,16 +2134,24 @@ def test_all_template_delete_actions_require_hx_confirm() -> None:
             self.filename = filename
             self.violations: list[str] = []
 
-        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        def handle_starttag(
+            self, tag: str, attrs: list[tuple[str, str | None]]
+        ) -> None:
             attr_map = {k.lower(): (v or "") for k, v in attrs}
             hx_delete = attr_map.get("hx-delete", "")
             hx_post = attr_map.get("hx-post", "")
-            is_destructive = bool(hx_delete) or "/delete" in hx_post or "/cancel" in hx_post
+            is_destructive = (
+                bool(hx_delete) or "/delete" in hx_post or "/cancel" in hx_post
+            )
             if is_destructive and not attr_map.get("hx-confirm", "").strip():
                 action = hx_delete or hx_post
-                self.violations.append(f"{self.filename}: <{tag}> missing hx-confirm for {action}")
+                self.violations.append(
+                    f"{self.filename}: <{tag}> missing hx-confirm for {action}"
+                )
 
-    templates_dir = Path(__file__).resolve().parent.parent / "src" / "llm_proxy" / "templates"
+    templates_dir = (
+        Path(__file__).resolve().parent.parent / "src" / "llm_proxy" / "templates"
+    )
     all_violations: list[str] = []
     template_files = sorted(templates_dir.glob("*.html"))
     assert template_files, "Expected Jinja2 templates directory to be non-empty"
@@ -2091,7 +2225,15 @@ async def test_chat_stream_and_templates_break_out_interleaved_thinking_blocks(
     job2, _q2 = mgr.start_job(102, lambda _j: asyncio.sleep(0))
     mgr.publish(job2, "delta", {"reasoning": "R1"})
     mgr.publish(job2, "tool_call", {"calls": [{"id": "c1", "name": "search_notebook"}]})
-    mgr.publish(job2, "tool_result", {"results": [{"id": "c1", "name": "search_notebook", "status": "ok", "output": "ok"}]})
+    mgr.publish(
+        job2,
+        "tool_result",
+        {
+            "results": [
+                {"id": "c1", "name": "search_notebook", "status": "ok", "output": "ok"}
+            ]
+        },
+    )
     mgr.publish(job2, "delta", {"reasoning": "R2"})
     mgr.publish(job2, "delta", {"content": "C1"})
     assert job2.segments == [
@@ -2101,7 +2243,9 @@ async def test_chat_stream_and_templates_break_out_interleaved_thinking_blocks(
     ]
 
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Segments NB"))
-    standalone_conv = await fake_db.create_conversation(title="Standalone Segments", model="qwen-32b")
+    standalone_conv = await fake_db.create_conversation(
+        title="Standalone Segments", model="qwen-32b"
+    )
     nb_conv = await fake_db.create_conversation(
         title="Notebook Segments", model="qwen-32b", notebook_id=nb.id
     )
@@ -2131,7 +2275,9 @@ async def test_chat_stream_and_templates_break_out_interleaved_thinking_blocks(
         node_name="gpu-1",
         segments=segs,
     )
-    legacy_conv = await fake_db.create_conversation(title="Legacy Conv", model="qwen-32b")
+    legacy_conv = await fake_db.create_conversation(
+        title="Legacy Conv", model="qwen-32b"
+    )
     await fake_db.add_chat_message(
         legacy_conv.id,
         role="assistant",
@@ -2160,7 +2306,9 @@ async def test_chat_stream_and_templates_break_out_interleaved_thinking_blocks(
             c2_idx = r.text.index("Answer part 2.")
             assert t1_idx < c1_idx < t2_idx < c2_idx
 
-        legacy_r = await client.get(f"/ui/partials/chat?conversation_id={legacy_conv.id}")
+        legacy_r = await client.get(
+            f"/ui/partials/chat?conversation_id={legacy_conv.id}"
+        )
         assert legacy_r.status_code == 200
         assert "<summary>Thinking</summary>" in legacy_r.text
         assert "Legacy thought" in legacy_r.text
@@ -2200,9 +2348,13 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
         assert 'id="settings-panel"' in settings_r.text
         assert 'class="settings-sidebar"' in settings_r.text
         assert 'id="setting-enter-to-send"' not in settings_r.text
-        assert 'id="setting-ctrl-enter-to-send" type="checkbox" checked' in settings_r.text
+        assert (
+            'id="setting-ctrl-enter-to-send" type="checkbox" checked' in settings_r.text
+        )
         assert 'id="setting-fast-write-finish"' in settings_r.text
-        assert 'id="setting-fast-write-finish" type="checkbox" checked' in settings_r.text
+        assert (
+            'id="setting-fast-write-finish" type="checkbox" checked' in settings_r.text
+        )
         for sec in ("general", "nodes", "requests", "batch", "mcp"):
             assert f"section={sec}" in settings_r.text
 
@@ -2222,7 +2374,9 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
         assert "notebooks-chat-viewport" not in empty_r.text
         assert 'placeholder="New notebook title…"' in empty_r.text
 
-        nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Viewport Anchored NB"))
+        nb = await fake_db.create_notebook(
+            NotebookUpsertRequest(title="Viewport Anchored NB")
+        )
         conv = await fake_db.create_conversation(
             title="Viewport NB Chat", model="qwen-32b", notebook_id=nb.id
         )
@@ -2233,7 +2387,10 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
         ):
             chat_r = await client.get(chat_path)
             assert chat_r.status_code == 200
-            assert 'class="chat-viewport notebooks-chat-viewport notebooks-split-layout"' in chat_r.text
+            assert (
+                'class="chat-viewport notebooks-chat-viewport notebooks-split-layout"'
+                in chat_r.text
+            )
             assert 'id="notebook-title-heading"' in chat_r.text
             assert f'data-notebook-id="{nb.id}"' in chat_r.text
             assert 'data-right-open="false"' in chat_r.text
@@ -2252,7 +2409,9 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
             assert 'id="notebook-chat-actions-menu"' in chat_r.text
             assert 'id="notebook-detach-chat-btn"' in chat_r.text
             assert 'id="notebook-delete-chat-btn"' in chat_r.text
-            assert 'id="chat-form" class="chat-composer chat-composer-wrap"' in chat_r.text
+            assert (
+                'id="chat-form" class="chat-composer chat-composer-wrap"' in chat_r.text
+            )
             assert 'class="sidebar-chat-rename sidebar-notebook-rename"' in chat_r.text
             assert 'id="notebook-chat-select"' not in chat_r.text
             assert 'id="sidebar-notebook-chats-menu"' in chat_r.text
@@ -2264,7 +2423,9 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
             assert "Delete Notebook" not in chat_r.text
             assert 'placeholder="New notebook title…"' not in chat_r.text
             assert "composer-model-select" in chat_r.text
-            assert chat_r.text.index('id="chat-form"') < chat_r.text.index('id="chat_model"')
+            assert chat_r.text.index('id="chat-form"') < chat_r.text.index(
+                'id="chat_model"'
+            )
             for q_id in (
                 'id="chat-queue-tray"',
                 'id="chat-queue-list"',
@@ -2284,9 +2445,14 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
             assert "Open notebook notes" not in chat_r.text
 
         for non_chat_view in ("sources", "notes"):
-            r = await client.get(f"/ui/partials/notebooks?notebook_id={nb.id}&view={non_chat_view}")
+            r = await client.get(
+                f"/ui/partials/notebooks?notebook_id={nb.id}&view={non_chat_view}"
+            )
             assert r.status_code == 200
-            assert 'class="chat-viewport notebooks-chat-viewport notebooks-split-layout"' in r.text
+            assert (
+                'class="chat-viewport notebooks-chat-viewport notebooks-split-layout"'
+                in r.text
+            )
             assert 'data-right-open="true"' in r.text
             assert f'data-right-tab="{non_chat_view}"' in r.text
             assert 'class="notebook-right-sidebar open"' in r.text
@@ -2294,8 +2460,12 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
             assert 'id="notebook-delete-btn"' not in r.text
             assert "Delete Notebook" not in r.text
             assert 'placeholder="New notebook title…"' not in r.text
-            sources_tag = re.search(r'<section id="notebook-right-pane-sources"[^>]*>', r.text)
-            notes_tag = re.search(r'<section id="notebook-right-pane-notes"[^>]*>', r.text)
+            sources_tag = re.search(
+                r'<section id="notebook-right-pane-sources"[^>]*>', r.text
+            )
+            notes_tag = re.search(
+                r'<section id="notebook-right-pane-notes"[^>]*>', r.text
+            )
             assert sources_tag is not None and notes_tag is not None
             if non_chat_view == "sources":
                 assert "hidden" not in sources_tag.group(0)
@@ -2310,7 +2480,9 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
         )
         assert added_src.status_code == 200
         src_id = (await fake_db.list_notebook_sources(nb.id))[0].id
-        toggle_r = await client.post(f"/ui/partials/notebooks/{nb.id}/sources/{src_id}/toggle")
+        toggle_r = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources/{src_id}/toggle"
+        )
         assert toggle_r.status_code == 200
         assert 'data-right-open="true"' in toggle_r.text
         assert 'data-right-tab="sources"' in toggle_r.text
@@ -2321,7 +2493,9 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
         assert "chat-composer-toolbar" in standalone_r.text
         assert 'id="chat-harness-toggle"' in standalone_r.text
         assert "composer-model-select" in standalone_r.text
-        assert standalone_r.text.index('id="chat-form"') < standalone_r.text.index('id="chat_model"')
+        assert standalone_r.text.index('id="chat-form"') < standalone_r.text.index(
+            'id="chat_model"'
+        )
         for q_id in (
             'id="chat-queue-tray"',
             'id="chat-queue-list"',
@@ -2358,9 +2532,9 @@ async def test_notebook_chat_uses_anchored_viewport_class_while_sources_and_note
 
 def test_approval_preview_css_has_no_height_cap_or_duplicate_rule() -> None:
     """Approval diff preview panel must not crop diffs with max-height or duplicate CSS blocks."""
-    css = (Path(__file__).resolve().parents[1] / "src" / "llm_proxy" / "static" / "ui.css").read_text(
-        encoding="utf-8"
-    )
+    css = (
+        Path(__file__).resolve().parents[1] / "src" / "llm_proxy" / "static" / "ui.css"
+    ).read_text(encoding="utf-8")
     blocks = re.findall(r"\.chat-approval-preview\s*\{([^}]*)\}", css)
     assert len(blocks) == 1
     body = blocks[0]
@@ -2413,7 +2587,9 @@ async def test_ui_stop_runaway_chat_conversation_and_orphan_stream_cleanup(
         assert nb_page.status_code == 200
         assert f'data-stop-message="{nb_msg.id}"' in nb_page.text
 
-        chat_page = await client.get(f"/ui/partials/chat?conversation_id={conv_chat.id}")
+        chat_page = await client.get(
+            f"/ui/partials/chat?conversation_id={conv_chat.id}"
+        )
         assert chat_page.status_code == 200
         assert f'data-stop-message="{chat_msg.id}"' in chat_page.text
 
@@ -2490,7 +2666,9 @@ async def test_chat_routes_unified_tools_preserve_and_single_conversation_event(
     tmp_path,
 ) -> None:
     """Regenerate/edit preserve builtin tools, delete/detach keep workspace settings, and chat_send emits one conversation event."""
-    ws_settings = test_settings.model_copy(update={"agent_workspace_root": str(tmp_path)})
+    ws_settings = test_settings.model_copy(
+        update={"agent_workspace_root": str(tmp_path)}
+    )
     await fake_db.upsert_instance(
         "unified-vllm",
         InstanceUpsertRequest(
@@ -2499,7 +2677,9 @@ async def test_chat_routes_unified_tools_preserve_and_single_conversation_event(
             llm_base_url="http://192.168.1.150:8000",
         ),
     )
-    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Detach Settings NB"))
+    nb = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Detach Settings NB")
+    )
     nb_conv = await fake_db.create_conversation(
         title="Attached Chat", model="qwen-32b", notebook_id=nb.id
     )
@@ -2508,7 +2688,9 @@ async def test_chat_routes_unified_tools_preserve_and_single_conversation_event(
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = _json.loads(request.content.decode("utf-8"))
-        tools = [t["function"]["name"] for t in body.get("tools", []) if isinstance(t, dict)]
+        tools = [
+            t["function"]["name"] for t in body.get("tools", []) if isinstance(t, dict)
+        ]
         seen_tool_names.append(tools)
         return httpx.Response(
             200,
@@ -2516,7 +2698,9 @@ async def test_chat_routes_unified_tools_preserve_and_single_conversation_event(
             content=b'data: {"choices":[{"delta":{"content":"Okay"}}]}\n\ndata: [DONE]\n\n',
         )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=handler
+    )
 
     app, client = _mounted_client(
         settings=ws_settings,
@@ -2524,7 +2708,11 @@ async def test_chat_routes_unified_tools_preserve_and_single_conversation_event(
         pm=fake_power_manager,
         batch_enqueue=fake_batch_enqueue,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        client,
+    ):
         app.state.http_client = upstream
 
         # Detach from notebook keeps built-in tool toggles rendered
@@ -2601,10 +2789,13 @@ async def test_ui_csp_allows_self_hosted_monaco_workers_without_unsafe_eval(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-    ) as client:
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client,
+    ):
         resp = await client.get("/ui/")
 
     assert resp.status_code == 200
@@ -2628,10 +2819,13 @@ async def test_ui_serves_vendored_monaco_assets_and_lazy_loads(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-    ) as client:
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client,
+    ):
         home = await client.get("/ui/")
         assert home.status_code == 200
         assert "ui_monaco.js" in home.text
@@ -2646,3 +2840,655 @@ async def test_ui_serves_vendored_monaco_assets_and_lazy_loads(
             r = await client.get(asset_path)
             assert r.status_code == 200, asset_path
             assert len(r.content) > 100, asset_path
+
+
+async def test_vscode_workbench_shell_activity_bar_topbar_and_statusbar(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 1: VS Code workbench exposes titlebar, activity bar, status bar, and Dark Modern CSS."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        resp = await client.get("/ui/")
+        assert resp.status_code == 200
+        for token in (
+            'id="vscode-titlebar"',
+            'id="vscode-toggle-left-btn"',
+            'id="vscode-toggle-right-btn"',
+            'id="vscode-activity-bar"',
+            'aria-label="Activity Bar"',
+            'id="activity-explorer-btn"',
+            'id="activity-search-btn"',
+            'id="sidebar-settings-link"',
+            'id="vscode-statusbar"',
+            'id="statusbar-node"',
+            'id="statusbar-editor"',
+        ):
+            assert token in resp.text, token
+
+        css_resp = await client.get("/ui/static/ui.css")
+        assert css_resp.status_code == 200
+        for css_token in (
+            "#181818",
+            "#1f1f1f",
+            "--vscode-activity-w",
+            "--vscode-titlebar-h",
+            "--vscode-statusbar-h",
+        ):
+            assert css_token in css_resp.text, css_token
+
+
+async def test_vscode_left_sidebar_collapsible_notebooks_and_chats(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 2: Left sidebar renders collapsible NOTEBOOKS (top) and CHATS (bottom) accordions with icons."""
+    from llm_proxy.models import NotebookUpsertRequest
+
+    await fake_db.create_notebook(NotebookUpsertRequest(title="Project Alpha"))
+    await fake_db.create_conversation(title="Design Chat", model="qwen-32b")
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        resp = await client.get("/ui/")
+        assert resp.status_code == 200
+        for token in (
+            'id="sidebar-notebooks-section"',
+            'id="sidebar-chats-section"',
+            "Notebooks",
+            "Chats",
+            "tree-icon-notebook",
+            "tree-icon-chat",
+            "Project Alpha",
+            "Design Chat",
+        ):
+            assert token in resp.text, token
+
+
+async def test_phase3_simplified_editing_note_save_quick_source_and_autosave_setting(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 3: Editable note save JSON, quick-create source JSON, autosave toggle, and streamlined editor."""
+    from llm_proxy.models import NotebookNoteCreateRequest, NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Edit Flow NB"))
+    note = await fake_db.add_notebook_note(
+        nb.id,
+        NotebookNoteCreateRequest(title="Draft Note", content="Initial note body."),
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    headers = {"HX-Request": "true"}
+    async with app.router.lifespan_context(app), client:
+        # 1. Settings exposes auto-save toggle checked by default
+        settings_r = await client.get("/ui/?tab=settings")
+        assert settings_r.status_code == 200
+        assert 'id="setting-editor-autosave" type="checkbox" checked' in settings_r.text
+
+        # 2. Save note via JSON endpoint
+        save_r = await client.post(
+            f"/ui/notebooks/{nb.id}/notes/{note.id}/save",
+            headers=headers,
+            json={
+                "title": "Updated Note",
+                "content": "# Updated\n\nSaved from Monaco.",
+            },
+        )
+        assert save_r.status_code == 200
+        saved_json = save_r.json()
+        assert saved_json["id"] == note.id
+        assert saved_json["title"] == "Updated Note"
+        assert "Saved from Monaco." in saved_json["content"]
+        persisted = await fake_db.get_notebook_note(nb.id, note.id)
+        assert persisted is not None
+        assert persisted.title == "Updated Note"
+        assert "Saved from Monaco." in persisted.content
+
+        # Missing note -> 404; blank content -> 422
+        missing_r = await client.post(
+            f"/ui/notebooks/{nb.id}/notes/999999/save",
+            headers=headers,
+            json={"title": "Nope", "content": "Hello"},
+        )
+        assert missing_r.status_code == 404
+        empty_r = await client.post(
+            f"/ui/notebooks/{nb.id}/notes/{note.id}/save",
+            headers=headers,
+            json={"title": "Empty", "content": "   "},
+        )
+        assert empty_r.status_code == 422
+
+        # 3. Quick-create source JSON
+        quick_r = await client.post(
+            f"/ui/notebooks/{nb.id}/sources/quick",
+            headers=headers,
+            json={"title": "scratch.md"},
+        )
+        assert quick_r.status_code == 200
+        qjson = quick_r.json()
+        assert qjson["title"] == "scratch.md"
+        assert qjson["language"] == "markdown"
+        assert qjson["id"] > 0
+
+        # 4. Notebook partial renders streamlined VS Code tab bar & quick-create source button
+        nb_r = await client.get(
+            f"/ui/partials/notebooks?notebook_id={nb.id}&view=sources"
+        )
+        assert nb_r.status_code == 200
+        assert 'id="notebook-editor-breadcrumb"' in nb_r.text
+        assert 'id="notebook-quick-new-source-btn"' in nb_r.text
+
+
+async def test_phase4_vscode_full_width_chat_when_chat_is_active(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Phase 4: Active chat fills all remaining screen space to the right of the left sidebar."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        resp = await client.get("/ui/?tab=chat")
+        assert resp.status_code == 200
+        assert 'class="vscode-chat-workbench"' in resp.text
+        assert 'class="chat-viewport vscode-full-chat" id="chat-panel"' in resp.text
+        assert 'id="vscode-welcome-pane"' not in resp.text
+
+        css_resp = await client.get("/ui/static/ui.css")
+        assert css_resp.status_code == 200
+        for css_token in (
+            ".vscode-chat-workbench .vscode-full-chat",
+            "body.chat-pane-collapsed",
+        ):
+            assert css_token in css_resp.text, css_token
+
+
+async def test_copilot_inline_source_diff_review_tray_and_editor_bar(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Notebook workbench renders Copilot-style Changed Files tray and floating Keep/Undo editor bar."""
+    from llm_proxy.models import NotebookSourceCreateRequest, NotebookUpsertRequest
+    from llm_proxy.ui.notebook_tools import prepare_notebook_source_diff_meta
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Copilot Diff NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="main.py",
+            content='def main():\n    print("Hello")\n',
+            source_type="text",
+        ),
+    )
+
+    meta = await prepare_notebook_source_diff_meta(
+        fake_db,
+        nb.id,
+        src.id,
+        old_text='    print("Hello")',
+        new_text='    print("Updated")',
+    )
+    assert meta is not None
+    assert meta["source_id"] == src.id
+    assert meta["source_title"] == "main.py"
+    assert meta["additions"] == 1
+    assert meta["deletions"] == 1
+    assert 'print("Hello")' in meta["original_content"]
+    assert 'print("Updated")' in meta["proposed_content"]
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        nb_r = await client.get(
+            f"/ui/partials/notebooks?notebook_id={nb.id}&view=sources"
+        )
+        assert nb_r.status_code == 200
+        for token in (
+            'id="copilot-review-tray"',
+            'id="copilot-editor-review-bar"',
+            'id="copilot-editor-keep-btn"',
+            'id="copilot-editor-undo-btn"',
+            'id="copilot-editor-hunk-counter"',
+            'id="copilot-editor-prev-hunk-btn"',
+            'id="copilot-editor-next-hunk-btn"',
+        ):
+            assert token in nb_r.text, token
+
+        js_r = await client.get("/ui/static/ui_monaco.js")
+        assert js_r.status_code == 200
+        assert "openPendingApprovalDiff" in js_r.text
+        assert "clearPendingApprovalDiff" in js_r.text
+
+
+async def test_editor_autocomplete_setting_enabled_by_default_and_wired_to_monaco(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """General Settings exposes Editor Autocomplete toggle checked by default and wired to Monaco."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        settings_r = await client.get("/ui/?tab=settings")
+        assert settings_r.status_code == 200
+        assert (
+            'id="setting-editor-autocomplete" type="checkbox" checked'
+            in settings_r.text
+        )
+
+        panels_r = await client.get("/ui/static/ui_panels.js")
+        assert panels_r.status_code == 200
+        assert "getEditorAutocompleteEnabled" in panels_r.text
+        assert "setting-editor-autocomplete" in panels_r.text
+
+        monaco_r = await client.get("/ui/static/ui_monaco.js")
+        assert monaco_r.status_code == 200
+        assert "syncMonacoEditorOptions" in monaco_r.text
+        assert "quickSuggestions" in monaco_r.text
+        assert "suggestOnTriggerCharacters" in monaco_r.text
+
+
+async def test_resizable_sidebar_sections_and_workbench_splitters(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Left sidebar Notebooks/Chats accordions and workbench panes expose accessible drag splitters."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        r = await client.get("/ui/")
+        assert r.status_code == 200
+        for token in (
+            'id="vscode-sidebar-splitter"',
+            'id="vscode-sidebar-panes-splitter"',
+            'aria-orientation="horizontal"',
+            'aria-controls="sidebar-notebooks-section sidebar-chats-section"',
+        ):
+            assert token in r.text, token
+
+        ui_js = await client.get("/ui/static/ui.js")
+        assert ui_js.status_code == 200
+        assert "llm_proxy_sidebar_split_ratio" in ui_js.text
+        assert "vscode-sidebar-panes-splitter" in ui_js.text
+        assert "setPointerCapture" in ui_js.text
+
+        css_r = await client.get("/ui/static/ui.css")
+        assert css_r.status_code == 200
+        assert ".vscode-pane-splitter" in css_r.text
+        assert "cursor: row-resize;" in css_r.text
+        assert "body.resizing-row" in css_r.text
+        assert "body.resizing-col" in css_r.text
+
+
+async def test_notebook_sources_and_notes_live_in_left_explorer_file_tree(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Active notebook sources and notes render directly under the left Explorer file tree."""
+    from llm_proxy.models import (
+        NotebookNoteCreateRequest,
+        NotebookSourceCreateRequest,
+        NotebookUpsertRequest,
+    )
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Unified Tree NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="chapter1.md",
+            content="# Chapter 1\nHello world.",
+            source_type="markdown",
+        ),
+    )
+    note = await fake_db.add_notebook_note(
+        nb.id,
+        NotebookNoteCreateRequest(
+            title="Outline Note",
+            content="Key points",
+            note_type="note",
+        ),
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        r = await client.get(f"/ui/?tab=notebooks&notebook_id={nb.id}")
+        assert r.status_code == 200
+        for token in (
+            'id="sidebar-notebook-sources-menu"',
+            'id="sidebar-notebook-notes-menu"',
+            f'data-open-source="{src.id}"',
+            "chapter1.md",
+            f'data-open-note="{note.id}"',
+            "Outline Note",
+        ):
+            assert token in r.text, token
+
+        tog_r = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/sources/{src.id}/toggle"
+        )
+        assert tog_r.status_code == 200
+        assert 'id="sidebar-chats"' in tog_r.text
+        assert 'hx-swap-oob="outerHTML"' in tog_r.text
+
+        css_r = await client.get("/ui/static/ui.css")
+        assert css_r.status_code == 200
+        assert "body.vscode-workbench .notebook-right-sidebar" in css_r.text
+
+
+async def test_inline_note_creation_in_explorer_tree_and_quick_endpoint(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Users can create notebook notes inline from the Explorer tree via quick + or inline form."""
+    from llm_proxy.models import NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Inline Note NB"))
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        r = await client.get(f"/ui/?tab=notebooks&notebook_id={nb.id}")
+        assert r.status_code == 200
+        for token in (
+            f'data-quick-new-note="{nb.id}"',
+            f'hx-post="/ui/partials/notebooks/{nb.id}/notes"',
+            'class="sidebar-add-source-details sidebar-add-note-details"',
+            "+ New note",
+        ):
+            assert token in r.text, token
+
+        quick_r = await client.post(
+            f"/ui/notebooks/{nb.id}/notes/quick",
+            json={"title": "Meeting Scratchpad"},
+            headers={"HX-Request": "true"},
+        )
+        assert quick_r.status_code == 200
+        data = quick_r.json()
+        assert data["notebook_id"] == nb.id
+        assert data["title"] == "Meeting Scratchpad"
+        assert data["note_type"] == "note"
+        assert "Meeting Scratchpad" in data["content"]
+
+        missing_r = await client.post(
+            "/ui/notebooks/999999/notes/quick",
+            json={"title": "Ghost Note"},
+            headers={"HX-Request": "true"},
+        )
+        assert missing_r.status_code == 404
+
+        form_r = await client.post(
+            f"/ui/partials/notebooks/{nb.id}/notes",
+            data={"title": "Inline Form Note", "content": "Captured inline."},
+            headers={"HX-Request": "true"},
+        )
+        assert form_r.status_code == 200
+        assert 'id="sidebar-chats"' in form_r.text
+        assert 'hx-swap-oob="outerHTML"' in form_r.text
+        assert "Inline Form Note" in form_r.text
+
+        monaco_js = await client.get("/ui/static/ui_monaco.js")
+        assert monaco_js.status_code == 200
+        assert "data-quick-new-note" in monaco_js.text
+        assert "/notes/quick" in monaco_js.text
+
+
+async def test_activity_bar_separate_notebooks_and_chats_views_without_collapsible_sections(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Activity Bar switches flat Notebooks/Chats lists; Notebook children stay collapsible; Chats group by day."""
+    from datetime import UTC, datetime, timedelta
+
+    from llm_proxy.models import NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Dedicated Icon NB"))
+    now = datetime.now(UTC)
+    c_today = await fake_db.create_conversation(title="Chat Today", model="qwen-32b")
+    c_week = await fake_db.create_conversation(title="Chat This Week", model="qwen-32b")
+    c_older = await fake_db.create_conversation(title="Chat Older", model="qwen-32b")
+    fake_db.conversations[c_today.id] = c_today.model_copy(update={"updated_at": now})
+    fake_db.conversations[c_week.id] = c_week.model_copy(
+        update={"updated_at": now - timedelta(days=3)}
+    )
+    fake_db.conversations[c_older.id] = c_older.model_copy(
+        update={"updated_at": now - timedelta(days=15)}
+    )
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        chat_r = await client.get("/ui/")
+        assert chat_r.status_code == 200
+        for token in (
+            'id="activity-explorer-btn"',
+            'data-sidebar-view="notebooks"',
+            'id="activity-chats-btn"',
+            'data-sidebar-view="chats"',
+            'id="vscode-sidebar-title"',
+            'id="app-sidebar" class="sidebar vscode-sidebar" data-sidebar-view="chats"',
+            'class="sidebar-chat-group-label"',
+            ">Today<",
+            ">This Week<",
+            ">Older<",
+        ):
+            assert token in chat_r.text, token
+
+        assert (
+            chat_r.text.index(">Today<")
+            < chat_r.text.index("Chat Today")
+            < chat_r.text.index(">This Week<")
+            < chat_r.text.index("Chat This Week")
+            < chat_r.text.index(">Older<")
+            < chat_r.text.index("Chat Older")
+        )
+
+        nb_r = await client.get(f"/ui/?tab=notebooks&notebook_id={nb.id}")
+        assert nb_r.status_code == 200
+        assert (
+            'id="app-sidebar" class="sidebar vscode-sidebar" data-sidebar-view="notebooks"'
+            in nb_r.text
+        )
+        for collapsible_id in (
+            '<details id="sidebar-notebook-chats-menu"',
+            '<details id="sidebar-notebook-sources-menu"',
+            '<details id="sidebar-notebook-notes-menu"',
+        ):
+            assert collapsible_id in nb_r.text, collapsible_id
+
+        css_r = await client.get("/ui/static/ui.css")
+        assert css_r.status_code == 200
+        for css_token in (
+            "#app-sidebar[data-sidebar-view] .vscode-accordion-header",
+            '#app-sidebar[data-sidebar-view="notebooks"] #sidebar-chats-section',
+            '#app-sidebar[data-sidebar-view="chats"] #sidebar-notebooks-section',
+            ".sidebar-chat-group-label",
+        ):
+            assert css_token in css_r.text, css_token
+
+        js_r = await client.get("/ui/static/ui.js")
+        assert js_r.status_code == 200
+        assert "activity-chats-btn" in js_r.text
+        assert "llm_proxy_sidebar_view" in js_r.text
+
+
+async def test_notebook_accordion_fills_sidebar_height_without_nested_scrollbars(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Each notebook is a collapsible accordion; open notebook fills height and pins others to bottom."""
+    from llm_proxy.models import NotebookUpsertRequest
+
+    nb1 = await fake_db.create_notebook(NotebookUpsertRequest(title="Alpha Notebook"))
+    nb2 = await fake_db.create_notebook(NotebookUpsertRequest(title="Beta Notebook"))
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        r = await client.get(f"/ui/?tab=notebooks&notebook_id={nb1.id}")
+        assert r.status_code == 200
+        assert (
+            f'class="sidebar-notebook-accordion is-open" data-notebook-accordion="{nb1.id}"'
+            in r.text
+        )
+        assert (
+            f'class="sidebar-notebook-accordion" data-notebook-accordion="{nb2.id}"'
+            in r.text
+        )
+        assert f'data-toggle-notebook-accordion="{nb1.id}"' in r.text
+
+        css_r = await client.get("/ui/static/ui.css")
+        assert css_r.status_code == 200
+        for token in (
+            ".sidebar-notebook-accordion",
+            ".sidebar-notebook-accordion.is-open",
+            "max-height: none;",
+        ):
+            assert token in css_r.text, token
+
+
+async def test_readyz_endpoint_reports_db_readiness(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """GET /readyz returns 200 when database health succeeds and 503 when unreachable."""
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        ok_r = await client.get("/readyz")
+        assert ok_r.status_code == 200
+        assert ok_r.json() == {"status": "ready", "database": "ok"}
+
+        async def _down() -> bool:
+            return False
+
+        fake_db.check_health = _down  # type: ignore[method-assign]
+        fail_r = await client.get("/readyz")
+        assert fail_r.status_code == 503
+        assert fail_r.json() == {"status": "not_ready", "database": "unreachable"}
+
+
+async def test_notebook_source_viewer_renders_index_status_card_and_embedding_counts(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+) -> None:
+    """Source Chunks viewer renders an Index Status card with embedding counts and Re-index action."""
+    from llm_proxy.models import NotebookSourceCreateRequest, NotebookUpsertRequest
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Index Card NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="lore.md",
+            content="# Chapter 1\nSome lore text.\n\n# Chapter 2\nMore lore text.\n",
+            source_type="markdown",
+        ),
+    )
+    chunks = await fake_db.list_notebook_chunks(nb.id, source_id=src.id)
+    assert len(chunks) >= 1
+
+    app, client = _mounted_client(
+        settings=test_settings,
+        db=fake_db,
+        pm=fake_power_manager,
+        batch_enqueue=fake_batch_enqueue,
+    )
+    async with app.router.lifespan_context(app), client:
+        r0 = await client.get(f"/ui/partials/notebooks/{nb.id}/sources/{src.id}")
+        assert r0.status_code == 200
+        assert 'id="notebook-source-index-card"' in r0.text
+        assert f"0 / {len(chunks)} chunks embedded" in r0.text
+        assert "Fast" in r0.text
+        assert (
+            f"/ui/partials/notebooks/{nb.id}/sources/{src.id}/reindex?viewer=1"
+            in r0.text
+        )
+
+        for ch in chunks:
+            await fake_db.set_notebook_chunk_embedding(ch.id, [0.1, 0.2, 0.3])
+        await fake_db.set_notebook_source_indexing_status(nb.id, src.id, "ready_smart")
+
+        r1 = await client.get(f"/ui/partials/notebooks/{nb.id}/sources/{src.id}")
+        assert r1.status_code == 200
+        assert f"{len(chunks)} / {len(chunks)} chunks embedded" in r1.text
+        assert "Smart" in r1.text
+        assert "Vector Ready" in r1.text
+
+        await fake_db.set_notebook_source_indexing_status(nb.id, src.id, "refining")
+        r2 = await client.get(f"/ui/partials/notebooks/{nb.id}/sources/{src.id}")
+        assert r2.status_code == 200
+        assert 'hx-trigger="every 3s"' in r2.text

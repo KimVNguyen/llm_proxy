@@ -77,7 +77,9 @@ async def get_notebook(notebook_id: int, request: Request) -> NotebookRecord:
     """Fetch a single Notebook workspace by ID."""
     nb = await request.app.state.db.get_notebook(notebook_id)
     if nb is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found"
+        )
     return nb
 
 
@@ -95,7 +97,9 @@ async def update_notebook(
     db = request.app.state.db
     saved = await db.update_notebook(notebook_id, payload)
     if saved is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found"
+        )
     await db.record_audit_event(
         actor=actor_from_request(request),
         action="notebook.upsert",
@@ -114,7 +118,9 @@ async def delete_notebook(notebook_id: int, request: Request) -> Response:
     db = request.app.state.db
     deleted = await db.delete_notebook(notebook_id)
     if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Notebook not found"
+        )
     await db.record_audit_event(
         actor=actor_from_request(request),
         action="notebook.delete",

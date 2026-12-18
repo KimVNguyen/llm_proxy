@@ -32,7 +32,9 @@ def _build_client(
         batch_enqueue_fn=batch_enqueue,
         mount_ui_app=False,
     )
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
 
 
 async def _wait_event_or_task_error(
@@ -70,14 +72,19 @@ async def test_proxy_requires_auth_and_returns_503_when_unconfigured(
     """/v1/* rejects invalid auth with 401 and returns 503 if no nodes exist."""
     empty_db = FakeDatabase(initial_nodes=[])
     pm = FakePowerManager(empty_db)
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=empty_db,
-        pm=pm,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
-        no_auth = await client.post("/v1/chat/completions", json={"model": "m", "messages": []})
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=empty_db,
+            pm=pm,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
+        no_auth = await client.post(
+            "/v1/chat/completions", json={"model": "m", "messages": []}
+        )
         assert no_auth.status_code == 401
 
         bad_auth = await client.post(
@@ -101,7 +108,9 @@ async def test_node_queue_bounds_concurrency_waiting_and_cancellation() -> None:
     entered_first = asyncio.Event()
     release_first = asyncio.Event()
 
-    async def worker(entered: asyncio.Event | None = None, hold: asyncio.Event | None = None) -> None:
+    async def worker(
+        entered: asyncio.Event | None = None, hold: asyncio.Event | None = None
+    ) -> None:
         async with queue.acquire():
             if entered is not None:
                 entered.set()
@@ -162,13 +171,16 @@ async def test_proxy_returns_429_when_node_queue_is_full(
         return httpx.Response(200, json={"id": "ok", "choices": []})
 
     upstream_transport = httpx.MockTransport(slow_handler)
-    async with httpx.AsyncClient(transport=upstream_transport) as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient(transport=upstream_transport) as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         t1 = asyncio.create_task(
             client.post(
                 "/v1/chat/completions",
@@ -182,7 +194,10 @@ async def test_proxy_returns_429_when_node_queue_is_full(
             overflow = await client.post(
                 "/v1/chat/completions",
                 headers=auth_headers,
-                json={"model": "qwen", "messages": [{"role": "user", "content": "hi2"}]},
+                json={
+                    "model": "qwen",
+                    "messages": [{"role": "user", "content": "hi2"}],
+                },
             )
             assert overflow.status_code == 429
             assert "Retry-After" in overflow.headers
@@ -211,13 +226,16 @@ async def test_proxy_cold_boot_timeout_returns_504_and_releases_lease(
     """Boot timeout returns 504 and leaves zero active leases behind."""
     fake_power_manager.wake_error = NodeBootTimeoutError("boot timed out")
 
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         resp = await client.post(
             "/v1/chat/completions",
             headers=auth_headers,
@@ -245,7 +263,9 @@ async def test_proxy_non_streaming_forwards_verbatim_logs_db_and_handles_get_and
             json={
                 "id": "chatcmpl-1",
                 "model": "qwen-32b",
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello!"}}],
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "Hello!"}}
+                ],
             },
         )
 
@@ -253,7 +273,9 @@ async def test_proxy_non_streaming_forwards_verbatim_logs_db_and_handles_get_and
         side_effect=chat_handler
     )
     respx.get("http://192.168.1.150:8000/v1/models").mock(
-        return_value=httpx.Response(200, json={"object": "list", "data": [{"id": "qwen-32b"}]})
+        return_value=httpx.Response(
+            200, json={"object": "list", "data": [{"id": "qwen-32b"}]}
+        )
     )
     respx.post("http://192.168.1.150:8000/v1/embeddings").mock(
         return_value=httpx.Response(400, json={"error": {"message": "bad input"}})
@@ -262,13 +284,16 @@ async def test_proxy_non_streaming_forwards_verbatim_logs_db_and_handles_get_and
         side_effect=httpx.ReadTimeout("upstream timed out")
     )
 
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         # 1. Successful POST with query params & custom header
         ok = await client.post(
             "/v1/chat/completions?foo=bar",
@@ -347,13 +372,17 @@ def test_sse_stream_accumulator_content_tools_usage_split_utf8_and_cap() -> None
     assert summary["usage"] == {"prompt_tokens": 5, "completion_tokens": 7}
     assert summary["tool_calls"][0]["id"] == "call_1"
     assert summary["tool_calls"][0]["function"]["name"] == "lookup"
-    assert json.loads(summary["tool_calls"][0]["function"]["arguments"]) == {"q": "edge-1"}
+    assert json.loads(summary["tool_calls"][0]["function"]["arguments"]) == {
+        "q": "edge-1"
+    }
 
     # Memory cap enforcement
     capped = SSEStreamAccumulator(max_bytes=120)
     big_piece = "x" * 200
     for i in range(5):
-        payload = json.dumps({"choices": [{"index": 0, "delta": {"content": f"{i}:{big_piece}"}}]})
+        payload = json.dumps(
+            {"choices": [{"index": 0, "delta": {"content": f"{i}:{big_piece}"}}]}
+        )
         capped.feed(f"data: {payload}\n\n".encode())
     capped_text, _ = capped.finalize()
     assert capped.truncated is True
@@ -363,7 +392,12 @@ def test_sse_stream_accumulator_content_tools_usage_split_utf8_and_cap() -> None
 def test_sse_stream_accumulator_feed_event_matches_feed() -> None:
     """feed_event() produces the exact same summary and content as feed() without double parsing."""
     events = [
-        {"id": "1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hello "}}]},
+        {
+            "id": "1",
+            "choices": [
+                {"index": 0, "delta": {"role": "assistant", "content": "Hello "}}
+            ],
+        },
         {
             "id": "1",
             "choices": [
@@ -433,18 +467,25 @@ async def test_proxy_streaming_tees_sse_and_handles_midstream_error_and_cap(
         )
 
     settings = test_settings.model_copy(update={"stream_capture_max_bytes": 100})
-    async with httpx.AsyncClient(transport=httpx.MockTransport(stream_handler)) as upstream, _build_client(
-        settings=settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(stream_handler)) as upstream,
+        _build_client(
+            settings=settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         # 1. Complete stream
         resp = await client.post(
             "/v1/chat/completions",
             headers=auth_headers,
-            json={"model": "qwen", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "qwen",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         assert resp.status_code == 200
         assert "text/event-stream" in resp.headers["content-type"]
@@ -452,15 +493,19 @@ async def test_proxy_streaming_tees_sse_and_handles_midstream_error_and_cap(
 
         # 2. Client still receives full payload even when DB capture buffer is capped
         huge_chunks = [
-            f'data: {{"choices":[{{"index":0,"delta":{{"content":"{"A"*80}"}}}}]}}\n\n'.encode(),
-            f'data: {{"choices":[{{"index":0,"delta":{{"content":"{"B"*80}"}}}}]}}\n\n'.encode(),
+            f'data: {{"choices":[{{"index":0,"delta":{{"content":"{"A" * 80}"}}}}]}}\n\n'.encode(),
+            f'data: {{"choices":[{{"index":0,"delta":{{"content":"{"B" * 80}"}}}}]}}\n\n'.encode(),
             b"data: [DONE]\n\n",
         ]
         mode["parts"] = huge_chunks
         capped_resp = await client.post(
             "/v1/chat/completions",
             headers=auth_headers,
-            json={"model": "qwen", "stream": True, "messages": [{"role": "user", "content": "big"}]},
+            json={
+                "model": "qwen",
+                "stream": True,
+                "messages": [{"role": "user", "content": "big"}],
+            },
         )
         assert capped_resp.status_code == 200
         assert capped_resp.content == b"".join(huge_chunks)
@@ -472,7 +517,11 @@ async def test_proxy_streaming_tees_sse_and_handles_midstream_error_and_cap(
             await client.post(
                 "/v1/chat/completions",
                 headers=auth_headers,
-                json={"model": "qwen", "stream": True, "messages": [{"role": "user", "content": "fail"}]},
+                json={
+                    "model": "qwen",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "fail"}],
+                },
             )
 
     reqs = sorted(fake_db.requests.values(), key=lambda r: r.id)
@@ -520,13 +569,16 @@ async def test_proxy_routes_by_model_and_instance_header(
         return_value=httpx.Response(200, json={"target": "8001"})
     )
 
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         r_embed = await client.post(
             "/v1/embeddings",
             headers=auth_headers,
@@ -591,15 +643,20 @@ async def test_instance_api_key_encrypted_at_rest_and_forwarded_upstream(
         captured_auth.append(request.headers.get("authorization"))
         return httpx.Response(200, json={"ok": True})
 
-    respx.post("http://192.168.1.150:8002/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.150:8002/v1/chat/completions").mock(
+        side_effect=handler
+    )
 
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         resp = await client.post(
             "/v1/chat/completions",
             headers=auth_headers,
@@ -621,7 +678,9 @@ async def test_proxy_strips_filesystem_model_paths_and_maps_upstream_id(
     """/v1/models and /v1/chat/completions never leak local filesystem paths in responses or logs."""
     from llm_proxy.models import InstanceUpsertRequest
 
-    raw_path = "/home/user/.cache/huggingface/hub/gemma/snapshots/123/gemma-4-E4B.Q4_K_M.gguf"
+    raw_path = (
+        "/home/user/.cache/huggingface/hub/gemma/snapshots/123/gemma-4-E4B.Q4_K_M.gguf"
+    )
     await fake_db.upsert_instance(
         "llama",
         InstanceUpsertRequest(
@@ -658,21 +717,28 @@ async def test_proxy_strips_filesystem_model_paths_and_maps_upstream_id(
                 f'data: {{"model": "{raw_path}", "choices": [{{"delta": {{"content": "Hi"}}}}]}}\n\n'
                 "data: [DONE]\n\n"
             ).encode()
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         return httpx.Response(
             200,
             json={"model": raw_path, "choices": [{"message": {"content": "Hello"}}]},
         )
 
-    respx.post("http://192.168.1.155:8080/v1/chat/completions").mock(side_effect=chat_handler)
+    respx.post("http://192.168.1.155:8080/v1/chat/completions").mock(
+        side_effect=chat_handler
+    )
 
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         models_resp = await client.get(
             "/v1/models",
             headers={**auth_headers, "X-LLM-Instance": "llama"},
@@ -687,7 +753,10 @@ async def test_proxy_strips_filesystem_model_paths_and_maps_upstream_id(
         non_stream = await client.post(
             "/v1/chat/completions",
             headers=auth_headers,
-            json={"model": "gemma-4-E4B.Q4_K_M", "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "gemma-4-E4B.Q4_K_M",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         assert non_stream.status_code == 200
         assert non_stream.json()["model"] == "gemma-4-E4B.Q4_K_M"
@@ -735,7 +804,11 @@ async def test_proxy_strips_sensitive_headers_blocks_traversal_and_handles_decry
     from llm_proxy.models import InstanceUpsertRequest, SecretDecryptionError
 
     assert derive_fernet_key("s") != _derive_legacy_fernet_key("s")
-    legacy_token = Fernet(_derive_legacy_fernet_key("old-api-secret")).encrypt(b"upstream-key").decode("ascii")
+    legacy_token = (
+        Fernet(_derive_legacy_fernet_key("old-api-secret"))
+        .encrypt(b"upstream-key")
+        .decode("ascii")
+    )
     rot_settings = test_settings.model_copy(
         update={
             "llm_proxy_encryption_key": "new-enc-secret",
@@ -766,16 +839,25 @@ async def test_proxy_strips_sensitive_headers_blocks_traversal_and_handles_decry
         seen_headers.append({k.lower(): v for k, v in request.headers.items()})
         return httpx.Response(200, json={"id": "ok", "choices": []})
 
-    respx.post("http://192.168.1.150:8009/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.150:8009/v1/chat/completions").mock(
+        side_effect=handler
+    )
 
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
-        for bad_proxy_path in ("/v1/..%2fadmin", "/v1/chat/%2e%2e/secret", "/v1/%252e%252e/x"):
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
+        for bad_proxy_path in (
+            "/v1/..%2fadmin",
+            "/v1/chat/%2e%2e/secret",
+            "/v1/%252e%252e/x",
+        ):
             bad_resp = await client.get(bad_proxy_path, headers=auth_headers)
             assert bad_resp.status_code == 400
 
@@ -800,7 +882,10 @@ async def test_proxy_strips_sensitive_headers_blocks_traversal_and_handles_decry
                 "Connection": "X-Hop-Secret",
                 "X-Hop-Secret": "leak",
             },
-            json={"model": "sec-model", "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "sec-model",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         assert ok_resp.status_code == 200
         assert len(seen_headers) == 1
@@ -825,7 +910,10 @@ async def test_proxy_strips_sensitive_headers_blocks_traversal_and_handles_decry
         decrypt_fail = await client.post(
             "/v1/chat/completions",
             headers=auth_headers,
-            json={"model": "sec-model", "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "sec-model",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         assert decrypt_fail.status_code == 500
 
@@ -873,13 +961,16 @@ async def test_v1_models_aggregates_enabled_instances_without_waking(
         ),
     )
 
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         resp = await client.get("/v1/models", headers=auth_headers)
         assert resp.status_code == 200
         ids = [item["id"] for item in resp.json()["data"]]
@@ -919,12 +1010,12 @@ async def test_connect_time_ssrf_policy_blocks_rebound_and_public_ips(
         with pytest.raises(UpstreamAddressBlockedError):
             await resolve_and_check(policy, blocked, 8080, resolver=_fake_resolve)
 
-    assert await resolve_and_check(policy, "lan.example", 8080, resolver=_fake_resolve) == [
-        "192.168.1.155"
-    ]
-    assert await resolve_and_check(policy, "tailnet.example", 8080, resolver=_fake_resolve) == [
-        "100.78.196.1"
-    ]
+    assert await resolve_and_check(
+        policy, "lan.example", 8080, resolver=_fake_resolve
+    ) == ["192.168.1.155"]
+    assert await resolve_and_check(
+        policy, "tailnet.example", 8080, resolver=_fake_resolve
+    ) == ["100.78.196.1"]
 
 
 async def test_unknown_model_and_disabled_instance_return_404_and_repo_ids_preserved(
@@ -967,23 +1058,32 @@ async def test_unknown_model_and_disabled_instance_return_404_and_repo_ids_prese
         ),
     )
 
-    async with httpx.AsyncClient() as upstream, _build_client(
-        settings=test_settings,
-        db=fake_db,
-        pm=fake_power_manager,
-        http_client=upstream,
-        batch_enqueue=fake_batch_enqueue,
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        _build_client(
+            settings=test_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            http_client=upstream,
+            batch_enqueue=fake_batch_enqueue,
+        ) as client,
+    ):
         unknown = await client.post(
             "/v1/chat/completions",
             headers=auth_headers,
-            json={"model": "does-not-exist", "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "does-not-exist",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         assert unknown.status_code == 404
 
         disabled = await client.post(
             "/v1/chat/completions",
             headers={**auth_headers, "X-LLM-Instance": "inst-disabled"},
-            json={"model": "hidden-model", "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "hidden-model",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         assert disabled.status_code == 404

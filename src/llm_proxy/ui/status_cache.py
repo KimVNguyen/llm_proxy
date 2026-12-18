@@ -62,7 +62,11 @@ class StatusSnapshotCache:
         if instance_name is not None:
             inst_ts = self._instance_probe_times.get(instance_name)
             inst_ok = self._instance_entries.get(instance_name)
-            return bool(inst_ok) and inst_ts is not None and (now - inst_ts) <= max_age_seconds
+            return (
+                bool(inst_ok)
+                and inst_ts is not None
+                and (now - inst_ts) <= max_age_seconds
+            )
         return bool(node_state[1])
 
     async def refresh_node(
@@ -73,6 +77,7 @@ class StatusSnapshotCache:
         ping_only_if_ssh_closed: bool = False,
     ) -> tuple[bool, bool]:
         """Probe a single node's reachability and LLM health and update cache."""
+
         async def _check_health_fast() -> bool:
             try:
                 return bool(
@@ -88,7 +93,11 @@ class StatusSnapshotCache:
         if check_ssh is not None:
             if ping_only_if_ssh_closed:
                 ssh_open = bool(await check_ssh(node.host, 22, 1.0))
-                ping_ok = True if ssh_open else bool(await power_manager.ping_host(node.host, 1))
+                ping_ok = (
+                    True
+                    if ssh_open
+                    else bool(await power_manager.ping_host(node.host, 1))
+                )
             else:
                 ping_ok, ssh_open = await asyncio.gather(
                     power_manager.ping_host(node.host, 1),
@@ -181,7 +190,9 @@ class StatusSnapshotCache:
             except (TimeoutError, OSError, RuntimeError):
                 return inst.instance_name, inst.node_name, False
 
-        inst_results = await asyncio.gather(*(_probe_instance(inst) for inst in instances))
+        inst_results = await asyncio.gather(
+            *(_probe_instance(inst) for inst in instances)
+        )
         now = time.monotonic()
         for name, node_name, ok in inst_results:
             self._instance_entries[name] = ok

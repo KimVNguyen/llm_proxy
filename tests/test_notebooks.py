@@ -52,7 +52,9 @@ def _client(
         batch_enqueue_fn=batch_enqueue,
         mount_ui_app=False,
     )
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
 
 
 def _make_blank_pdf_bytes() -> bytes:
@@ -79,7 +81,9 @@ async def test_notebooks_api_requires_bearer_auth(
     ) as client:
         assert (await client.get("/api/notebooks")).status_code == 401
         assert (
-            await client.get("/api/notebooks", headers={"Authorization": "Bearer wrong"})
+            await client.get(
+                "/api/notebooks", headers={"Authorization": "Bearer wrong"}
+            )
         ).status_code == 401
         assert (
             await client.post("/api/notebooks", json={"title": "Test Notebook"})
@@ -118,7 +122,13 @@ async def test_notebooks_sources_notes_crud_and_failure_paths(
         src = await client.post(
             f"/api/notebooks/{nb_id}/sources/upload",
             headers=auth_headers,
-            files={"file": ("spec.md", b"# Power\nWoL UDP port 9.\n\n# Auth\nBearer token.", "text/markdown")},
+            files={
+                "file": (
+                    "spec.md",
+                    b"# Power\nWoL UDP port 9.\n\n# Auth\nBearer token.",
+                    "text/markdown",
+                )
+            },
         )
         assert src.status_code == 200
         src_id = src.json()["id"]
@@ -161,7 +171,11 @@ async def test_notebooks_sources_notes_crud_and_failure_paths(
         note = await client.post(
             f"/api/notebooks/{nb_id}/notes",
             headers=auth_headers,
-            json={"title": "Key Finding", "content": "WoL uses UDP port 9.", "note_type": "note"},
+            json={
+                "title": "Key Finding",
+                "content": "WoL uses UDP port 9.",
+                "note_type": "note",
+            },
         )
         assert note.status_code == 200
         note_id = note.json()["id"]
@@ -183,13 +197,19 @@ async def test_notebooks_sources_notes_crud_and_failure_paths(
         assert blank_pdf.status_code == 422
 
         # Expected failure: missing notebook -> 404
-        assert (await client.get("/api/notebooks/99999", headers=auth_headers)).status_code == 404
+        assert (
+            await client.get("/api/notebooks/99999", headers=auth_headers)
+        ).status_code == 404
 
         assert (
-            await client.delete(f"/api/notebooks/{nb_id}/notes/{note_id}", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_id}/notes/{note_id}", headers=auth_headers
+            )
         ).status_code == 204
         assert (
-            await client.delete(f"/api/notebooks/{nb_id}/sources/{src_id}", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_id}/sources/{src_id}", headers=auth_headers
+            )
         ).status_code == 204
         assert (
             await client.delete(f"/api/notebooks/{nb_id}", headers=auth_headers)
@@ -223,7 +243,10 @@ def test_chunking_rrf_and_validation() -> None:
     with pytest.raises(ValueError, match="PDF header"):
         extract_text_from_upload(b"not a pdf", filename="fake.pdf")
     with pytest.raises(ValueError, match="active content"):
-        extract_text_from_upload(b"%PDF-1.4\n1 0 obj\n<< /JavaScript (alert(1)) >>\n%%EOF", filename="evil.pdf")
+        extract_text_from_upload(
+            b"%PDF-1.4\n1 0 obj\n<< /JavaScript (alert(1)) >>\n%%EOF",
+            filename="evil.pdf",
+        )
     with pytest.raises(ValueError, match="binary or control"):
         extract_text_from_upload(b"hello\x00world", filename="null.txt")
     with pytest.raises(ValidationError):
@@ -271,7 +294,9 @@ async def test_notebook_rag_respects_per_source_toggle_and_embeddings_fallback(
     chunks_s1 = await fake_db.list_notebook_chunks(nb.id, source_id=s1.id)
     await fake_db.set_notebook_chunk_embedding(chunks_s1[0].id, [1.0, 0.0])
 
-    embed_settings = test_settings.model_copy(update={"memory_embedding_model": "bge-m3"})
+    embed_settings = test_settings.model_copy(
+        update={"memory_embedding_model": "bge-m3"}
+    )
     respx.post("http://192.168.1.150:8000/v1/embeddings").mock(
         return_value=httpx.Response(500, json={"error": "down"})
     )
@@ -319,7 +344,9 @@ async def test_format_conversation_markdown(fake_db: FakeDatabase) -> None:
     assert "<summary>Reasoning</summary>" in with_reasoning
     assert "Check config defaults" in with_reasoning
 
-    without_reasoning = format_conversation_markdown(conv, msgs, include_reasoning=False)
+    without_reasoning = format_conversation_markdown(
+        conv, msgs, include_reasoning=False
+    )
     assert "Via UDP port 9." in without_reasoning
     assert "<summary>Reasoning</summary>" not in without_reasoning
     assert "Check config defaults" not in without_reasoning
@@ -360,8 +387,12 @@ async def test_notebook_chat_assign_detach_and_save_as_source_api(
         nb_id = nb_resp.json()["id"]
 
         # Auth checks
-        assert (await client.post(f"/api/notebooks/{nb_id}/chats/{conv.id}")).status_code == 401
-        assert (await client.delete(f"/api/notebooks/{nb_id}/chats/{conv.id}")).status_code == 401
+        assert (
+            await client.post(f"/api/notebooks/{nb_id}/chats/{conv.id}")
+        ).status_code == 401
+        assert (
+            await client.delete(f"/api/notebooks/{nb_id}/chats/{conv.id}")
+        ).status_code == 401
         assert (
             await client.post(f"/api/notebooks/{nb_id}/sources/from-chat/{conv.id}")
         ).status_code == 401
@@ -414,17 +445,23 @@ async def test_notebook_chat_assign_detach_and_save_as_source_api(
         )
         assert assign_resp.status_code == 200
         assert assign_resp.json()["notebook_id"] == nb_id
-        assert [c.id for c in await fake_db.list_conversations(notebook_id=nb_id)] == [conv.id]
+        assert [c.id for c in await fake_db.list_conversations(notebook_id=nb_id)] == [
+            conv.id
+        ]
         assert conv.id not in [
             c.id for c in await fake_db.list_conversations(standalone_only=True)
         ]
 
         # Expected failures for assign
         assert (
-            await client.post(f"/api/notebooks/99999/chats/{conv.id}", headers=auth_headers)
+            await client.post(
+                f"/api/notebooks/99999/chats/{conv.id}", headers=auth_headers
+            )
         ).status_code == 404
         assert (
-            await client.post(f"/api/notebooks/{nb_id}/chats/99999", headers=auth_headers)
+            await client.post(
+                f"/api/notebooks/{nb_id}/chats/99999", headers=auth_headers
+            )
         ).status_code == 404
 
         # Detach chat back to standalone
@@ -434,14 +471,20 @@ async def test_notebook_chat_assign_detach_and_save_as_source_api(
         )
         assert detach_resp.status_code == 200
         assert detach_resp.json()["notebook_id"] is None
-        assert conv.id in [c.id for c in await fake_db.list_conversations(standalone_only=True)]
+        assert conv.id in [
+            c.id for c in await fake_db.list_conversations(standalone_only=True)
+        ]
 
         # Expected failures for detach
         assert (
-            await client.delete(f"/api/notebooks/{nb_id}/chats/{conv.id}", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_id}/chats/{conv.id}", headers=auth_headers
+            )
         ).status_code == 404
         assert (
-            await client.delete(f"/api/notebooks/{nb_id}/chats/99999", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_id}/chats/99999", headers=auth_headers
+            )
         ).status_code == 404
 
         # Safe notebook deletion detaches linked chats instead of orphaning them
@@ -564,7 +607,9 @@ async def test_notebook_source_dedup_and_atomic_chunk_replacement(
 
 def test_structural_chunking_preserves_code_tables_chat_turns_and_offsets() -> None:
     """Structural chunker keeps code blocks, tables, and Q&A pairs intact with valid offsets."""
-    code_block = "```python\n" + "\n".join(f"x_{i} = {i} * 2" for i in range(60)) + "\n```"
+    code_block = (
+        "```python\n" + "\n".join(f"x_{i} = {i} * 2" for i in range(60)) + "\n```"
+    )
     table_block = "| Key | Value |\n|---|---|\n" + "\n".join(
         f"| k{i} | v{i}_long_description_value |" for i in range(30)
     )
@@ -582,8 +627,12 @@ def test_structural_chunking_preserves_code_tables_chat_turns_and_offsets() -> N
 
     chunks = build_structural_chunks("Spec", doc, target_tokens=200, max_tokens=500)
     assert len(chunks) >= 2
-    assert any(code_block in c.content for c in chunks), "Fenced code block must not be split"
-    assert any(table_block in c.content for c in chunks), "Markdown table must not be split"
+    assert any(code_block in c.content for c in chunks), (
+        "Fenced code block must not be split"
+    )
+    assert any(table_block in c.content for c in chunks), (
+        "Markdown table must not be split"
+    )
     assert any("System > Config" in c.heading_path for c in chunks)
     for c in chunks:
         assert 0 <= c.start_char < c.end_char <= len(doc)
@@ -596,7 +645,9 @@ def test_structural_chunking_preserves_code_tables_chat_turns_and_offsets() -> N
         "## User\n\nHow do I increase it?\n\n"
         "## Assistant (qwen-32b)\n\nSet BOOT_TIMEOUT_SECONDS=180 in .env."
     )
-    chat_chunks = build_structural_chunks("Chat: Debug", chat_md, target_tokens=80, max_tokens=200)
+    chat_chunks = build_structural_chunks(
+        "Chat: Debug", chat_md, target_tokens=80, max_tokens=200
+    )
     assert any(
         "Why did node-1 fail health check?" in c.content
         and "Because port 8000 timed out after 10s." in c.content
@@ -731,7 +782,10 @@ async def test_index_notebook_source_job_auto_wakes_and_embeds(
         )
     )
     embed_settings = test_settings.model_copy(
-        update={"memory_embedding_model": "qwen-32b", "notebook_chunking_model": "qwen-32b"}
+        update={
+            "memory_embedding_model": "qwen-32b",
+            "notebook_chunking_model": "qwen-32b",
+        }
     )
     async with httpx.AsyncClient() as client:
         status_out = await index_notebook_source_job(
@@ -779,7 +833,9 @@ async def test_notebook_source_reindex_api_enqueues_and_handles_404(
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Reindex"))
     src = await fake_db.add_notebook_source(
         nb.id,
-        NotebookSourceCreateRequest(title="Doc", content="Body text.", source_type="text"),
+        NotebookSourceCreateRequest(
+            title="Doc", content="Body text.", source_type="text"
+        ),
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -862,10 +918,14 @@ async def test_notebook_prompt_blocks_include_database_source_ids(
     fake_db: FakeDatabase,
 ) -> None:
     """Both full-context and RAG prompt blocks expose database source_id=N on every [idx] header."""
-    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Source ID Prompt NB"))
+    nb = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Source ID Prompt NB")
+    )
     temp_src = await fake_db.add_notebook_source(
         nb.id,
-        NotebookSourceCreateRequest(title="Deleted Earlier", content="old", source_type="markdown"),
+        NotebookSourceCreateRequest(
+            title="Deleted Earlier", content="old", source_type="markdown"
+        ),
     )
     await fake_db.delete_notebook_source(nb.id, temp_src.id)
     lore = await fake_db.add_notebook_source(
@@ -911,18 +971,28 @@ async def test_select_notebook_prompt_context_uses_rag_above_full_context_cap(
 ) -> None:
     """Sources exceeding notebook_full_context_max_tokens use Hybrid RRF RAG even on large n_ctx."""
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="RAG Cap NB"))
-    ch1_body = "\n".join(f"Chapter 1 line {i}: dragon lore and castle." for i in range(1, 120))
-    ch2_body = "\n".join(f"Chapter 2 line {i}: ocean voyage and compass." for i in range(1, 120))
-    await fake_db.add_notebook_source(
-        nb.id,
-        NotebookSourceCreateRequest(title="Chapter 1", content=ch1_body, source_type="markdown"),
+    ch1_body = "\n".join(
+        f"Chapter 1 line {i}: dragon lore and castle." for i in range(1, 120)
+    )
+    ch2_body = "\n".join(
+        f"Chapter 2 line {i}: ocean voyage and compass." for i in range(1, 120)
     )
     await fake_db.add_notebook_source(
         nb.id,
-        NotebookSourceCreateRequest(title="Chapter 2", content=ch2_body, source_type="markdown"),
+        NotebookSourceCreateRequest(
+            title="Chapter 1", content=ch1_body, source_type="markdown"
+        ),
+    )
+    await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="Chapter 2", content=ch2_body, source_type="markdown"
+        ),
     )
 
-    capped_settings = test_settings.model_copy(update={"notebook_full_context_max_tokens": 500})
+    capped_settings = test_settings.model_copy(
+        update={"notebook_full_context_max_tokens": 500}
+    )
     prompt, meta = await select_notebook_prompt_context(
         db=fake_db,
         notebook_id=nb.id,
@@ -956,7 +1026,9 @@ async def test_notebooks_api_complete_crud_non_sequential_ids_and_404s(
         )
         assert nb_a.status_code == 200
         assert (
-            await client.delete(f"/api/notebooks/{nb_a.json()['id']}", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_a.json()['id']}", headers=auth_headers
+            )
         ).status_code == 204
 
         nb_b = await client.post(
@@ -975,7 +1047,9 @@ async def test_notebooks_api_complete_crud_non_sequential_ids_and_404s(
         fetched = await client.get(f"/api/notebooks/{nb_id}", headers=auth_headers)
         assert fetched.status_code == 200
         assert fetched.json()["description"] == "initial desc"
-        assert (await client.get("/api/notebooks/99999", headers=auth_headers)).status_code == 404
+        assert (
+            await client.get("/api/notebooks/99999", headers=auth_headers)
+        ).status_code == 404
 
         patched_nb = await client.patch(
             f"/api/notebooks/{nb_id}",
@@ -985,7 +1059,9 @@ async def test_notebooks_api_complete_crud_non_sequential_ids_and_404s(
         assert patched_nb.status_code == 200
         assert patched_nb.json()["title"] == "Updated NB"
         assert patched_nb.json()["description"] == "updated desc"
-        fetched_after = await client.get(f"/api/notebooks/{nb_id}", headers=auth_headers)
+        fetched_after = await client.get(
+            f"/api/notebooks/{nb_id}", headers=auth_headers
+        )
         assert fetched_after.json()["title"] == "Updated NB"
         assert (
             await client.patch(
@@ -1012,7 +1088,11 @@ async def test_notebooks_api_complete_crud_non_sequential_ids_and_404s(
         src2 = await client.post(
             f"/api/notebooks/{nb_id}/sources",
             headers=auth_headers,
-            json={"title": "Second", "content": "# Heading\nBody line.", "source_type": "markdown"},
+            json={
+                "title": "Second",
+                "content": "# Heading\nBody line.",
+                "source_type": "markdown",
+            },
         )
         assert src2.status_code == 200
         src_id = src2.json()["id"]
@@ -1037,7 +1117,10 @@ async def test_notebooks_api_complete_crud_non_sequential_ids_and_404s(
         edited = await client.patch(
             f"/api/notebooks/{nb_id}/sources/{src_id}",
             headers=auth_headers,
-            json={"title": "Second v2", "content": "# Revised\nUpdated body.\n\n# Part 2\nMore."},
+            json={
+                "title": "Second v2",
+                "content": "# Revised\nUpdated body.\n\n# Part 2\nMore.",
+            },
         )
         assert edited.status_code == 200
         assert edited.json()["title"] == "Second v2"
@@ -1052,10 +1135,14 @@ async def test_notebooks_api_complete_crud_non_sequential_ids_and_404s(
         ).status_code == 404
 
         assert (
-            await client.delete(f"/api/notebooks/{nb_id}/sources/{src_id}", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_id}/sources/{src_id}", headers=auth_headers
+            )
         ).status_code == 204
         assert (
-            await client.delete(f"/api/notebooks/{nb_id}/sources/{src_id}", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_id}/sources/{src_id}", headers=auth_headers
+            )
         ).status_code == 404
 
         # Notes create (non-1 ID) + DELETE + 404s
@@ -1088,10 +1175,14 @@ async def test_notebooks_api_complete_crud_non_sequential_ids_and_404s(
             )
         ).status_code == 404
         assert (
-            await client.delete(f"/api/notebooks/{nb_id}/notes/{note_id}", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_id}/notes/{note_id}", headers=auth_headers
+            )
         ).status_code == 204
         assert (
-            await client.delete(f"/api/notebooks/{nb_id}/notes/{note_id}", headers=auth_headers)
+            await client.delete(
+                f"/api/notebooks/{nb_id}/notes/{note_id}", headers=auth_headers
+            )
         ).status_code == 404
 
         # Deleting notebook detaches linked conversation back to standalone and 404s on repeat delete
@@ -1175,8 +1266,18 @@ async def test_index_notebook_source_job_releases_lease_before_embeddings_and_ba
                         "message": {
                             "content": json.dumps(
                                 [
-                                    {"start": 1, "end": 1, "title": "First", "summary": "S1"},
-                                    {"start": 2, "end": 2, "title": "Second", "summary": "S2"},
+                                    {
+                                        "start": 1,
+                                        "end": 1,
+                                        "title": "First",
+                                        "summary": "S1",
+                                    },
+                                    {
+                                        "start": 2,
+                                        "end": 2,
+                                        "title": "Second",
+                                        "summary": "S2",
+                                    },
                                 ]
                             )
                         }
@@ -1199,7 +1300,9 @@ async def test_index_notebook_source_job_releases_lease_before_embeddings_and_ba
             },
         )
 
-    respx.post("http://192.168.1.150:8000/v1/embeddings").mock(side_effect=_embed_handler)
+    respx.post("http://192.168.1.150:8000/v1/embeddings").mock(
+        side_effect=_embed_handler
+    )
 
     batch_calls: list[list[tuple[int, list[float]]]] = []
     orig_batch = fake_db.set_notebook_chunk_embeddings_batch
@@ -1211,7 +1314,10 @@ async def test_index_notebook_source_job_releases_lease_before_embeddings_and_ba
     fake_db.set_notebook_chunk_embeddings_batch = _spy_batch  # type: ignore[method-assign]
 
     settings = test_settings.model_copy(
-        update={"memory_embedding_model": "qwen-32b", "notebook_chunking_model": "qwen-32b"}
+        update={
+            "memory_embedding_model": "qwen-32b",
+            "notebook_chunking_model": "qwen-32b",
+        }
     )
     async with httpx.AsyncClient() as client:
         status_out = await index_notebook_source_job(
@@ -1267,7 +1373,9 @@ async def test_save_notebook_source_and_reindex_conflict_and_noop_skip(
         enqueued_calls.append(source_id)
 
     app_state = SimpleNamespace(notebook_index_enqueue_fn=_fake_enqueue)
-    smart_settings = test_settings.model_copy(update={"notebook_smart_chunking_mode": "auto"})
+    smart_settings = test_settings.model_copy(
+        update={"notebook_smart_chunking_mode": "auto"}
+    )
 
     # 1) Title-only / no-op content save must NOT enqueue smart indexing
     noop_res = await save_notebook_source_and_reindex(
@@ -1324,3 +1432,77 @@ async def test_save_notebook_source_and_reindex_conflict_and_noop_skip(
         ev.action == "notebook.source.update" and ev.target == f"{nb.id}:{src.id}"
         for ev in fake_db.audit_events
     )
+
+
+@respx.mock
+async def test_index_notebook_source_job_resolves_synced_instance_model_and_strips_think_tags(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+) -> None:
+    """Smart indexing falls back to instance.models[0] when model_name is blank and strips <think> tags."""
+    await fake_db.upsert_instance(
+        "strata-multi",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="",
+            llm_base_url="http://192.168.1.180:8080",
+        ),
+    )
+    await fake_db.set_instance_models("strata-multi", ["qwen-synced-35b"])
+
+    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Synced Model NB"))
+    src = await fake_db.add_notebook_source(
+        nb.id,
+        NotebookSourceCreateRequest(
+            title="sheet.md",
+            content="# Intro\n\nCharacter bio.\n\n# Arc\n\nStory arc details.",
+            source_type="markdown",
+        ),
+    )
+
+    seen_payloads: list[dict[str, object]] = []
+
+    def _handle_chat(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "<think>Blocks [B0] and [B1] are intro, [B2] and [B3] are arc.</think>\n"
+                                '[{"start": 0, "end": 3, "title": "Full Sheet", "summary": "Bio and arc."}]'
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    respx.post("http://192.168.1.180:8080/v1/chat/completions").mock(
+        side_effect=_handle_chat
+    )
+
+    settings = test_settings.model_copy(
+        update={"notebook_chunking_model": "", "memory_embedding_model": ""}
+    )
+    async with httpx.AsyncClient() as http_client:
+        final_status = await index_notebook_source_job(
+            nb.id,
+            src.id,
+            db=fake_db,
+            power_manager=fake_power_manager,
+            http_client=http_client,
+            settings=settings,
+        )
+
+    assert final_status == "ready_smart"
+    assert len(seen_payloads) == 1
+    assert seen_payloads[0].get("model") == "qwen-synced-35b"
+    updated = await fake_db.get_notebook_source(nb.id, src.id)
+    assert updated is not None
+    assert updated.indexing_status == "ready_smart"
+    assert updated.chunking_mode == "llm_logical"

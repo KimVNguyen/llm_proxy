@@ -99,7 +99,9 @@ def summarize_request_row(
     if include_bodies:
         summary_row["request_pretty"] = json.dumps(req.request_json, indent=2)
         summary_row["response_pretty"] = (
-            json.dumps(req.response_json, indent=2) if req.response_json is not None else ""
+            json.dumps(req.response_json, indent=2)
+            if req.response_json is not None
+            else ""
         )
         summary_row["assembled_text"] = req.assembled_text or ""
     return summary_row
@@ -120,8 +122,12 @@ class UIController:
         self.db = db
         self.power_manager = power_manager
         self.batch_enqueue_fn = batch_enqueue_fn
-        self.status_cache = status_cache if status_cache is not None else StatusSnapshotCache()
-        self.node_selector = node_selector if node_selector is not None else NodeSelector(db)
+        self.status_cache = (
+            status_cache if status_cache is not None else StatusSnapshotCache()
+        )
+        self.node_selector = (
+            node_selector if node_selector is not None else NodeSelector(db)
+        )
         self.allow_loopback_upstreams = allow_loopback_upstreams
         self._bg_wake_tasks: set[asyncio.Task[None]] = set()
 
@@ -212,7 +218,9 @@ class UIController:
         )
         saved = await self.db.upsert_instance(normalized_inst, clean_payload)
         if saved.enabled:
-            await self.power_manager.sync_instance_models(instance_name=saved.instance_name)
+            await self.power_manager.sync_instance_models(
+                instance_name=saved.instance_name
+            )
         return saved
 
     async def delete_instance(self, instance_name: str) -> tuple[str, bool]:

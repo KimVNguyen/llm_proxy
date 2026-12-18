@@ -36,7 +36,6 @@ from llm_proxy.ui.builtin_tools import (
     parse_optional_bool,
     parse_optional_int,
     prepare_file_patch,
-    prepare_notebook_source_patch,
     preview_file_patch,
     preview_file_write,
     preview_notebook_source_patch,
@@ -60,6 +59,10 @@ from llm_proxy.ui.mcp_tools import (
     ToolCallAccumulator,
     build_openai_tools_for_servers,
     execute_tool_calls,
+)
+from llm_proxy.ui.notebook_tools import (
+    prepare_notebook_source_diff_meta,
+    prepare_notebook_source_patch_with_meta,
 )
 from llm_proxy.upstream import UpstreamTarget, parse_sse_data_line
 
@@ -229,7 +232,11 @@ class ChatTurnRunner:
                     else ([], {})
                 )
                 # Reserve a conservative schema budget before building prompt context.
-                est_tool_tokens = estimate_tokens(json.dumps(mcp_tool_schemas)) if mcp_tool_schemas else 0
+                est_tool_tokens = (
+                    estimate_tokens(json.dumps(mcp_tool_schemas))
+                    if mcp_tool_schemas
+                    else 0
+                )
                 if notebook_id is not None or builtin_tools:
                     est_tool_tokens += 1500
 
@@ -251,7 +258,10 @@ class ChatTurnRunner:
                             use_memory_queue=True,
                         ):
                             if round_idx == 0:
-                                api_messages, full_sources_loaded = await self._build_api_messages(
+                                (
+                                    api_messages,
+                                    full_sources_loaded,
+                                ) = await self._build_api_messages(
                                     client=client,
                                     target=target,
                                     headers=headers,
@@ -280,16 +290,18 @@ class ChatTurnRunner:
                                 if target.upstream_model:
                                     upstream_payload["model"] = target.upstream_model
 
-                                builtin_schemas, builtin_handlers = build_openai_builtin_tools(
-                                    builtin_tools,
-                                    settings=self.settings,
-                                    db=self.db,
-                                    http_client=client,
-                                    actor=actor,
-                                    notebook_id=notebook_id,
-                                    conversation_id=conv_id,
-                                    exclude_message_id=assistant_msg.id,
-                                    full_notebook_sources_loaded=full_sources_loaded,
+                                builtin_schemas, builtin_handlers = (
+                                    build_openai_builtin_tools(
+                                        builtin_tools,
+                                        settings=self.settings,
+                                        db=self.db,
+                                        http_client=client,
+                                        actor=actor,
+                                        notebook_id=notebook_id,
+                                        conversation_id=conv_id,
+                                        exclude_message_id=assistant_msg.id,
+                                        full_notebook_sources_loaded=full_sources_loaded,
+                                    )
                                 )
                                 openai_tools = [*mcp_tool_schemas, *builtin_schemas]
                                 if openai_tools:
@@ -297,7 +309,9 @@ class ChatTurnRunner:
 
                                 req_record = await self.db.create_request(
                                     node_name=node.node_name,
-                                    instance_name=instance.instance_name if instance else "",
+                                    instance_name=instance.instance_name
+                                    if instance
+                                    else "",
                                     path="/v1/chat/completions",
                                     model=chosen_model,
                                     stream=True,
@@ -310,7 +324,9 @@ class ChatTurnRunner:
                                 )
 
                             while True:
-                                tool_acc = ToolCallAccumulator() if openai_tools else None
+                                tool_acc = (
+                                    ToolCallAccumulator() if openai_tools else None
+                                )
                                 exceeded_n_ctx: list[int] = []
                                 outcome = await self._stream_upstream(
                                     client=client,
@@ -326,8 +342,10 @@ class ChatTurnRunner:
                                     acc=acc,
                                     flush_partial=_flush_partial,
                                     tool_acc=tool_acc,
-                                    allow_tool_json_retry=bool(openai_tools) and not retried_tool_json,
-                                    allow_context_retry=(round_idx == 0) and not retried_context,
+                                    allow_tool_json_retry=bool(openai_tools)
+                                    and not retried_tool_json,
+                                    allow_context_retry=(round_idx == 0)
+                                    and not retried_context,
                                     context_limit_out=exceeded_n_ctx,
                                     perf_out=round_perfs,
                                 )
@@ -351,34 +369,37 @@ class ChatTurnRunner:
                                         if openai_tools
                                         else 0
                                     )
-                                    api_messages, full_sources_loaded = (
-                                        await self._build_api_messages(
-                                            client=client,
-                                            target=target,
-                                            headers=headers,
-                                            conv_id=conv_id,
-                                            assistant_id=assistant_msg.id,
-                                            conv_summary=conv_summary,
-                                            conv_summary_through=conv_summary_through,
-                                            chosen_model=chosen_model,
-                                            system_prompt=system_prompt,
-                                            instance=instance,
-                                            job=job,
-                                            notebook_id=notebook_id,
-                                            max_context_length=context_cap,
-                                            reserved_tokens=actual_tool_tokens,
-                                        )
-                                    )
-                                    builtin_schemas, builtin_handlers = build_openai_builtin_tools(
-                                        builtin_tools,
-                                        settings=self.settings,
-                                        db=self.db,
-                                        http_client=client,
-                                        actor=actor,
+                                    (
+                                        api_messages,
+                                        full_sources_loaded,
+                                    ) = await self._build_api_messages(
+                                        client=client,
+                                        target=target,
+                                        headers=headers,
+                                        conv_id=conv_id,
+                                        assistant_id=assistant_msg.id,
+                                        conv_summary=conv_summary,
+                                        conv_summary_through=conv_summary_through,
+                                        chosen_model=chosen_model,
+                                        system_prompt=system_prompt,
+                                        instance=instance,
+                                        job=job,
                                         notebook_id=notebook_id,
-                                        conversation_id=conv_id,
-                                        exclude_message_id=assistant_msg.id,
-                                        full_notebook_sources_loaded=full_sources_loaded,
+                                        max_context_length=context_cap,
+                                        reserved_tokens=actual_tool_tokens,
+                                    )
+                                    builtin_schemas, builtin_handlers = (
+                                        build_openai_builtin_tools(
+                                            builtin_tools,
+                                            settings=self.settings,
+                                            db=self.db,
+                                            http_client=client,
+                                            actor=actor,
+                                            notebook_id=notebook_id,
+                                            conversation_id=conv_id,
+                                            exclude_message_id=assistant_msg.id,
+                                            full_notebook_sources_loaded=full_sources_loaded,
+                                        )
                                     )
                                     openai_tools = [*mcp_tool_schemas, *builtin_schemas]
                                     upstream_payload["messages"] = api_messages
@@ -430,7 +451,10 @@ class ChatTurnRunner:
                         self.chat_manager.publish(job, "error", {"message": client_err})
                         return
                     round_calls = tool_acc.finalize() if tool_acc is not None else []
-                    if not round_calls or round_idx >= self.settings.mcp_max_tool_rounds:
+                    if (
+                        not round_calls
+                        or round_idx >= self.settings.mcp_max_tool_rounds
+                    ):
                         break
 
                     self.chat_manager.publish(
@@ -443,31 +467,43 @@ class ChatTurnRunner:
                             ]
                         },
                     )
-                    round_previews: dict[tuple[str, str], tuple[str, bool]] = {}
+                    round_previews: dict[
+                        tuple[str, str], tuple[str, bool, dict[str, Any] | None]
+                    ] = {}
 
-                    def _cache_key(tool_name: str, args: dict[str, Any]) -> tuple[str, str]:
+                    def _cache_key(
+                        tool_name: str, args: dict[str, Any]
+                    ) -> tuple[str, str]:
                         return tool_name, json.dumps(args, sort_keys=True, default=str)
 
                     async def _prevalidate_fn(
                         tool_name: str,
                         args: dict[str, Any],
-                        _previews: dict[tuple[str, str], tuple[str, bool]] = round_previews,
+                        _previews: dict[
+                            tuple[str, str], tuple[str, bool, dict[str, Any] | None]
+                        ] = round_previews,
                     ) -> str | None:
-                        err, preview_pair = await self._prevalidate_tool_call(
+                        err, preview_tuple = await self._prevalidate_tool_call(
                             tool_name,
                             args,
                             notebook_id=notebook_id,
                         )
-                        if err is None and preview_pair is not None:
-                            _previews[_cache_key(tool_name, args)] = preview_pair
+                        if err is None and preview_tuple is not None:
+                            _previews[_cache_key(tool_name, args)] = preview_tuple
                         return err
 
                     async def _approval_fn(
                         tool_name: str,
                         args: dict[str, Any],
-                        _previews: dict[tuple[str, str], tuple[str, bool]] = round_previews,
+                        _previews: dict[
+                            tuple[str, str], tuple[str, bool, dict[str, Any] | None]
+                        ] = round_previews,
                     ) -> tuple[bool, str]:
-                        cached_preview = _previews.pop(_cache_key(tool_name, args), None)
+                        cached = _previews.pop(_cache_key(tool_name, args), None)
+                        cached_preview = (
+                            (cached[0], cached[1]) if cached is not None else None
+                        )
+                        cached_meta = cached[2] if cached is not None else None
                         return await self._request_tool_approval(
                             job=job,
                             node=node,
@@ -477,6 +513,7 @@ class ChatTurnRunner:
                             notebook_id=notebook_id,
                             flush_partial=_flush_partial,
                             prepared_preview=cached_preview,
+                            prepared_diff_meta=cached_meta,
                         )
 
                     async def _on_tool_start(tool_name: str) -> None:
@@ -516,7 +553,9 @@ class ChatTurnRunner:
                                 continue
                             tname = tr.get("name")
                             if tname == "patch_notebook_source":
-                                raw_args = call.get("function", {}).get("arguments", "{}")
+                                raw_args = call.get("function", {}).get(
+                                    "arguments", "{}"
+                                )
                                 try:
                                     parsed_args = (
                                         json.loads(raw_args)
@@ -526,8 +565,13 @@ class ChatTurnRunner:
                                 except ValueError:
                                     parsed_args = {}
                                 if isinstance(parsed_args, dict):
-                                    sid = parse_optional_int(parsed_args.get("source_id"))
-                                    if sid is not None and sid not in updated_source_ids:
+                                    sid = parse_optional_int(
+                                        parsed_args.get("source_id")
+                                    )
+                                    if (
+                                        sid is not None
+                                        and sid not in updated_source_ids
+                                    ):
                                         updated_source_ids.append(sid)
                             elif tname == "save_notebook_source":
                                 out_txt = str(tr.get("output", ""))
@@ -535,14 +579,22 @@ class ChatTurnRunner:
                                 if marker_idx != -1:
                                     end_idx = out_txt.find(")", marker_idx + 4)
                                     if end_idx != -1:
-                                        sid = parse_optional_int(out_txt[marker_idx + 4 : end_idx])
-                                        if sid is not None and sid not in updated_source_ids:
+                                        sid = parse_optional_int(
+                                            out_txt[marker_idx + 4 : end_idx]
+                                        )
+                                        if (
+                                            sid is not None
+                                            and sid not in updated_source_ids
+                                        ):
                                             updated_source_ids.append(sid)
                         if updated_source_ids:
                             self.chat_manager.publish(
                                 job,
                                 "notebook_source_updated",
-                                {"notebook_id": notebook_id, "source_ids": updated_source_ids},
+                                {
+                                    "notebook_id": notebook_id,
+                                    "source_ids": updated_source_ids,
+                                },
                             )
                     for tr in traces:
                         reasoning_parts.append(
@@ -552,7 +604,8 @@ class ChatTurnRunner:
                         fast_write_finish
                         and traces
                         and all(
-                            tr.get("status") == "ok" and tr.get("name") in _TERMINAL_WRITE_TOOLS
+                            tr.get("status") == "ok"
+                            and tr.get("name") in _TERMINAL_WRITE_TOOLS
                             for tr in traces
                         )
                     ):
@@ -561,15 +614,23 @@ class ChatTurnRunner:
                             if len(traces) == 1
                             else "\n".join(f"- {tr['output']}" for tr in traces)
                         )
-                        confirm_chunk = f"\n\n{confirm_body}" if content_parts else confirm_body
+                        confirm_chunk = (
+                            f"\n\n{confirm_body}" if content_parts else confirm_body
+                        )
                         content_parts.append(confirm_chunk)
-                        self.chat_manager.publish(job, "delta", {"content": confirm_chunk})
+                        self.chat_manager.publish(
+                            job, "delta", {"content": confirm_chunk}
+                        )
                         await _flush_partial(force=True)
                         break
                     compacted_calls = _compact_completed_tool_calls(round_calls, traces)
                     upstream_payload["messages"] = [
                         *upstream_payload["messages"],
-                        {"role": "assistant", "content": None, "tool_calls": compacted_calls},
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": compacted_calls,
+                        },
                         *tool_messages,
                     ]
             finally:
@@ -586,7 +647,9 @@ class ChatTurnRunner:
                 assembled_text=(
                     final_content if self.settings.request_log_store_content else None
                 ),
-                response_json=summary if self.settings.request_log_store_content else None,
+                response_json=summary
+                if self.settings.request_log_store_content
+                else None,
             )
             await self.db.update_chat_message(
                 assistant_msg.id,
@@ -626,7 +689,13 @@ class ChatTurnRunner:
             )
             self.chat_manager.publish(job, "status", {"text": "Stopped"})
             self.chat_manager.publish(job, "done", {"stopped": True})
-        except (httpx.HTTPError, LLMProxyError, ValueError, RuntimeError, OSError) as exc:
+        except (
+            httpx.HTTPError,
+            LLMProxyError,
+            ValueError,
+            RuntimeError,
+            OSError,
+        ) as exc:
             if isinstance(exc, httpx.HTTPError) and node_name_used:
                 sc = getattr(self.app_state, "status_cache", None)
                 if sc is not None and hasattr(sc, "invalidate"):
@@ -639,7 +708,9 @@ class ChatTurnRunner:
                 exc, fallback="Chat request failed; check server logs."
             )
             if req_record is not None:
-                await self.db.complete_request(req_record.id, status="failed", error=clean_err)
+                await self.db.complete_request(
+                    req_record.id, status="failed", error=clean_err
+                )
             await self.db.update_chat_message(
                 assistant_msg.id,
                 content="".join(content_parts) or f"Error: {client_err}",
@@ -683,7 +754,10 @@ class ChatTurnRunner:
             m
             for m in all_msgs
             if m.id != assistant_id
-            and not (m.role == "assistant" and (m.status != "completed" or not m.content.strip()))
+            and not (
+                m.role == "assistant"
+                and (m.status != "completed" or not m.content.strip())
+            )
         ]
 
         prompt_block = ""
@@ -762,7 +836,9 @@ class ChatTurnRunner:
             self.chat_manager.publish(job, "sources", {"sources": sources_meta})
             api_messages.append({"role": "system", "content": prompt_block})
         if notebook_id is not None and active_source_id is not None:
-            active_src = await self.db.get_notebook_source(notebook_id, active_source_id)
+            active_src = await self.db.get_notebook_source(
+                notebook_id, active_source_id
+            )
             if active_src is not None:
                 api_messages.append(
                     {
@@ -784,27 +860,29 @@ class ChatTurnRunner:
         args: dict[str, Any],
         *,
         notebook_id: int | None,
-    ) -> tuple[str | None, tuple[str, bool] | None]:
-        """Validate mutable patch targets and return (error, cached_preview_pair) in one pass."""
+    ) -> tuple[str | None, tuple[str, bool, dict[str, Any] | None] | None]:
+        """Validate mutable patch targets and return (error, cached_preview_tuple) in one pass."""
         edits_arg = args.get("edits") if isinstance(args.get("edits"), list) else None
         replace_all_arg = parse_optional_bool(args.get("replace_all"))
         if tool_name == "patch_notebook_source" and notebook_id is not None:
             parsed_source_id = parse_optional_int(args.get("source_id")) or 0
-            err, preview = await prepare_notebook_source_patch(
+            err, preview, diff_meta = await prepare_notebook_source_patch_with_meta(
                 self.db,
                 notebook_id,
                 parsed_source_id,
                 old_text=str(args.get("old_text", "") or ""),
                 new_text=str(args.get("new_text", "") or ""),
                 new_title=(
-                    str(args["new_title"]) if args.get("new_title") is not None else None
+                    str(args["new_title"])
+                    if args.get("new_title") is not None
+                    else None
                 ),
                 start_line=parse_optional_int(args.get("start_line")),
                 end_line=parse_optional_int(args.get("end_line")),
                 edits=edits_arg,
                 replace_all=replace_all_arg,
             )
-            return err, (preview, True)
+            return err, (preview, True, diff_meta)
         if tool_name == "patch_file":
             err, preview = prepare_file_patch(
                 self.settings.agent_workspace_root,
@@ -816,7 +894,7 @@ class ChatTurnRunner:
                 edits=edits_arg,
                 replace_all=replace_all_arg,
             )
-            return err, (preview, True)
+            return err, (preview, True, None)
         return None, None
 
     async def _build_approval_preview(
@@ -841,7 +919,9 @@ class ChatTurnRunner:
                 old_text=str(args.get("old_text", "") or ""),
                 new_text=str(args.get("new_text", "") or ""),
                 new_title=(
-                    str(args["new_title"]) if args.get("new_title") is not None else None
+                    str(args["new_title"])
+                    if args.get("new_title") is not None
+                    else None
                 ),
                 start_line=parse_optional_int(args.get("start_line")),
                 end_line=parse_optional_int(args.get("end_line")),
@@ -868,7 +948,10 @@ class ChatTurnRunner:
                 content=str(args.get("content", "")),
             )
             return preview, is_diff
-        return f"{args.get('path', '')} ({len(str(args.get('content', '')))} chars)", is_diff
+        return (
+            f"{args.get('path', '')} ({len(str(args.get('content', '')))} chars)",
+            is_diff,
+        )
 
     async def _request_tool_approval(
         self,
@@ -881,6 +964,7 @@ class ChatTurnRunner:
         notebook_id: int | None,
         flush_partial: Callable[..., Awaitable[None]],
         prepared_preview: tuple[str, bool] | None = None,
+        prepared_diff_meta: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Emit an approval card, persist its state in segments, and wait for user decision/feedback."""
         entry = self.chat_manager.create_approval(assistant_msg.id, tool_name, args)
@@ -901,16 +985,42 @@ class ChatTurnRunner:
             "status": "pending",
             "feedback": "",
         }
+        sse_payload: dict[str, Any] = {
+            "approval_id": entry.approval_id,
+            "name": tool_name,
+            "preview": preview,
+            "is_diff": is_diff,
+        }
+        if tool_name == "patch_notebook_source" and notebook_id is not None:
+            diff_meta = prepared_diff_meta
+            if diff_meta is None and prepared_preview is None:
+                raw_sid = parse_optional_int(args.get("source_id")) or 0
+                if raw_sid > 0:
+                    diff_meta = await prepare_notebook_source_diff_meta(
+                        self.db,
+                        notebook_id,
+                        raw_sid,
+                        old_text=str(args.get("old_text", "") or ""),
+                        new_text=str(args.get("new_text", "") or ""),
+                        new_title=str(args.get("new_title", "") or "") or None,
+                        start_line=parse_optional_int(args.get("start_line")),
+                        end_line=parse_optional_int(args.get("end_line")),
+                        edits=args.get("edits")
+                        if isinstance(args.get("edits"), list)
+                        else None,
+                        replace_all=parse_optional_bool(args.get("replace_all")),
+                    )
+            if diff_meta is not None:
+                sse_payload.update(diff_meta)
+                approval_seg["source_id"] = str(diff_meta["source_id"])
+                approval_seg["source_title"] = str(diff_meta["source_title"])
+                approval_seg["additions"] = str(diff_meta["additions"])
+                approval_seg["deletions"] = str(diff_meta["deletions"])
         job.segments.append(approval_seg)
         self.chat_manager.publish(
             job,
             "tool_approval",
-            {
-                "approval_id": entry.approval_id,
-                "name": tool_name,
-                "preview": preview,
-                "is_diff": is_diff,
-            },
+            sse_payload,
         )
         self.chat_manager.publish(
             job,
@@ -1028,13 +1138,16 @@ class ChatTurnRunner:
                 if (
                     upstream_resp.status_code == 500
                     and allow_tool_json_retry
-                    and "failed to parse tool call arguments as json" in err_body.lower()
+                    and "failed to parse tool call arguments as json"
+                    in err_body.lower()
                 ):
                     return "retry_tool_json"
                 msg = sanitize_error_text(
                     f"Upstream HTTP {upstream_resp.status_code}: {err_body[:300]}"
                 )
-                await self.db.complete_request(req_record.id, status="failed", error=msg)
+                await self.db.complete_request(
+                    req_record.id, status="failed", error=msg
+                )
                 await self.db.update_chat_message(
                     assistant_msg.id,
                     content=msg,
@@ -1056,8 +1169,12 @@ class ChatTurnRunner:
                 await _process_sse_line(line_buf)
             if perf_out is not None:
                 round_end = time.monotonic()
-                ttft_ms = ((first_token_at - round_start) * 1000.0) if first_token_at else 0.0
-                decode_ms = ((round_end - first_token_at) * 1000.0) if first_token_at else 0.0
+                ttft_ms = (
+                    ((first_token_at - round_start) * 1000.0) if first_token_at else 0.0
+                )
+                decode_ms = (
+                    ((round_end - first_token_at) * 1000.0) if first_token_at else 0.0
+                )
                 perf_out.append(
                     {
                         "timings": round_timings,

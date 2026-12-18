@@ -39,7 +39,9 @@ async def create_session(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
     except NodeNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
 
     try:
         await power_manager.ensure_node_awake(node)
@@ -95,15 +97,21 @@ async def heartbeat_session(
     ttl_seconds = payload.ttl_seconds if payload is not None else 300
     existing = await db.get_lease(session_id)
     if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
+        )
 
     refreshed = await db.refresh_lease(session_id, ttl_seconds)
     if not refreshed:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
+        )
 
     updated = await db.get_lease(session_id)
     if updated is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
+        )
 
     return SessionResponse(
         session_id=updated.lease_id,
@@ -123,6 +131,8 @@ async def delete_session(session_id: UUID, request: Request) -> Response:
     db = request.app.state.db
     existing = await db.get_lease(session_id)
     if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
+        )
     await db.release_lease(session_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

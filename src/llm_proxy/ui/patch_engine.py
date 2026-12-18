@@ -55,7 +55,9 @@ def _strip_line_number_prefixes(text: str) -> str | None:
     return "".join(_LINE_NUM_PREFIX_RE.sub("", ln, count=1) for ln in lines)
 
 
-def _apply_line_span(src_lines: list[str], start_idx: int, end_idx: int, new_text: str) -> str:
+def _apply_line_span(
+    src_lines: list[str], start_idx: int, end_idx: int, new_text: str
+) -> str:
     """Replace 0-based line slice `src_lines[start_idx:end_idx]` with `new_text`."""
     replaced_had_nl = end_idx > start_idx and src_lines[end_idx - 1].endswith("\n")
     trailing_context = end_idx < len(src_lines)
@@ -79,7 +81,9 @@ def _closest_line_hint(src_lines: list[str], needle_text: str) -> str:
     best_ratio = 0.0
     best_start = 0
     for idx in range(len(src_lines) - win_len + 1):
-        cand_norm = "\n".join(_norm_typo_line(ln) for ln in src_lines[idx : idx + win_len])
+        cand_norm = "\n".join(
+            _norm_typo_line(ln) for ln in src_lines[idx : idx + win_len]
+        )
         ratio = difflib.SequenceMatcher(None, needle_norm, cand_norm).ratio()
         if ratio > best_ratio:
             best_ratio = ratio
@@ -162,7 +166,9 @@ def _resolve_text_patch(
             )
         resolved_end = min(resolved_end, len(src_lines))
         if not old_text:
-            return _apply_line_span(src_lines, start_line - 1, resolved_end, new_text), "line_range"
+            return _apply_line_span(
+                src_lines, start_line - 1, resolved_end, new_text
+            ), "line_range"
         scoped_slice = "".join(src_lines[start_line - 1 : resolved_end])
         updated_slice, _ = _resolve_text_patch(
             scoped_slice,
@@ -202,10 +208,14 @@ def _resolve_text_patch(
             )
 
     old_lines = cleaned_old.splitlines()
-    ws_matches = _find_contiguous_matches(src_lines, old_lines, lambda ln: ln.rstrip("\r\n "))
+    ws_matches = _find_contiguous_matches(
+        src_lines, old_lines, lambda ln: ln.rstrip("\r\n ")
+    )
     if len(ws_matches) == 1:
         s_idx, e_idx = ws_matches[0]
-        return _apply_line_span(src_lines, s_idx, e_idx, new_text), "whitespace_normalized"
+        return _apply_line_span(
+            src_lines, s_idx, e_idx, new_text
+        ), "whitespace_normalized"
     if len(ws_matches) > 1:
         spans = ", ".join(f"{s + 1}-{e}" for s, e in ws_matches[:5])
         raise ValueError(
@@ -217,7 +227,9 @@ def _resolve_text_patch(
         typo_matches = _find_blank_agnostic_matches(src_lines, old_lines)
     if len(typo_matches) == 1:
         s_idx, e_idx = typo_matches[0]
-        return _apply_line_span(src_lines, s_idx, e_idx, new_text), "typography_normalized"
+        return _apply_line_span(
+            src_lines, s_idx, e_idx, new_text
+        ), "typography_normalized"
     if len(typo_matches) > 1:
         spans = ", ".join(f"{s + 1}-{e}" for s, e in typo_matches[:5])
         raise ValueError(
@@ -235,7 +247,9 @@ def _resolve_text_patch(
         scored_spans: list[tuple[float, int, int]] = []
         for wlen in win_lens:
             for idx in range(len(src_lines) - wlen + 1):
-                cand_norm = "\n".join(_norm_typo_line(ln) for ln in src_lines[idx : idx + wlen])
+                cand_norm = "\n".join(
+                    _norm_typo_line(ln) for ln in src_lines[idx : idx + wlen]
+                )
                 len_ratio = len(needle_norm) / max(1, len(cand_norm))
                 if not (0.7 <= len_ratio <= 1.35):
                     continue
@@ -251,7 +265,9 @@ def _resolve_text_patch(
                     second_score = score
                     break
             if best_score >= 0.88 and (best_score - second_score) >= 0.05:
-                return _apply_line_span(src_lines, best_s, best_e, new_text), "fuzzy_block"
+                return _apply_line_span(
+                    src_lines, best_s, best_e, new_text
+                ), "fuzzy_block"
 
     raise ValueError(
         f"old_text not found in source content.{_closest_line_hint(src_lines, cleaned_old)}"
@@ -319,10 +335,16 @@ def _resolve_multi_text_patch(
                 "Cannot apply line-range edits to empty content; pass replace_all=true with new_text"
             )
         range_specs: list[tuple[int, int, str, str]] = []
-        for idx, (item, s_val) in enumerate(zip(edits, parsed_starts, strict=True), start=1):
+        for idx, (item, s_val) in enumerate(
+            zip(edits, parsed_starts, strict=True), start=1
+        ):
             assert s_val is not None
             raw_end = item.get("end_line")
-            e_val = parse_optional_int(raw_end) if raw_end is not None and raw_end != "" else s_val
+            e_val = (
+                parse_optional_int(raw_end)
+                if raw_end is not None and raw_end != ""
+                else s_val
+            )
             if e_val is None:
                 raise ValueError(f"Edit #{idx} has invalid end_line")
             if s_val < 1 or s_val > total_lines or e_val < s_val:

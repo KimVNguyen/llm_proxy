@@ -139,7 +139,9 @@ async def acquire_and_prepare_upstream(
             )
         )
 
-    status_cache = getattr(app_state, "status_cache", None) if app_state is not None else None
+    status_cache = (
+        getattr(app_state, "status_cache", None) if app_state is not None else None
+    )
     is_warm = (
         status_cache is not None
         and hasattr(status_cache, "is_fresh_healthy")
@@ -154,7 +156,9 @@ async def acquire_and_prepare_upstream(
         on_waking(node)
 
     await stack.enter_async_context(
-        power_manager.hold_lease(node.node_name, owner=lease_owner, request_id=request_id)
+        power_manager.hold_lease(
+            node.node_name, owner=lease_owner, request_id=request_id
+        )
     )
     if not is_warm:
         if instance is not None:

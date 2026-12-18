@@ -38,7 +38,11 @@ async def resolve_upstream_target(
     clean_model = sanitize_model_name(model)
     upstream_model = clean_model
     get_meta = getattr(db, "get_instance_dispatch_meta", None)
-    if instance is not None and get_meta is not None and (instance.has_api_key or clean_model):
+    if (
+        instance is not None
+        and get_meta is not None
+        and (instance.has_api_key or clean_model)
+    ):
         upstream_key, mapped_model = await get_meta(instance.instance_name, clean_model)
         if instance.has_api_key and upstream_key:
             auth_header = f"Bearer {upstream_key}"

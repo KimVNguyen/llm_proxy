@@ -2,7 +2,7 @@ name: llm-proxy
 
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     container_name: llm-proxy-db
     restart: unless-stopped
     environment:
@@ -62,6 +62,9 @@ services:
       AGENT_WORKSPACE_ROOT: ${AGENT_WORKSPACE_ROOT:-/workspace}
       AGENT_ALLOW_TERMINAL: ${AGENT_ALLOW_TERMINAL:-false}
       AGENT_REQUIRE_TOOL_APPROVAL: ${AGENT_REQUIRE_TOOL_APPROVAL:-true}
+      NOTEBOOK_SMART_CHUNKING_MODE: ${NOTEBOOK_SMART_CHUNKING_MODE:-auto}
+      NOTEBOOK_CHUNKING_MODEL: ${NOTEBOOK_CHUNKING_MODEL:-}
+      MEMORY_EMBEDDING_MODEL: ${MEMORY_EMBEDDING_MODEL:-}
       NOTEBOOK_FULL_CONTEXT_MAX_TOKENS: ${NOTEBOOK_FULL_CONTEXT_MAX_TOKENS:-2000}
       WEB_SEARCH_PROVIDER: ${WEB_SEARCH_PROVIDER:-brave}
       WEB_SEARCH_URL: ${WEB_SEARCH_URL:-}
@@ -112,6 +115,9 @@ services:
       AGENT_WORKSPACE_ROOT: ${AGENT_WORKSPACE_ROOT:-/workspace}
       AGENT_ALLOW_TERMINAL: ${AGENT_ALLOW_TERMINAL:-false}
       AGENT_REQUIRE_TOOL_APPROVAL: ${AGENT_REQUIRE_TOOL_APPROVAL:-true}
+      NOTEBOOK_SMART_CHUNKING_MODE: ${NOTEBOOK_SMART_CHUNKING_MODE:-auto}
+      NOTEBOOK_CHUNKING_MODEL: ${NOTEBOOK_CHUNKING_MODEL:-}
+      MEMORY_EMBEDDING_MODEL: ${MEMORY_EMBEDDING_MODEL:-}
       NOTEBOOK_FULL_CONTEXT_MAX_TOKENS: ${NOTEBOOK_FULL_CONTEXT_MAX_TOKENS:-2000}
       WEB_SEARCH_PROVIDER: ${WEB_SEARCH_PROVIDER:-brave}
       WEB_SEARCH_URL: ${WEB_SEARCH_URL:-}
@@ -127,6 +133,80 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  llama-embed:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:b5197d09c3a2c93bd2b8348b4e9c1080975213ed101f3af1b96276f27ab9a30b
+    container_name: llm-proxy-llama-embed
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8088:8088"
+    volumes:
+      - bosgame_llama_models:/models:ro
+    command:
+      - "-m"
+      - "/models/embeddinggemma-2-Q8_0.gguf"
+      - "--embeddings"
+      - "--pooling"
+      - "mean"
+      - "-c"
+      - "8192"
+      - "-b"
+      - "8192"
+      - "-ub"
+      - "8192"
+      - "-ngl"
+      - "0"
+      - "-t"
+      - "6"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8088"
+      - "--alias"
+      - "embeddinggemma-2"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8088/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  llama-chunker:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:b5197d09c3a2c93bd2b8348b4e9c1080975213ed101f3af1b96276f27ab9a30b
+    container_name: llm-proxy-llama-chunker
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8089:8089"
+    volumes:
+      - bosgame_llama_models:/models:ro
+    command:
+      - "-m"
+      - "/models/gemma-4-E2B-it-Q4_0.gguf"
+      - "--jinja"
+      - "--reasoning"
+      - "off"
+      - "-c"
+      - "8192"
+      - "-b"
+      - "8192"
+      - "-ub"
+      - "8192"
+      - "-ngl"
+      - "0"
+      - "-t"
+      - "6"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8089"
+      - "--alias"
+      - "gemma-4-e2b-it"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8089/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   test:
     build:
@@ -150,3 +230,5 @@ services:
 volumes:
   llm_proxy_postgres_data:
     name: llm_proxy_postgres_data
+  bosgame_llama_models:
+    external: true

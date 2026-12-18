@@ -49,7 +49,9 @@ from llm_proxy.ui.mcp_tools import execute_tool_calls
 from tests.conftest import FakeBatchEnqueue, FakeDatabase, FakePowerManager
 
 
-def test_resolve_workspace_path_blocks_traversal_symlinks_and_secrets(tmp_path: Path) -> None:
+def test_resolve_workspace_path_blocks_traversal_symlinks_and_secrets(
+    tmp_path: Path,
+) -> None:
     """Path resolver enforces workspace jail, blocks symlinks outside root, and protects secrets."""
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -115,7 +117,7 @@ async def test_run_terminal_command_scrubs_env_and_enforces_timeout(
 
     out = await run_terminal_command(
         str(ws),
-        'python3 -c "import os; print(os.environ.get(\'LLM_PROXY_API_KEY\', \'CLEAN\'), os.environ.get(\'DATABASE_URL\', \'CLEAN\'))"',
+        "python3 -c \"import os; print(os.environ.get('LLM_PROXY_API_KEY', 'CLEAN'), os.environ.get('DATABASE_URL', 'CLEAN'))\"",
         timeout_seconds=5.0,
     )
     assert "exit_code=0" in out
@@ -129,7 +131,9 @@ async def test_run_terminal_command_scrubs_env_and_enforces_timeout(
 
 
 @respx.mock
-async def test_web_search_providers_and_ssrf_safe_fetch_url(test_settings: Settings) -> None:
+async def test_web_search_providers_and_ssrf_safe_fetch_url(
+    test_settings: Settings,
+) -> None:
     """web_search supports SearXNG/DuckDuckGo and fetch_url strips HTML while blocking private IPs."""
     respx.get("http://192.168.1.60:8080/search").mock(
         return_value=httpx.Response(
@@ -167,9 +171,13 @@ async def test_web_search_providers_and_ssrf_safe_fetch_url(test_settings: Setti
             '<a class="result__snippet">Vector search guide</a>',
         )
     )
-    ddg_settings = test_settings.model_copy(update={"web_search_provider": "duckduckgo"})
+    ddg_settings = test_settings.model_copy(
+        update={"web_search_provider": "duckduckgo"}
+    )
     async with httpx.AsyncClient() as client:
-        ddg_out = await web_search("pgvector", settings=ddg_settings, http_client=client)
+        ddg_out = await web_search(
+            "pgvector", settings=ddg_settings, http_client=client
+        )
     assert "PostgreSQL Guide" in ddg_out
 
     respx.get("https://example.com/article").mock(
@@ -283,7 +291,9 @@ async def test_chat_runner_executes_builtin_file_patch_and_terminal_tools(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         if call_count == 2:
             tc = {
                 "index": 0,
@@ -300,14 +310,20 @@ async def test_chat_runner_executes_builtin_file_patch_and_terminal_tools(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Updated VALUE to 2 and verified."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     tool_settings = test_settings.model_copy(
         update={
@@ -323,11 +339,15 @@ async def test_chat_runner_executes_builtin_file_patch_and_terminal_tools(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
 
         chat_page = await client.get("/ui/?tab=chat")
@@ -357,7 +377,9 @@ async def test_chat_runner_executes_builtin_file_patch_and_terminal_tools(
 
 
 @respx.mock
-async def test_brave_web_search_caches_results_within_ttl(test_settings: Settings) -> None:
+async def test_brave_web_search_caches_results_within_ttl(
+    test_settings: Settings,
+) -> None:
     """Brave Search responses are cached in memory for repeated queries within TTL."""
     clear_web_search_cache()
     brave_route = respx.get("https://api.search.brave.com/res/v1/web/search").mock(
@@ -384,8 +406,12 @@ async def test_brave_web_search_caches_results_within_ttl(test_settings: Setting
         }
     )
     async with httpx.AsyncClient() as client:
-        first = await web_search("pgvector hnsw", settings=brave_settings, http_client=client)
-        second = await web_search("  pgvector   hnsw ", settings=brave_settings, http_client=client)
+        first = await web_search(
+            "pgvector hnsw", settings=brave_settings, http_client=client
+        )
+        second = await web_search(
+            "  pgvector   hnsw ", settings=brave_settings, http_client=client
+        )
     assert first == second
     assert "pgvector GitHub" in first
     assert brave_route.call_count == 1
@@ -427,7 +453,11 @@ async def test_chat_runner_tool_approval_approve_and_deny_flow(
                 "function": {
                     "name": "patch_file",
                     "arguments": json.dumps(
-                        {"path": "hello.py", "old_text": "VALUE = 1", "new_text": "VALUE = 2"}
+                        {
+                            "path": "hello.py",
+                            "old_text": "VALUE = 1",
+                            "new_text": "VALUE = 2",
+                        }
                     ),
                 },
             }
@@ -435,7 +465,9 @@ async def test_chat_runner_tool_approval_approve_and_deny_flow(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         if call_count == 2:
             tc = {
                 "index": 0,
@@ -450,14 +482,20 @@ async def test_chat_runner_tool_approval_approve_and_deny_flow(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Patched file; command denied."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     tool_settings = test_settings.model_copy(
         update={
@@ -473,11 +511,15 @@ async def test_chat_runner_tool_approval_approve_and_deny_flow(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
 
         async def _approve_loop() -> None:
@@ -487,7 +529,9 @@ async def test_chat_runner_tool_approval_approve_and_deny_flow(
                 for aid, item in list(approvals.items()):
                     if aid not in seen and not item.event.is_set():
                         seen.add(aid)
-                        decision = "approve" if item.tool_name == "patch_file" else "deny"
+                        decision = (
+                            "approve" if item.tool_name == "patch_file" else "deny"
+                        )
                         r = await client.post(
                             f"/ui/chat/tool-approval/{aid}",
                             data={"decision": decision},
@@ -584,7 +628,9 @@ async def test_notebook_source_read_and_gated_patch_with_diff_preview(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         if call_count == 2:
             tc = {
                 "index": 0,
@@ -605,14 +651,20 @@ async def test_notebook_source_read_and_gated_patch_with_diff_preview(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"First patch applied; second denied."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     app = create_app(
         settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
@@ -621,11 +673,15 @@ async def test_notebook_source_read_and_gated_patch_with_diff_preview(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
 
         async def _approve_loop() -> None:
@@ -706,7 +762,11 @@ async def test_save_notebook_source_tool_saves_to_sources_and_not_notes(
         assert "save_notebook_source" in names
         assert "save_notebook_note" in names
         via_handler = await handlers["save_notebook_source"](
-            {"title": "Second Source", "content": "More source content", "source_type": "text"}
+            {
+                "title": "Second Source",
+                "content": "More source content",
+                "source_type": "text",
+            }
         )
         assert "Saved source #" in via_handler
     assert len(await fake_db.list_notebook_sources(nb.id)) == 2
@@ -801,14 +861,20 @@ async def test_chat_runner_approval_gate_shows_proposed_item_for_missing_noteboo
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Denied missing source patch."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.151:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.151:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     app = create_app(
         settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
@@ -817,11 +883,15 @@ async def test_chat_runner_approval_gate_shows_proposed_item_for_missing_noteboo
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
 
         async def _deny_first() -> None:
@@ -899,14 +969,20 @@ async def test_chat_runner_emits_running_tool_status_indicator(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Listed sources."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.152:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.152:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     app = create_app(
         settings=test_settings,
@@ -915,11 +991,15 @@ async def test_chat_runner_emits_running_tool_status_indicator(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -931,7 +1011,10 @@ async def test_chat_runner_emits_running_tool_status_indicator(
         )
         assert resp.status_code == 200
         assert "event: tool_call" in resp.text
-        assert '"text": "Running tool: list_notebook_sources\\u2026"' in resp.text or '"text": "Running tool: list_notebook_sources…"' in resp.text
+        assert (
+            '"text": "Running tool: list_notebook_sources\\u2026"' in resp.text
+            or '"text": "Running tool: list_notebook_sources…"' in resp.text
+        )
         assert '"state": "tool"' in resp.text
         assert "event: tool_result" in resp.text
         assert "Listed sources." in resp.text
@@ -943,7 +1026,9 @@ async def test_notebook_note_recall_tools_list_filter_and_read(
 ) -> None:
     """Notebook chats expose list_notebook_notes and read_notebook_note for recalling saved notes."""
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Recall Notes NB"))
-    assert await list_notebook_notes_tool(fake_db, nb.id) == "(no notes in this notebook)"
+    assert (
+        await list_notebook_notes_tool(fake_db, nb.id) == "(no notes in this notebook)"
+    )
 
     note_a = await fake_db.add_notebook_note(
         nb.id,
@@ -970,7 +1055,9 @@ async def test_notebook_note_recall_tools_list_filter_and_read(
     assert "Architecture Decisions" in filtered
     assert "Weekly Summary" not in filtered
 
-    read_out = await read_notebook_note_tool(fake_db, nb.id, note_a.id, start_line=1, end_line=2)
+    read_out = await read_notebook_note_tool(
+        fake_db, nb.id, note_a.id, start_line=1, end_line=2
+    )
     assert f"# Architecture Decisions (note #{note_a.id}, lines 1-2 of 2)" in read_out
     assert "1: Line 1: Use pgvector." in read_out
     assert "2: Line 2: Keep notes unindexed." in read_out
@@ -999,7 +1086,9 @@ async def test_notebook_source_not_found_errors_and_preview_list_available_ids(
     fake_db: FakeDatabase,
 ) -> None:
     """Missing source errors and approval preview include existing notebook source IDs and titles."""
-    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Available Sources NB"))
+    nb = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Available Sources NB")
+    )
     src = await fake_db.add_notebook_source(
         nb.id,
         NotebookSourceCreateRequest(
@@ -1040,13 +1129,17 @@ async def test_notebook_source_tool_crud_discovers_non_one_source_id_from_prompt
     """Mock LLM discovers non-1 source_id purely from injected prompt context and patches it cleanly."""
     import asyncio
 
-    nb_deleted = await fake_db.create_notebook(NotebookUpsertRequest(title="Deleted Earlier NB"))
+    nb_deleted = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Deleted Earlier NB")
+    )
     await fake_db.delete_notebook(nb_deleted.id)
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Non-One IDs NB"))
 
     deleted_src = await fake_db.add_notebook_source(
         nb.id,
-        NotebookSourceCreateRequest(title="Old Source", content="old", source_type="markdown"),
+        NotebookSourceCreateRequest(
+            title="Old Source", content="old", source_type="markdown"
+        ),
     )
     await fake_db.delete_notebook_source(nb.id, deleted_src.id)
 
@@ -1104,7 +1197,9 @@ async def test_notebook_source_tool_crud_discovers_non_one_source_id_from_prompt
                 if isinstance(m, dict)
             )
             match = re.search(r"Lorebook \(source_id=(\d+)\)", joined_msgs)
-            assert match is not None, "Expected prompt context to include Lorebook (source_id=N)"
+            assert match is not None, (
+                "Expected prompt context to include Lorebook (source_id=N)"
+            )
             parsed_sid = int(match.group(1))
             assert parsed_sid != 1
             discovered_ids.append(parsed_sid)
@@ -1128,14 +1223,20 @@ async def test_notebook_source_tool_crud_discovers_non_one_source_id_from_prompt
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Patched Lorebook to v2."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.153:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.153:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     app = create_app(
         settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
@@ -1144,11 +1245,15 @@ async def test_notebook_source_tool_crud_discovers_non_one_source_id_from_prompt
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
 
         async def _approve_once() -> None:
@@ -1198,10 +1303,14 @@ async def test_chat_runner_persists_broken_out_thinking_segments_across_tool_rou
     fake_batch_enqueue: FakeBatchEnqueue,
 ) -> None:
     """Two-round tool chat persists interleaved thinking/content blocks in chronological order."""
-    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Broken Thinking NB"))
+    nb = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Broken Thinking NB")
+    )
     await fake_db.add_notebook_source(
         nb.id,
-        NotebookSourceCreateRequest(title="Spec", content="Alpha spec.", source_type="markdown"),
+        NotebookSourceCreateRequest(
+            title="Spec", content="Alpha spec.", source_type="markdown"
+        ),
     )
     await fake_db.upsert_instance(
         "seg-vllm",
@@ -1230,15 +1339,21 @@ async def test_chat_runner_persists_broken_out_thinking_segments_across_tool_rou
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             f"data: {json.dumps({'choices': [{'delta': {'reasoning_content': 'Round 2 thought'}}]})}\n\n"
             f"data: {json.dumps({'choices': [{'delta': {'content': 'All done.'}, 'finish_reason': 'stop'}]})}\n\n"
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.154:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.154:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     app = create_app(
         settings=test_settings,
@@ -1247,11 +1362,15 @@ async def test_chat_runner_persists_broken_out_thinking_segments_across_tool_rou
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -1276,7 +1395,10 @@ async def test_chat_runner_persists_broken_out_thinking_segments_across_tool_rou
         {"type": "content", "text": "All done."},
     ]
     assert "Checking sources." in assistant.content and "All done." in assistant.content
-    assert "Round 1 thought" in assistant.reasoning and "Round 2 thought" in assistant.reasoning
+    assert (
+        "Round 1 thought" in assistant.reasoning
+        and "Round 2 thought" in assistant.reasoning
+    )
 
 
 async def test_save_notebook_note_and_source_use_last_assistant_message(
@@ -1286,7 +1408,9 @@ async def test_save_notebook_note_and_source_use_last_assistant_message(
     """save_notebook_note and save_notebook_source copy the previous assistant reply via use_last_assistant_message."""
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Copy Last NB"))
     conv = await fake_db.create_conversation(title="Story Chat", notebook_id=nb.id)
-    story_text = '# Chapter 1 — The Anniversary Night\n\n"I\'m so sorry honey," she whispered.'
+    story_text = (
+        '# Chapter 1 — The Anniversary Night\n\n"I\'m so sorry honey," she whispered.'
+    )
 
     async with httpx.AsyncClient() as client:
         # No prior assistant message -> raises ValueError
@@ -1340,7 +1464,9 @@ async def test_save_notebook_note_and_source_use_last_assistant_message(
             exclude_message_id=stub.id,
             actor="tester",
         )
-        schema_map = {s["function"]["name"]: s["function"]["parameters"] for s in schemas}
+        schema_map = {
+            s["function"]["name"]: s["function"]["parameters"] for s in schemas
+        }
         for tool_name in ("save_notebook_note", "save_notebook_source"):
             assert "use_last_assistant_message" in schema_map[tool_name]["properties"]
             assert schema_map[tool_name]["required"] == ["title"]
@@ -1374,7 +1500,9 @@ async def test_chat_runner_retries_once_on_malformed_tool_call_json_500(
     fake_batch_enqueue: FakeBatchEnqueue,
 ) -> None:
     """ChatTurnRunner retries once on llama.cpp 500 tool-call JSON parse error and caps retries at 1."""
-    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Retry Tool JSON NB"))
+    nb = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Retry Tool JSON NB")
+    )
     conv = await fake_db.create_conversation(
         title="Story Thread", model="qwen-32b", notebook_id=nb.id
     )
@@ -1431,12 +1559,16 @@ async def test_chat_runner_retries_once_on_malformed_tool_call_json_500(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Saved Chapter 1 to your notes."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
     route = respx.post("http://192.168.1.155:8000/v1/chat/completions").mock(
         side_effect=llm_handler
@@ -1449,11 +1581,15 @@ async def test_chat_runner_retries_once_on_malformed_tool_call_json_500(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -1493,11 +1629,15 @@ async def test_chat_runner_retries_once_on_malformed_tool_call_json_500(
             },
         )
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         fail_resp = await client.post(
             "/ui/chat/send",
@@ -1540,7 +1680,9 @@ async def test_diff_previews_are_never_truncated_for_large_patches_and_writes(
     assert len(new_blob) > 5000
 
     # 1. Notebook source unified diff + missing source fallback diff
-    nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Untruncated Diff NB"))
+    nb = await fake_db.create_notebook(
+        NotebookUpsertRequest(title="Untruncated Diff NB")
+    )
     src = await fake_db.add_notebook_source(
         nb.id,
         NotebookSourceCreateRequest(
@@ -1646,14 +1788,31 @@ async def test_chat_runner_tool_approval_sends_untruncated_diffs(
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    old_lines = [f"BEGIN-PATCH-{idx:04d} content" if idx == 1 else f"END-PATCH-{idx:04d} content" if idx == 90 else f"patch body line {idx:04d} with extra padding" for idx in range(1, 91)]
-    new_lines = [f"BEGIN-PATCH-{idx:04d} updated" if idx == 1 else f"END-PATCH-{idx:04d} updated" if idx == 90 else f"patch body line {idx:04d} with extra padding updated" for idx in range(1, 91)]
+    old_lines = [
+        f"BEGIN-PATCH-{idx:04d} content"
+        if idx == 1
+        else f"END-PATCH-{idx:04d} content"
+        if idx == 90
+        else f"patch body line {idx:04d} with extra padding"
+        for idx in range(1, 91)
+    ]
+    new_lines = [
+        f"BEGIN-PATCH-{idx:04d} updated"
+        if idx == 1
+        else f"END-PATCH-{idx:04d} updated"
+        if idx == 90
+        else f"patch body line {idx:04d} with extra padding updated"
+        for idx in range(1, 91)
+    ]
     old_text = "\n".join(old_lines)
     new_text = "\n".join(new_lines)
     write_content = "\n".join(
         [
             "BEGIN-WRITE-0001 new doc",
-            *[f"write line {idx:04d} with plenty of text padding" for idx in range(2, 90)],
+            *[
+                f"write line {idx:04d} with plenty of text padding"
+                for idx in range(2, 90)
+            ],
             "END-WRITE-0090 new doc",
         ]
     )
@@ -1691,7 +1850,9 @@ async def test_chat_runner_tool_approval_sends_untruncated_diffs(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         if call_count == 2:
             tc = {
                 "index": 0,
@@ -1708,14 +1869,20 @@ async def test_chat_runner_tool_approval_sends_untruncated_diffs(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"All large changes reviewed."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     tool_settings = test_settings.model_copy(
         update={
@@ -1730,11 +1897,15 @@ async def test_chat_runner_tool_approval_sends_untruncated_diffs(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
 
         async def _approve_loop() -> None:
@@ -1908,7 +2079,9 @@ async def test_tolerant_patch_matching_and_line_range_edits(
     ws = tmp_path / "ws"
     ws.mkdir()
     ws_file = ws / "script.py"
-    ws_file.write_text('alpha = "one"\nbeta = \u201ctwo\u201d\ngamma = "three"\n', encoding="utf-8")
+    ws_file.write_text(
+        'alpha = "one"\nbeta = \u201ctwo\u201d\ngamma = "three"\n', encoding="utf-8"
+    )
     ws_preview = preview_file_patch(
         str(ws), "script.py", start_line=1, end_line=1, new_text='alpha = "ONE"'
     )
@@ -1931,7 +2104,8 @@ async def test_chat_runner_full_context_omits_redundant_read_tools_and_prevalida
 
     nb = await fake_db.create_notebook(NotebookUpsertRequest(title="Harness Speed NB"))
     temp_s = await fake_db.add_notebook_source(
-        nb.id, NotebookSourceCreateRequest(title="Temp", content="x", source_type="markdown")
+        nb.id,
+        NotebookSourceCreateRequest(title="Temp", content="x", source_type="markdown"),
     )
     await fake_db.delete_notebook_source(nb.id, temp_s.id)
     src = await fake_db.add_notebook_source(
@@ -1981,7 +2155,9 @@ async def test_chat_runner_full_context_omits_redundant_read_tools_and_prevalida
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         if call_count == 2:
             tc = {
                 "index": 0,
@@ -2003,14 +2179,20 @@ async def test_chat_runner_full_context_omits_redundant_read_tools_and_prevalida
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Patched line 2 cleanly."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.158:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.158:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     app = create_app(
         settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
@@ -2021,11 +2203,15 @@ async def test_chat_runner_full_context_omits_redundant_read_tools_and_prevalida
     )
     approved_calls: list[str] = []
 
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
 
         stop_approver = asyncio.Event()
@@ -2108,7 +2294,9 @@ async def test_batch_multi_edits_apply_atomically_and_reject_overlapping_ranges(
     content = "\n".join(f"Line {idx}" for idx in range(1, 11))
     src = await fake_db.add_notebook_source(
         nb.id,
-        NotebookSourceCreateRequest(title="Ten Lines", content=content, source_type="markdown"),
+        NotebookSourceCreateRequest(
+            title="Ten Lines", content=content, source_type="markdown"
+        ),
     )
 
     batch_edits = [
@@ -2125,7 +2313,9 @@ async def test_batch_multi_edits_apply_atomically_and_reject_overlapping_ranges(
     assert "-Line 8" in diff_preview
     assert "+Eight-Nine merged" in diff_preview
 
-    patch_msg = await patch_notebook_source_tool(fake_db, nb.id, src.id, edits=batch_edits)
+    patch_msg = await patch_notebook_source_tool(
+        fake_db, nb.id, src.id, edits=batch_edits
+    )
     assert "batch_line_range(2)" in patch_msg
     updated = await fake_db.get_notebook_source(nb.id, src.id)
     assert updated is not None
@@ -2302,9 +2492,13 @@ async def test_chat_runner_fast_write_finish_and_history_compaction(
             f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    route = respx.post("http://192.168.1.159:8000/v1/chat/completions").mock(side_effect=handler_a)
+    route = respx.post("http://192.168.1.159:8000/v1/chat/completions").mock(
+        side_effect=handler_a
+    )
     app = create_app(
         settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
         db=fake_db,
@@ -2312,18 +2506,24 @@ async def test_chat_runner_fast_write_finish_and_history_compaction(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         stop_ev = asyncio.Event()
 
         async def _auto_approve() -> None:
             seen_ids: set[str] = set()
             while not stop_ev.is_set():
-                for aid, item in list(getattr(app.state.chat_manager, "_approvals", {}).items()):
+                for aid, item in list(
+                    getattr(app.state.chat_manager, "_approvals", {}).items()
+                ):
                     if aid not in seen_ids and not item.event.is_set():
                         seen_ids.add(aid)
                         await client.post(
@@ -2352,7 +2552,12 @@ async def test_chat_runner_fast_write_finish_and_history_compaction(
     assert "Patched source" in resp_a.text
     after_a = await fake_db.get_notebook_source(nb.id, src.id)
     assert after_a is not None
-    assert after_a.content.splitlines() == ["Line 1 fast", "Line 2", "Line 3", "Line 4 fast"]
+    assert after_a.content.splitlines() == [
+        "Line 1 fast",
+        "Line 2",
+        "Line 3",
+        "Line 4 fast",
+    ]
 
     # Scenario B: without fast_write_finish, round 2 compacts huge completed write args
     large_marker = "LARGE_UNIQUE_BODY_SEGMENT_" + ("Z" * 1200)
@@ -2381,26 +2586,36 @@ async def test_chat_runner_fast_write_finish_and_history_compaction(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Round 2 finished cleanly."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
     route.mock(side_effect=handler_b)
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         stop_ev_b = asyncio.Event()
 
         async def _auto_approve_b() -> None:
             seen_ids: set[str] = set()
             while not stop_ev_b.is_set():
-                for aid, item in list(getattr(app.state.chat_manager, "_approvals", {}).items()):
+                for aid, item in list(
+                    getattr(app.state.chat_manager, "_approvals", {}).items()
+                ):
                     if aid not in seen_ids and not item.event.is_set():
                         seen_ids.add(aid)
                         await client.post(
@@ -2494,7 +2709,12 @@ async def test_patch_full_replace_clamped_end_line_rename_and_actionable_errors(
 
     # 4. Oversized end_line clamping (single and batch) while out-of-bounds/inverted still error
     clamped_out = await patch_notebook_source_tool(
-        fake_db, nb.id, src.id, start_line=1, end_line=9999, new_text="Clamped full replace"
+        fake_db,
+        nb.id,
+        src.id,
+        start_line=1,
+        end_line=9999,
+        new_text="Clamped full replace",
     )
     assert "via line_range" in clamped_out
     after_clamp = await fake_db.get_notebook_source(nb.id, src.id)
@@ -2628,9 +2848,13 @@ async def test_patch_full_replace_clamped_end_line_rename_and_actionable_errors(
             f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.159:8000/v1/chat/completions").mock(side_effect=handler_e2e)
+    respx.post("http://192.168.1.159:8000/v1/chat/completions").mock(
+        side_effect=handler_e2e
+    )
     app = create_app(
         settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
         db=fake_db,
@@ -2638,11 +2862,15 @@ async def test_patch_full_replace_clamped_end_line_rename_and_actionable_errors(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         stop_ev = asyncio.Event()
 
@@ -2650,7 +2878,9 @@ async def test_patch_full_replace_clamped_end_line_rename_and_actionable_errors(
             nonlocal approval_count
             seen_ids: set[str] = set()
             while not stop_ev.is_set():
-                for aid, item in list(getattr(app.state.chat_manager, "_approvals", {}).items()):
+                for aid, item in list(
+                    getattr(app.state.chat_manager, "_approvals", {}).items()
+                ):
                     if aid not in seen_ids and not item.event.is_set():
                         seen_ids.add(aid)
                         approval_count += 1
@@ -2763,7 +2993,12 @@ async def test_chat_runner_retries_with_compaction_on_exceed_context_size_error(
                 200,
                 json={
                     "choices": [
-                        {"message": {"role": "assistant", "content": "Compacted rolling summary."}}
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "Compacted rolling summary.",
+                            }
+                        }
                     ]
                 },
             )
@@ -2785,9 +3020,13 @@ async def test_chat_runner_retries_with_compaction_on_exceed_context_size_error(
             f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})}\n\n"
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.160:8080/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.160:8080/v1/chat/completions").mock(
+        side_effect=handler
+    )
     app = create_app(
         settings=test_settings,
         db=fake_db,
@@ -2795,11 +3034,15 @@ async def test_chat_runner_retries_with_compaction_on_exceed_context_size_error(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -2838,7 +3081,9 @@ async def test_chat_runner_places_notebook_rag_in_system_prompt(
         nb.id,
         NotebookSourceCreateRequest(
             title="Chapter 1",
-            content="\n".join(f"Line {i}: silver dragon in the cavern." for i in range(1, 140)),
+            content="\n".join(
+                f"Line {i}: silver dragon in the cavern." for i in range(1, 140)
+            ),
             source_type="markdown",
         ),
     )
@@ -2881,10 +3126,16 @@ async def test_chat_runner_places_notebook_rag_in_system_prompt(
             f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})}\n\n"
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.161:8080/v1/chat/completions").mock(side_effect=handler)
-    capped_settings = test_settings.model_copy(update={"notebook_full_context_max_tokens": 500})
+    respx.post("http://192.168.1.161:8080/v1/chat/completions").mock(
+        side_effect=handler
+    )
+    capped_settings = test_settings.model_copy(
+        update={"notebook_full_context_max_tokens": 500}
+    )
     app = create_app(
         settings=capped_settings,
         db=fake_db,
@@ -2892,11 +3143,15 @@ async def test_chat_runner_places_notebook_rag_in_system_prompt(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -2918,8 +3173,14 @@ async def test_chat_runner_places_notebook_rag_in_system_prompt(
     assert msgs[1]["role"] == "system"
     assert "Notebook Sources" in msgs[1]["content"]
     assert msgs[2] == {"role": "user", "content": "Earlier question about the cavern."}
-    assert msgs[3] == {"role": "assistant", "content": "Earlier answer about the cavern."}
-    assert msgs[-1] == {"role": "user", "content": "Give me bullet points for silver dragon"}
+    assert msgs[3] == {
+        "role": "assistant",
+        "content": "Earlier answer about the cavern.",
+    }
+    assert msgs[-1] == {
+        "role": "user",
+        "content": "Give me bullet points for silver dragon",
+    }
 
 
 @respx.mock
@@ -2945,9 +3206,13 @@ async def test_chat_runner_emits_and_persists_prefill_and_decode_metrics(
             + f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}], 'timings': {'prompt_n': 1240, 'prompt_ms': 2420.0, 'cache_n': 980, 'predicted_n': 184, 'predicted_ms': 4470.0}})}\n\n"
             + "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.162:8080/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.162:8080/v1/chat/completions").mock(
+        side_effect=handler
+    )
     app = create_app(
         settings=test_settings,
         db=fake_db,
@@ -2955,11 +3220,15 @@ async def test_chat_runner_emits_and_persists_prefill_and_decode_metrics(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -2973,7 +3242,10 @@ async def test_chat_runner_emits_and_persists_prefill_and_decode_metrics(
     msgs = await fake_db.list_chat_messages(convs[0].id)
     asst_msgs = [m for m in msgs if m.role == "assistant"]
     assert asst_msgs
-    assert "Prefill: 1,240 tok @ 512.4 tok/s (2.42s, 980 cached)" in asst_msgs[-1].metrics_text
+    assert (
+        "Prefill: 1,240 tok @ 512.4 tok/s (2.42s, 980 cached)"
+        in asst_msgs[-1].metrics_text
+    )
     assert "Decode: 184 tok @ 41.2 tok/s (4.47s)" in asst_msgs[-1].metrics_text
 
 
@@ -3029,9 +3301,13 @@ async def test_chat_runner_approval_feedback_back_and_forth_and_persists_cards(
             f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.163:8080/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.163:8080/v1/chat/completions").mock(
+        side_effect=handler
+    )
     app = create_app(
         settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
         db=fake_db,
@@ -3039,11 +3315,15 @@ async def test_chat_runner_approval_feedback_back_and_forth_and_persists_cards(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         stop_ev = asyncio.Event()
         decisions: list[str] = []
@@ -3051,7 +3331,9 @@ async def test_chat_runner_approval_feedback_back_and_forth_and_persists_cards(
         async def _respond_approvals() -> None:
             seen_ids: set[str] = set()
             while not stop_ev.is_set():
-                for aid, item in list(getattr(app.state.chat_manager, "_approvals", {}).items()):
+                for aid, item in list(
+                    getattr(app.state.chat_manager, "_approvals", {}).items()
+                ):
                     if aid not in seen_ids and not item.event.is_set():
                         seen_ids.add(aid)
                         if len(seen_ids) == 1:
@@ -3173,14 +3455,20 @@ async def test_chat_runner_releases_gpu_slot_while_awaiting_tool_approval(
                 f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             'data: {"choices":[{"delta":{"content":"Done after approval."},"finish_reason":"stop"}]}\n\n'
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.164:8000/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.164:8000/v1/chat/completions").mock(
+        side_effect=handler
+    )
     app = create_app(
         settings=test_settings.model_copy(update={"agent_require_tool_approval": True}),
         db=fake_db,
@@ -3188,11 +3476,15 @@ async def test_chat_runner_releases_gpu_slot_while_awaiting_tool_approval(
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         slot_was_free_during_wait = False
         leases_held_during_wait = 0
@@ -3204,7 +3496,9 @@ async def test_chat_runner_releases_gpu_slot_while_awaiting_tool_approval(
                 for aid, item in list(approvals.items()):
                     if not item.event.is_set():
                         nq = get_node_queue(app.state, "instance:inst-slot", 1, 0)
-                        leases_held_during_wait = await fake_db.count_active_leases("gpu-1")
+                        leases_held_during_wait = await fake_db.count_active_leases(
+                            "gpu-1"
+                        )
                         async with nq.acquire():
                             slot_was_free_during_wait = True
                         r = await client.post(
@@ -3286,9 +3580,13 @@ async def test_approved_patch_reuses_prevalidated_preview_without_extra_source_r
             f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
             "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.165:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.165:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
     get_src_calls = 0
     orig_get_source = fake_db.get_notebook_source
 
@@ -3306,16 +3604,22 @@ async def test_approved_patch_reuses_prevalidated_preview_without_extra_source_r
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
 
         async def _approve() -> None:
             for _ in range(100):
-                for aid, item in list(getattr(app.state.chat_manager, "_approvals", {}).items()):
+                for aid, item in list(
+                    getattr(app.state.chat_manager, "_approvals", {}).items()
+                ):
                     if not item.event.is_set():
                         await client.post(
                             f"/ui/chat/tool-approval/{aid}",
@@ -3363,7 +3667,8 @@ async def test_build_openai_tools_for_servers_skips_api_key_lookup_when_absent(
         ),
     )
     await fake_db.set_mcp_server_tools(
-        "srv-no-key", [{"name": "ping", "description": "Ping", "inputSchema": {"type": "object"}}]
+        "srv-no-key",
+        [{"name": "ping", "description": "Ping", "inputSchema": {"type": "object"}}],
     )
     await fake_db.upsert_mcp_server(
         "srv-with-key",
@@ -3451,15 +3756,21 @@ async def test_chat_runner_forwards_active_source_id_and_emits_source_updated_ss
                 + f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]})}\n\n"
                 + "data: [DONE]\n\n"
             )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
         sse = (
             f"data: {json.dumps({'choices': [{'delta': {'content': 'Updated chapter1.md.'}}]})}\n\n"
             + f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})}\n\n"
             + "data: [DONE]\n\n"
         )
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
 
-    respx.post("http://192.168.1.163:8080/v1/chat/completions").mock(side_effect=handler)
+    respx.post("http://192.168.1.163:8080/v1/chat/completions").mock(
+        side_effect=handler
+    )
     no_approval_settings = test_settings.model_copy(
         update={"agent_require_tool_approval": False}
     )
@@ -3470,11 +3781,15 @@ async def test_chat_runner_forwards_active_source_id_and_emits_source_updated_ss
         batch_enqueue_fn=fake_batch_enqueue,
         mount_ui_app=True,
     )
-    async with httpx.AsyncClient() as upstream, app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers={"HX-Request": "true"},
-    ) as client:
+    async with (
+        httpx.AsyncClient() as upstream,
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"HX-Request": "true"},
+        ) as client,
+    ):
         app.state.http_client = upstream
         resp = await client.post(
             "/ui/chat/send",
@@ -3495,4 +3810,7 @@ async def test_chat_runner_forwards_active_source_id_and_emits_source_updated_ss
     ]
     assert any(f"source_id={src.id}" in t and "chapter1.md" in t for t in sys_texts)
     assert "event: notebook_source_updated" in resp.text
-    assert f'"source_ids": [{src.id}]' in resp.text or f'"source_ids":[{src.id}]' in resp.text
+    assert (
+        f'"source_ids": [{src.id}]' in resp.text
+        or f'"source_ids":[{src.id}]' in resp.text
+    )

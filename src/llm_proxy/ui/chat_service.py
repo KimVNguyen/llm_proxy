@@ -101,7 +101,9 @@ async def _summarize_dropped_turns(
         req_payload["model"] = model
 
     try:
-        resp = await client.post(target_url, headers=headers, json=req_payload, timeout=30.0)
+        resp = await client.post(
+            target_url, headers=headers, json=req_payload, timeout=30.0
+        )
         if resp.status_code >= 400:
             return previous_summary
         data = resp.json()
@@ -287,7 +289,9 @@ class ChatStreamManager:
             return True
         return False
 
-    async def stop_conversation(self, conversation_id: int, db: DatabaseProtocol) -> bool:
+    async def stop_conversation(
+        self, conversation_id: int, db: DatabaseProtocol
+    ) -> bool:
         """Stop any running stream jobs or orphaned streaming messages in a conversation."""
         stopped_any = False
         msgs = await db.list_chat_messages(conversation_id)

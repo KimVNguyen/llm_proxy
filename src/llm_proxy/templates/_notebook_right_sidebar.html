@@ -1,5 +1,9 @@
 {% from "_alert.html" import alert_box %}
+{% from "_icons.html" import plus_icon, note_icon, trash_icon, close_icon %}
 {% from "_notebook_source_row.html" import render_source_row %}
+{% if oob_sidebar %}
+  {% include "_sidebar_chats.html" %}
+{% endif %}
 {% set cur_open = right_open if right_open is defined else true %}
 {% set cur_tab = right_tab if right_tab is defined else 'sources' %}
 <aside id="notebook-right-sidebar"
@@ -51,11 +55,16 @@
              aria-labelledby="notebook-right-tab-sources"
              class="stack notebook-pane notebook-right-pane"
              {% if cur_tab != 'sources' %}hidden{% endif %}>
-      <div class="notebook-explorer-header">
-        <h2>Explorer ({{ notebook_sources | length }})</h2>
-      </div>
       <details class="notebook-tree-group" open>
-        <summary class="notebook-tree-summary">Sources ({{ notebook_sources | length }})</summary>
+        <summary class="notebook-tree-summary notebook-tree-summary-flex">
+          <span>Sources ({{ notebook_sources | length }})</span>
+          <button type="button"
+                  id="notebook-quick-new-source-btn"
+                  class="vscode-icon-btn"
+                  data-quick-new-source="{{ active_notebook.id }}"
+                  title="New Markdown Source"
+                  aria-label="Create new Markdown source">{{ plus_icon(14) }}</button>
+        </summary>
         <div class="notebook-tree-body stack">
           <details class="notebook-add-source-details"{% if not notebook_sources %} open{% endif %}>
             <summary class="btn btn-secondary btn-sm">+ Add Source</summary>
@@ -106,20 +115,20 @@
                           data-note-title="{{ note.title }}"
                           data-note-content="{{ note.content }}"
                           title="Open note {{ note.title }} in editor">
+                    {{ note_icon(14) }}
                     <span class="notebook-explorer-title">{{ note.title }}</span>
-                    <span class="notebook-explorer-meta">
-                      <span class="badge">{{ note.note_type }}</span>
-                    </span>
+                    <span class="notebook-explorer-count muted">{{ note.note_type }}</span>
                   </button>
                 </div>
                 <div class="inline-form notebook-explorer-actions">
                   <button type="button"
-                          class="btn btn-danger btn-sm"
+                          class="notebook-tree-act-btn notebook-tree-act-danger"
+                          title="Delete note"
                           aria-label="Remove note {{ note.title }}"
                           hx-post="{{ mount_path }}/partials/notebooks/{{ active_notebook.id }}/notes/{{ note.id }}/delete"
                           hx-target="#notebook-right-sidebar"
                           hx-swap="outerHTML"
-                          hx-confirm="Delete note {{ note.title }}?">&times;</button>
+                          hx-confirm="Delete note {{ note.title }}?">{{ trash_icon(12) }}</button>
                 </div>
               </li>
               {% endfor %}

@@ -66,7 +66,9 @@ async def build_chat_context(
         active_conv = conversations[0]
     sidebar_ctx["active_conversation"] = active_conv
 
-    messages = await db.list_chat_messages(active_conv.id) if active_conv is not None else []
+    messages = (
+        await db.list_chat_messages(active_conv.id) if active_conv is not None else []
+    )
     node_status_map: dict[str, tuple[bool, bool]] = {}
     if status_cache is not None:
         node_names = {inst.node_name for inst in instances if inst.node_name}
@@ -171,7 +173,11 @@ def register_chat_routes(
         except ValueError:
             temp_val = 0.7
         selected_inst, clean_model = parse_model_selection(model)
-        stored_model = f"{selected_inst}::{clean_model}" if (selected_inst and clean_model) else clean_model
+        stored_model = (
+            f"{selected_inst}::{clean_model}"
+            if (selected_inst and clean_model)
+            else clean_model
+        )
         conv = await db.create_conversation(
             title="New Chat",
             model=stored_model,
@@ -349,9 +355,13 @@ def register_chat_routes(
                 yield format_sse_event("error", {"message": "Message cannot be empty."})
                 return
 
-            parsed_notebook_id = int(notebook_id.strip()) if notebook_id.strip().isdigit() else None
+            parsed_notebook_id = (
+                int(notebook_id.strip()) if notebook_id.strip().isdigit() else None
+            )
             parsed_active_source_id = (
-                int(active_source_id.strip()) if active_source_id.strip().isdigit() else None
+                int(active_source_id.strip())
+                if active_source_id.strip().isdigit()
+                else None
             )
 
             conv = None
@@ -380,7 +390,9 @@ def register_chat_routes(
                     temperature=temp_val,
                 )
                 if conv is None:
-                    yield format_sse_event("error", {"message": "Conversation not found."})
+                    yield format_sse_event(
+                        "error", {"message": "Conversation not found."}
+                    )
                     return
 
             await db.add_chat_message(
@@ -389,7 +401,9 @@ def register_chat_routes(
                 content=user_text,
                 model=chosen_model,
             )
-            conv_notebook_id = conv.notebook_id if conv.notebook_id is not None else parsed_notebook_id
+            conv_notebook_id = (
+                conv.notebook_id if conv.notebook_id is not None else parsed_notebook_id
+            )
             async for frame in _iterate_turn_stream(
                 request,
                 conv=conv,
@@ -463,6 +477,7 @@ def register_chat_routes(
     ) -> StreamingResponse:
         conv = await db.get_conversation(conversation_id)
         if conv is None:
+
             async def _not_found() -> AsyncIterator[bytes]:
                 yield format_sse_event("error", {"message": "Conversation not found."})
 
@@ -472,12 +487,17 @@ def register_chat_routes(
         msgs = await db.list_chat_messages(conversation_id)
         last_user = next((m for m in reversed(msgs) if m.role == "user"), None)
         if last_user is None:
+
             async def _no_user() -> AsyncIterator[bytes]:
-                yield format_sse_event("error", {"message": "No user message to regenerate."})
+                yield format_sse_event(
+                    "error", {"message": "No user message to regenerate."}
+                )
 
             return StreamingResponse(_no_user(), media_type="text/event-stream")
 
-        await db.delete_chat_messages_from(conversation_id, last_user.id, inclusive=False)
+        await db.delete_chat_messages_from(
+            conversation_id, last_user.id, inclusive=False
+        )
         if conv.summary_through_message_id >= last_user.id:
             updated_conv = await db.update_conversation(
                 conversation_id, summary="", summary_through_message_id=0
@@ -514,6 +534,7 @@ def register_chat_routes(
     ) -> StreamingResponse:
         user_text = message.strip()
         if not user_text:
+
             async def _empty() -> AsyncIterator[bytes]:
                 yield format_sse_event("error", {"message": "Message cannot be empty."})
 
@@ -521,7 +542,13 @@ def register_chat_routes(
 
         conv = await db.get_conversation(conversation_id)
         msg = await db.get_chat_message(message_id)
-        if conv is None or msg is None or msg.conversation_id != conversation_id or msg.role != "user":
+        if (
+            conv is None
+            or msg is None
+            or msg.conversation_id != conversation_id
+            or msg.role != "user"
+        ):
+
             async def _missing() -> AsyncIterator[bytes]:
                 yield format_sse_event("error", {"message": "User message not found."})
 
@@ -554,7 +581,10 @@ def register_chat_routes(
             fast_write_finish=_is_form_flag_enabled(fast_write_finish),
         )
 
-    @router.delete("/partials/chat/{conversation_id}/messages/{message_id}", response_class=HTMLResponse)
+    @router.delete(
+        "/partials/chat/{conversation_id}/messages/{message_id}",
+        response_class=HTMLResponse,
+    )
     async def chat_delete_message_partial(
         request: Request,
         conversation_id: int,
@@ -592,7 +622,9 @@ def register_chat_routes(
         if conv is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
         messages = await db.list_chat_messages(conversation_id)
-        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", conv.title).strip("-") or f"chat-{conv.id}"
+        slug = (
+            re.sub(r"[^A-Za-z0-9._-]+", "-", conv.title).strip("-") or f"chat-{conv.id}"
+        )
         norm_fmt = fmt.strip().lower()
         if norm_fmt == "json":
             payload = {
@@ -648,12 +680,17 @@ def register_chat_routes(
             )
             initial_reasoning = (
                 live_job.reasoning
-                if (live_job is not None and len(live_job.reasoning) >= len(msg.reasoning))
+                if (
+                    live_job is not None
+                    and len(live_job.reasoning) >= len(msg.reasoning)
+                )
                 else msg.reasoning
             )
             initial_segments = (
                 list(live_job.segments)
-                if (live_job is not None and len(live_job.segments) >= len(msg.segments))
+                if (
+                    live_job is not None and len(live_job.segments) >= len(msg.segments)
+                )
                 else list(msg.segments)
             )
             fallback_status = (
@@ -669,7 +706,9 @@ def register_chat_routes(
                     "reasoning": initial_reasoning,
                     "segments": initial_segments,
                     "status": msg.status,
-                    "status_text": live_job.status_text if live_job is not None else fallback_status,
+                    "status_text": live_job.status_text
+                    if live_job is not None
+                    else fallback_status,
                 },
             )
             if live_job is not None:
@@ -735,5 +774,7 @@ def register_chat_routes(
             feedback=clean_feedback,
         )
         if not resolved:
-            raise HTTPException(status_code=404, detail="Tool approval request not found")
+            raise HTTPException(
+                status_code=404, detail="Tool approval request not found"
+            )
         return {"ok": True, "approved": approved, "feedback": clean_feedback}

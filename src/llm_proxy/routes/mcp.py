@@ -33,7 +33,9 @@ async def get_mcp_server(server_name: str, request: Request) -> McpServerRecord:
     normalized_name = _require_slug(server_name)
     server = await request.app.state.db.get_mcp_server(normalized_name)
     if server is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="MCP server not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="MCP server not found"
+        )
     return server
 
 
@@ -88,7 +90,9 @@ async def delete_mcp_server(server_name: str, request: Request) -> Response:
     db = request.app.state.db
     deleted = await db.delete_mcp_server(normalized_name)
     if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="MCP server not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="MCP server not found"
+        )
     await db.record_audit_event(
         actor=actor_from_request(request),
         action="mcp.delete",

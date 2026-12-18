@@ -8,7 +8,8 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, status
+from fastapi.responses import JSONResponse
 
 from llm_proxy.app_state import AppState
 from llm_proxy.config import Settings, load_settings
@@ -53,7 +54,9 @@ def create_app(
 
     secret_box = create_secret_box(resolved_settings)
     resolved_db = (
-        db if db is not None else Database(resolved_settings.database_url, secret_box=secret_box)
+        db
+        if db is not None
+        else Database(resolved_settings.database_url, secret_box=secret_box)
     )
     resolved_http = (
         http_client
@@ -141,7 +144,9 @@ def create_app(
 
                 async def _idle_shutdown_loop() -> None:
                     while True:
-                        await asyncio.sleep(float(resolved_settings.idle_check_interval_seconds))
+                        await asyncio.sleep(
+                            float(resolved_settings.idle_check_interval_seconds)
+                        )
                         try:
                             await resolved_pm.check_and_poweroff_idle_nodes()
                         except Exception:
@@ -244,10 +249,22 @@ def create_app(
         ui_prefix=ui_prefix,
     )
     fastapi_app.add_middleware(SecurityHeadersMiddleware)
+
     @fastapi_app.get("/healthz")
     async def healthz() -> dict[str, str]:
-        """Return service health status."""
+        """Return service liveness status."""
         return {"status": "ok"}
+
+    @fastapi_app.get("/readyz")
+    async def readyz() -> JSONResponse:
+        """Return service readiness status after verifying database connectivity."""
+        healthy = await resolved_db.check_health()
+        if not healthy:
+            return JSONResponse(
+                {"status": "not_ready", "database": "unreachable"},
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return JSONResponse({"status": "ready", "database": "ok"})
 
     fastapi_app.include_router(nodes.router)
     fastapi_app.include_router(mcp.router)

@@ -202,7 +202,9 @@ def validate_broadcast_ip(raw_ip: str) -> str:
     try:
         addr = ipaddress.IPv4Address(cleaned)
     except ValueError as exc:
-        raise ValueError(f"broadcast_ip must be a valid IPv4 address: {raw_ip!r}") from exc
+        raise ValueError(
+            f"broadcast_ip must be a valid IPv4 address: {raw_ip!r}"
+        ) from exc
     return str(addr)
 
 
@@ -213,7 +215,9 @@ def validate_health_path(raw_path: str) -> str:
         raise ValueError("health_path must start with '/'")
     for variant in (cleaned, unquote(cleaned), unquote(unquote(cleaned))):
         if _has_control_or_whitespace(variant):
-            raise ValueError("health_path cannot contain whitespace or control characters")
+            raise ValueError(
+                "health_path cannot contain whitespace or control characters"
+            )
         if (
             variant.startswith("//")
             or "//" in variant
@@ -232,7 +236,9 @@ def validate_proxy_subpath(raw_path: str, *, require_v1_prefix: bool = False) ->
         raise ValueError("Proxy path cannot be empty")
     for variant in (cleaned, unquote(cleaned), unquote(unquote(cleaned))):
         if _has_control_or_whitespace(variant):
-            raise ValueError("Proxy path cannot contain whitespace or control characters")
+            raise ValueError(
+                "Proxy path cannot contain whitespace or control characters"
+            )
         if (
             "\\" in variant
             or "@" in variant
@@ -240,7 +246,9 @@ def validate_proxy_subpath(raw_path: str, *, require_v1_prefix: bool = False) ->
             or "://" in variant
             or ".." in variant
         ):
-            raise ValueError("Proxy path contains invalid traversal or authority sequences")
+            raise ValueError(
+                "Proxy path contains invalid traversal or authority sequences"
+            )
         for seg in variant.split("/"):
             if seg in {".", ".."}:
                 raise ValueError("Proxy path cannot contain '.' or '..' segments")
@@ -266,9 +274,15 @@ def validate_http_url(
     if allow_empty and not cleaned:
         return
     if _has_control_or_whitespace(cleaned):
-        raise ValueError("llm_base_url must not contain whitespace or control characters")
+        raise ValueError(
+            "llm_base_url must not contain whitespace or control characters"
+        )
     parsed = urlparse(cleaned)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or not parsed.hostname
+    ):
         raise ValueError("llm_base_url must be a valid http(s) URL")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("llm_base_url must not include embedded credentials")
@@ -281,12 +295,16 @@ def validate_http_url(
     except ValueError:
         if not _HOSTNAME_RE.fullmatch(hostname):
             raise ValueError("llm_base_url has an invalid host name") from None
-        if not allow_loopback and (hostname == "localhost" or hostname.endswith(".localhost")):
+        if not allow_loopback and (
+            hostname == "localhost" or hostname.endswith(".localhost")
+        ):
             raise ValueError("Loopback llm_base_url hosts are disabled")
         return
 
     if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
-        raise ValueError("Link-local, unspecified, or multicast llm_base_url IPs are not allowed")
+        raise ValueError(
+            "Link-local, unspecified, or multicast llm_base_url IPs are not allowed"
+        )
     if ip.is_loopback and not allow_loopback:
         raise ValueError("Loopback llm_base_url IPs are disabled")
 
@@ -636,7 +654,9 @@ _FORBIDDEN_STDIO_ENV_PREFIXES = ("LLM_PROXY_", "POSTGRES_", "SSH_", "AWS_", "LD_
 def is_forbidden_stdio_env_key(key: str) -> bool:
     """Return True if an environment variable name exposes proxy, DB, or loader internals."""
     upper = key.strip().upper()
-    return upper in _FORBIDDEN_STDIO_ENV_EXACT or upper.startswith(_FORBIDDEN_STDIO_ENV_PREFIXES)
+    return upper in _FORBIDDEN_STDIO_ENV_EXACT or upper.startswith(
+        _FORBIDDEN_STDIO_ENV_PREFIXES
+    )
 
 
 class McpServerUpsertRequest(BaseModel):
@@ -689,15 +709,23 @@ def validate_mcp_server_upsert_request(
             )
         for arg in payload.args:
             if _STDIO_ARG_FORBIDDEN_RE.search(arg):
-                raise ValueError("stdio args must not contain shell metacharacters or control characters")
+                raise ValueError(
+                    "stdio args must not contain shell metacharacters or control characters"
+                )
         for key in payload.env_keys:
             if not _ENV_KEY_RE.fullmatch(key):
-                raise ValueError("env_keys entries must be valid environment variable names")
+                raise ValueError(
+                    "env_keys entries must be valid environment variable names"
+                )
             if is_forbidden_stdio_env_key(key):
-                raise ValueError(f"env_keys entry '{key}' is reserved and cannot be exposed")
+                raise ValueError(
+                    f"env_keys entry '{key}' is reserved and cannot be exposed"
+                )
     for tool_name in payload.allowed_tools:
         if not tool_name.strip() or _has_control_or_whitespace(tool_name):
-            raise ValueError("allowed_tools entries must be non-empty without whitespace")
+            raise ValueError(
+                "allowed_tools entries must be non-empty without whitespace"
+            )
 
 
 NotebookSourceType = Literal["text", "markdown", "pdf"]

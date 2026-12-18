@@ -115,11 +115,15 @@ async def test_playwright_chat_harness_sse_export_rename_mobile_and_nodes_modal(
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch()
                 try:
-                    page = await browser.new_page(viewport={"width": 1280, "height": 800})
+                    page = await browser.new_page(
+                        viewport={"width": 1280, "height": 800}
+                    )
                     page_errors: list[str] = []
                     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-                    await page.goto(f"{base_url}/ui/?tab=chat", wait_until="networkidle")
+                    await page.goto(
+                        f"{base_url}/ui/?tab=chat", wait_until="networkidle"
+                    )
                     assert await page.locator("#chat-panel").is_visible()
                     no_overflow = await page.evaluate(
                         "document.documentElement.scrollWidth <= window.innerWidth"
@@ -136,7 +140,9 @@ async def test_playwright_chat_harness_sse_export_rename_mobile_and_nodes_modal(
                     await page.fill("#chat_input", "Hello browser")
                     await page.click("#chat-send-btn")
                     await page.wait_for_selector("text=Playwright reply!", timeout=5000)
-                    badge_text = await page.locator(".chat-node-badge").last.inner_text()
+                    badge_text = await page.locator(
+                        ".chat-node-badge"
+                    ).last.inner_text()
                     assert "gpu-1" in badge_text
 
                     # Export dropdown opens and closes on Escape
@@ -151,28 +157,48 @@ async def test_playwright_chat_harness_sse_export_rename_mobile_and_nodes_modal(
                     rename_input = page.locator(".sidebar-rename-input")
                     await rename_input.fill("Renamed Browser Chat")
                     await rename_input.press("Enter")
-                    await page.wait_for_selector("text=Renamed Browser Chat", timeout=5000)
+                    await page.wait_for_selector(
+                        "text=Renamed Browser Chat", timeout=5000
+                    )
 
                     # Mobile viewport: sidebar inert + Escape restores focus to #sidebar-toggle
                     await page.set_viewport_size({"width": 390, "height": 844})
                     await page.wait_for_timeout(100)
-                    assert await page.locator("#app-sidebar").evaluate("el => el.inert") is True
+                    assert (
+                        await page.locator("#app-sidebar").evaluate("el => el.inert")
+                        is True
+                    )
                     await page.click("#sidebar-toggle")
-                    assert await page.locator("#app-sidebar").evaluate("el => el.inert") is False
+                    assert (
+                        await page.locator("#app-sidebar").evaluate("el => el.inert")
+                        is False
+                    )
                     await page.keyboard.press("Escape")
-                    assert await page.locator("#app-sidebar").evaluate("el => el.inert") is True
-                    focused_id = await page.evaluate("document.activeElement && document.activeElement.id")
+                    assert (
+                        await page.locator("#app-sidebar").evaluate("el => el.inert")
+                        is True
+                    )
+                    focused_id = await page.evaluate(
+                        "document.activeElement && document.activeElement.id"
+                    )
                     assert focused_id == "sidebar-toggle"
 
                     # Nodes tab: open Add Node modal and test expected failure on invalid host
                     await page.set_viewport_size({"width": 1280, "height": 800})
-                    await page.goto(f"{base_url}/ui/?tab=nodes", wait_until="networkidle")
+                    await page.goto(
+                        f"{base_url}/ui/?tab=nodes", wait_until="networkidle"
+                    )
                     await page.click("button.fab")
-                    assert await page.locator("#node-modal").evaluate("el => el.open") is True
+                    assert (
+                        await page.locator("#node-modal").evaluate("el => el.open")
+                        is True
+                    )
                     await page.fill("#node_name", "bad-host-node")
                     await page.fill("#host", "invalid host!")
                     await page.click("#node-form button[type='submit']")
-                    await page.wait_for_selector("#node-modal .alert-error", timeout=5000)
+                    await page.wait_for_selector(
+                        "#node-modal .alert-error", timeout=5000
+                    )
 
                     assert page_errors == []
                 finally:
@@ -265,7 +291,9 @@ async def _assert_chat_viewport_anchored_helper(page: Any, *, label: str) -> Non
                 };
             }"""
         )
-        assert not metrics.get("missing"), f"Missing chat elements on {label} ({vp_name})"
+        assert not metrics.get("missing"), (
+            f"Missing chat elements on {label} ({vp_name})"
+        )
         assert not metrics.get("hasLegacyTopbar"), (
             f"Legacy header.topbar should not exist on {label} ({vp_name})"
         )
@@ -284,7 +312,11 @@ async def _assert_chat_viewport_anchored_helper(page: Any, *, label: str) -> Non
         )
         assert back_top["scrollTop"] == 0
 
-        for phase_name, snap in (("top", at_top), ("bottom", at_bottom), ("reset", back_top)):
+        for phase_name, snap in (
+            ("top", at_top),
+            ("bottom", at_bottom),
+            ("reset", back_top),
+        ):
             assert snap["docScrollWidth"] <= snap["vw"], (
                 f"Horizontal overflow on {label} ({vp_name}/{phase_name})"
             )
@@ -304,9 +336,9 @@ async def _assert_chat_viewport_anchored_helper(page: Any, *, label: str) -> Non
                 assert snap["topbarTop"] <= 1.0, (
                     f".chat-topbar should start at top of viewport on mobile {label} ({phase_name}): {snap}"
                 )
-                assert snap["toggleHeight"] is not None and snap["toggleHeight"] >= 44, (
-                    f"#sidebar-toggle must be >=44px on mobile {label}: {snap}"
-                )
+                assert (
+                    snap["toggleHeight"] is not None and snap["toggleHeight"] >= 44
+                ), f"#sidebar-toggle must be >=44px on mobile {label}: {snap}"
                 if label == "notebook_chat":
                     assert snap["topbarBottom"] <= 68.0, (
                         f"Expected single-row mobile notebook topbar (<=68px) ({phase_name}): {snap}"
@@ -345,16 +377,28 @@ async def _assert_chat_viewport_anchored_helper(page: Any, *, label: str) -> Non
             assert snap["vh"] - 16 <= snap["formBottom"] <= snap["vh"] + 1, (
                 f"#chat-form not anchored at bottom edge on {label} ({vp_name}/{phase_name}): {snap}"
             )
-            assert snap["topbarLeft"] >= -0.5 and snap["topbarRight"] <= snap["vw"] + 0.5, (
+            assert (
+                snap["topbarLeft"] >= -0.5 and snap["topbarRight"] <= snap["vw"] + 0.5
+            ), (
                 f".chat-topbar overflowed horizontally on {label} ({vp_name}/{phase_name}): {snap}"
             )
-            assert snap["pillLeft"] is not None and snap["pillLeft"] >= -0.5 and snap["pillRight"] <= snap["vw"] + 0.5, (
+            assert (
+                snap["pillLeft"] is not None
+                and snap["pillLeft"] >= -0.5
+                and snap["pillRight"] <= snap["vw"] + 0.5
+            ), (
                 f".chat-composer-pill overflowed viewport width on {label} ({vp_name}/{phase_name}): {snap}"
             )
-            assert snap["toolbarLeft"] is not None and snap["toolbarLeft"] >= -0.5 and snap["toolbarRight"] <= snap["vw"] + 0.5, (
+            assert (
+                snap["toolbarLeft"] is not None
+                and snap["toolbarLeft"] >= -0.5
+                and snap["toolbarRight"] <= snap["vw"] + 0.5
+            ), (
                 f".chat-composer-toolbar overflowed viewport width on {label} ({vp_name}/{phase_name}): {snap}"
             )
-            assert snap["modelLeft"] >= -0.5 and snap["modelRight"] <= snap["vw"] + 0.5, (
+            assert (
+                snap["modelLeft"] >= -0.5 and snap["modelRight"] <= snap["vw"] + 0.5
+            ), (
                 f"#chat_model overflowed viewport width on {label} ({vp_name}/{phase_name}): {snap}"
             )
             max_model_w = 175.0 if vp_name == "mobile" else 205.0
@@ -423,7 +467,9 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
         ) as base_url:
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(headless=True)
-                context = await browser.new_context(viewport={"width": 1280, "height": 800})
+                context = await browser.new_context(
+                    viewport={"width": 1280, "height": 800}
+                )
                 page = await context.new_page()
                 page_errors: list[str] = []
                 console_errors: list[str] = []
@@ -431,21 +477,33 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                 page.on("pageerror", lambda err: page_errors.append(str(err)))
                 page.on(
                     "console",
-                    lambda msg: console_errors.append(msg.text)
-                    if msg.type == "error"
-                    else None,
+                    lambda msg: (
+                        console_errors.append(msg.text) if msg.type == "error" else None
+                    ),
                 )
                 page.on(
                     "response",
-                    lambda resp: asset_errors.append(f"{resp.status} {resp.url}")
-                    if "/ui/static/" in resp.url and resp.status >= 400
-                    else None,
+                    lambda resp: (
+                        asset_errors.append(f"{resp.status} {resp.url}")
+                        if "/ui/static/" in resp.url and resp.status >= 400
+                        else None
+                    ),
                 )
                 try:
                     # 1. Visit every tab on desktop & mobile: zero horizontal overflow & valid heading
-                    for tab_name in ("chat", "nodes", "requests", "batch", "mcp", "notebooks", "settings"):
+                    for tab_name in (
+                        "chat",
+                        "nodes",
+                        "requests",
+                        "batch",
+                        "mcp",
+                        "notebooks",
+                        "settings",
+                    ):
                         await page.set_viewport_size({"width": 1280, "height": 800})
-                        await page.goto(f"{base_url}/ui/?tab={tab_name}", wait_until="networkidle")
+                        await page.goto(
+                            f"{base_url}/ui/?tab={tab_name}", wait_until="networkidle"
+                        )
                         assert await page.locator(".alert:visible").count() == 0, (
                             f"Unexpected visible alert on initial {tab_name} load"
                         )
@@ -455,41 +513,67 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                         overflow_desktop = await page.evaluate(
                             "document.documentElement.scrollWidth > window.innerWidth"
                         )
-                        assert not overflow_desktop, f"Horizontal overflow on desktop {tab_name}"
+                        assert not overflow_desktop, (
+                            f"Horizontal overflow on desktop {tab_name}"
+                        )
 
                         await page.set_viewport_size({"width": 390, "height": 844})
                         overflow_mobile = await page.evaluate(
                             "document.documentElement.scrollWidth > window.innerWidth"
                         )
-                        assert not overflow_mobile, f"Horizontal overflow on mobile {tab_name}"
-                        toggle_box = await page.locator("#sidebar-toggle").bounding_box()
+                        assert not overflow_mobile, (
+                            f"Horizontal overflow on mobile {tab_name}"
+                        )
+                        toggle_box = await page.locator(
+                            "#sidebar-toggle"
+                        ).bounding_box()
                         assert toggle_box is not None and toggle_box["height"] >= 44
 
                     # 2. MCP Tools tab: HTMX save -> .alert-success, invalid loopback URL -> .alert-error
                     await page.set_viewport_size({"width": 1280, "height": 800})
                     await page.goto(f"{base_url}/ui/?tab=mcp", wait_until="networkidle")
-                    await page.fill("#mcp-panel input[name='server_name']", "infravision")
                     await page.fill(
-                        "#mcp-panel input[name='base_url']", "http://192.168.1.50:8080/mcp"
+                        "#mcp-panel input[name='server_name']", "infravision"
+                    )
+                    await page.fill(
+                        "#mcp-panel input[name='base_url']",
+                        "http://192.168.1.50:8080/mcp",
                     )
                     await page.click("#mcp-panel button[type='submit']")
-                    await page.wait_for_selector("#mcp-panel .alert-success", timeout=5000)
+                    await page.wait_for_selector(
+                        "#mcp-panel .alert-success", timeout=5000
+                    )
 
-                    await page.fill("#mcp-panel input[name='server_name']", "bad-loopback")
+                    await page.fill(
+                        "#mcp-panel input[name='server_name']", "bad-loopback"
+                    )
                     await page.fill(
                         "#mcp-panel input[name='base_url']", "http://127.0.0.1:8080/mcp"
                     )
                     await page.click("#mcp-panel button[type='submit']")
-                    await page.wait_for_selector("#mcp-panel .alert-error", timeout=5000)
+                    await page.wait_for_selector(
+                        "#mcp-panel .alert-error", timeout=5000
+                    )
 
                     # 3. Notebooks tab: create notebook + navigate sidebar child nodes (Sources & Notes)
-                    await page.goto(f"{base_url}/ui/?tab=notebooks", wait_until="networkidle")
-                    await page.fill("#notebooks-panel input[name='title']", "Research Notebook")
+                    await page.goto(
+                        f"{base_url}/ui/?tab=notebooks", wait_until="networkidle"
+                    )
+                    await page.fill(
+                        "#notebooks-panel input[name='title']", "Research Notebook"
+                    )
                     await page.click("#notebooks-panel button:has-text('New Notebook')")
-                    await page.wait_for_selector("#notebooks-panel .alert-success", timeout=5000)
+                    await page.wait_for_selector(
+                        "#notebooks-panel .alert-success", timeout=5000
+                    )
 
                     # Notes chip is removed from bottom composer; Sources & Notes live in collapsible right sidebar
-                    assert await page.locator("#chat-form button:has-text('Notes')").count() == 0
+                    assert (
+                        await page.locator(
+                            "#chat-form button:has-text('Notes')"
+                        ).count()
+                        == 0
+                    )
                     right_state = await page.evaluate(
                         """() => {
                             const toggle = document.getElementById('notebook-right-toggle');
@@ -510,7 +594,9 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     }
 
                     await page.click("#notebook-right-toggle")
-                    await page.wait_for_selector("#notebook-right-sidebar.open", timeout=5000)
+                    await page.wait_for_selector(
+                        "#notebook-right-sidebar.open", timeout=5000
+                    )
                     right_open_state = await page.evaluate(
                         """() => {
                             const toggle = document.getElementById('notebook-right-toggle');
@@ -529,22 +615,38 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     assert right_open_state["expanded"] == "true"
                     assert right_open_state["inert"] is False
                     assert right_open_state["hidden"] == "false"
-                    assert right_open_state["scrollWidth"] <= right_open_state["innerWidth"]
-                    assert right_open_state["scrollHeight"] <= right_open_state["innerHeight"] + 1
-                    assert await page.locator("#notebook-right-pane-sources").is_visible()
-                    assert not await page.locator("#notebook-right-pane-notes").is_visible()
+                    assert (
+                        right_open_state["scrollWidth"]
+                        <= right_open_state["innerWidth"]
+                    )
+                    assert (
+                        right_open_state["scrollHeight"]
+                        <= right_open_state["innerHeight"] + 1
+                    )
+                    assert await page.locator(
+                        "#notebook-right-pane-sources"
+                    ).is_visible()
+                    assert not await page.locator(
+                        "#notebook-right-pane-notes"
+                    ).is_visible()
 
                     await page.click("#notebook-right-tab-notes")
                     assert await page.locator("#notebook-right-pane-notes").is_visible()
-                    assert not await page.locator("#notebook-right-pane-sources").is_visible()
+                    assert not await page.locator(
+                        "#notebook-right-pane-sources"
+                    ).is_visible()
                     assert (
-                        await page.locator("#notebook-right-tab-notes").get_attribute("aria-selected")
+                        await page.locator("#notebook-right-tab-notes").get_attribute(
+                            "aria-selected"
+                        )
                         == "true"
                     )
                     assert await page.locator("#chat-messages").count() == 1
 
                     await page.click("#notebook-right-tab-sources")
-                    assert await page.locator("#notebook-right-pane-sources").is_visible()
+                    assert await page.locator(
+                        "#notebook-right-pane-sources"
+                    ).is_visible()
 
                     await page.keyboard.press("Escape")
                     await page.wait_for_function(
@@ -560,8 +662,12 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
 
                     await page.set_viewport_size({"width": 390, "height": 844})
                     await page.click("#notebook-right-toggle")
-                    await page.wait_for_selector("#notebook-right-sidebar.open", timeout=5000)
-                    await page.wait_for_selector("#notebook-right-backdrop.open", timeout=5000)
+                    await page.wait_for_selector(
+                        "#notebook-right-sidebar.open", timeout=5000
+                    )
+                    await page.wait_for_selector(
+                        "#notebook-right-backdrop.open", timeout=5000
+                    )
                     assert not await page.evaluate(
                         "document.documentElement.scrollWidth > window.innerWidth"
                     )
@@ -581,7 +687,9 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     )
                     await page.set_viewport_size({"width": 1280, "height": 800})
 
-                    await page.click("#sidebar-chats .sidebar-notebook-child:has-text('Sources')")
+                    await page.click(
+                        "#sidebar-chats .sidebar-notebook-child:has-text('Sources')"
+                    )
                     await page.wait_for_selector(
                         "#notebooks-panel input[name='title'][placeholder='Spec, roadmap, or paper']",
                         timeout=5000,
@@ -602,7 +710,9 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                         "#notebook-source-viewer:has-text('Northern harbor city.')",
                         timeout=5000,
                     )
-                    await page.click("#notebook-source-viewer summary:has-text('Edit Source')")
+                    await page.click(
+                        "#notebook-source-viewer summary:has-text('Edit Source')"
+                    )
                     await page.wait_for_selector(
                         "#notebook-source-viewer .code-editor-gutter",
                         timeout=5000,
@@ -615,8 +725,12 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                         "#notebook-source-viewer .code-editor-highlight .tok-heading",
                         timeout=5000,
                     )
-                    await page.click("#notebook-source-viewer button:has-text('Save Changes')")
-                    await page.wait_for_selector("#notebooks-panel .alert-success", timeout=5000)
+                    await page.click(
+                        "#notebook-source-viewer button:has-text('Save Changes')"
+                    )
+                    await page.wait_for_selector(
+                        "#notebooks-panel .alert-success", timeout=5000
+                    )
 
                     # Dismissing source delete confirmation preserves the source
                     src_dialogs: list[str] = []
@@ -626,12 +740,16 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                         await dialog.dismiss()
 
                     page.once("dialog", _dismiss_src_dialog)
-                    await page.click("button[aria-label='Remove source Aldervale Spec']")
+                    await page.click(
+                        "button[aria-label='Remove source Aldervale Spec']"
+                    )
                     await page.wait_for_timeout(150)
                     assert len(src_dialogs) == 1 and "Aldervale Spec" in src_dialogs[0]
                     assert await page.locator("text=Aldervale Spec").first.is_visible()
 
-                    await page.click("#sidebar-chats .sidebar-notebook-child:has-text('Notes')")
+                    await page.click(
+                        "#sidebar-chats .sidebar-notebook-child:has-text('Notes')"
+                    )
                     await page.wait_for_selector(
                         "#notebooks-panel input[name='title'][placeholder='Note title']",
                         timeout=5000,
@@ -661,30 +779,57 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     assert await page.locator("text=Key Takeaway").first.is_visible()
 
                     # 4. Unified sidebar: + New dropdown -> Escape/focus + New Notebook + rename
-                    await page.goto(f"{base_url}/ui/?tab=chat", wait_until="networkidle")
+                    await page.goto(
+                        f"{base_url}/ui/?tab=chat", wait_until="networkidle"
+                    )
                     new_summary = page.locator("#sidebar-new-menu > summary")
                     new_summary_box = await new_summary.bounding_box()
-                    assert new_summary_box is not None and new_summary_box["height"] >= 44
+                    assert (
+                        new_summary_box is not None and new_summary_box["height"] >= 44
+                    )
 
                     await new_summary.click()
-                    assert await page.locator("#sidebar-chats .new-notebook-btn").is_visible()
+                    assert await page.locator(
+                        "#sidebar-chats .new-notebook-btn"
+                    ).is_visible()
                     await page.keyboard.press("Escape")
-                    assert not await page.locator("#sidebar-chats .new-notebook-btn").is_visible()
-                    assert await page.evaluate(
-                        "document.activeElement && document.activeElement.tagName === 'SUMMARY' && document.activeElement.closest('#sidebar-new-menu') !== null"
-                    ) is True
+                    assert not await page.locator(
+                        "#sidebar-chats .new-notebook-btn"
+                    ).is_visible()
+                    assert (
+                        await page.evaluate(
+                            "document.activeElement && document.activeElement.tagName === 'SUMMARY' && document.activeElement.closest('#sidebar-new-menu') !== null"
+                        )
+                        is True
+                    )
 
                     await new_summary.click()
                     await page.click("#sidebar-chats .new-notebook-btn")
                     await page.wait_for_selector("#notebooks-panel", timeout=5000)
-                    await page.wait_for_selector("#sidebar-chats .sidebar-notebook-link", timeout=5000)
+                    await page.wait_for_selector(
+                        "#sidebar-chats .sidebar-notebook-link", timeout=5000
+                    )
                     assert "tab=notebooks&notebook_id=" in page.url
 
-                    assert await page.locator("#sidebar-chats .sidebar-notebook-rename svg").count() >= 1
-                    assert await page.locator("#sidebar-chats .sidebar-chat-del svg").count() >= 1
+                    assert (
+                        await page.locator(
+                            "#sidebar-chats .sidebar-notebook-rename svg"
+                        ).count()
+                        >= 1
+                    )
+                    assert (
+                        await page.locator(
+                            "#sidebar-chats .sidebar-chat-del svg"
+                        ).count()
+                        >= 1
+                    )
 
-                    await page.locator("#sidebar-chats .sidebar-notebook-rename").first.click()
-                    nb_rename_input = page.locator("#sidebar-chats .sidebar-rename-input")
+                    await page.locator(
+                        "#sidebar-chats .sidebar-notebook-rename"
+                    ).first.click()
+                    nb_rename_input = page.locator(
+                        "#sidebar-chats .sidebar-rename-input"
+                    )
                     await nb_rename_input.fill("Sidebar Renamed Notebook")
                     await nb_rename_input.press("Enter")
                     await page.wait_for_selector(
@@ -698,7 +843,12 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
 
                     # Top notebook admin controls are removed once a notebook is active
                     assert await page.locator("#notebook-delete-btn").count() == 0
-                    assert await page.locator("#notebooks-panel input[placeholder='New notebook title…']").count() == 0
+                    assert (
+                        await page.locator(
+                            "#notebooks-panel input[placeholder='New notebook title…']"
+                        ).count()
+                        == 0
+                    )
 
                     # Dismissing notebook delete confirmation from sidebar icon preserves notebook
                     nb_sidebar_dialogs: list[str] = []
@@ -803,22 +953,35 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     assert not await page.locator(
                         "#chat-notebook-menu [data-nb-action='source']"
                     ).first.is_visible()
-                    assert await page.evaluate(
-                        "document.activeElement && document.activeElement.tagName === 'SUMMARY' && document.activeElement.closest('#chat-notebook-menu') !== null"
-                    ) is True
+                    assert (
+                        await page.evaluate(
+                            "document.activeElement && document.activeElement.tagName === 'SUMMARY' && document.activeElement.closest('#chat-notebook-menu') !== null"
+                        )
+                        is True
+                    )
 
                     await nb_menu_summary.click()
-                    await page.locator("#chat-notebook-menu [data-nb-action='source']").first.click()
-                    await page.wait_for_selector("#notebooks-panel .alert-success", timeout=5000)
-                    await page.wait_for_selector("text=Chat: Standalone Spec Chat", timeout=5000)
+                    await page.locator(
+                        "#chat-notebook-menu [data-nb-action='source']"
+                    ).first.click()
+                    await page.wait_for_selector(
+                        "#notebooks-panel .alert-success", timeout=5000
+                    )
+                    await page.wait_for_selector(
+                        "text=Chat: Standalone Spec Chat", timeout=5000
+                    )
 
                     await page.goto(
                         f"{base_url}/ui/?tab=chat&conversation_id={nb_conv.id}",
                         wait_until="networkidle",
                     )
                     await page.locator("#chat-notebook-menu > summary").click()
-                    await page.locator("#chat-notebook-menu [data-nb-action='attach']").first.click()
-                    await page.wait_for_selector("#sidebar-notebook-chats-menu", timeout=5000)
+                    await page.locator(
+                        "#chat-notebook-menu [data-nb-action='attach']"
+                    ).first.click()
+                    await page.wait_for_selector(
+                        "#sidebar-notebook-chats-menu", timeout=5000
+                    )
                     assert await page.locator("#notebook-chat-select").count() == 0
                     assert "tab=notebooks&notebook_id=" in page.url
                     assert f"conversation_id={nb_conv.id}" in page.url
@@ -854,7 +1017,9 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     count_before_del = await page.locator(
                         "#sidebar-notebook-chats-menu .sidebar-notebook-chat-item"
                     ).count()
-                    await page.locator("#sidebar-notebook-chats-menu .sidebar-chat-rename").first.click()
+                    await page.locator(
+                        "#sidebar-notebook-chats-menu .sidebar-chat-rename"
+                    ).first.click()
                     nb_chat_rename_inp = page.locator(
                         "#sidebar-notebook-chats-menu .sidebar-rename-input"
                     )
@@ -867,7 +1032,9 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                     await page.click("#notebook-chat-actions-menu > summary")
                     page.once("dialog", lambda dialog: dialog.accept())
                     await page.click("#notebook-delete-chat-btn")
-                    await page.wait_for_selector("#notebooks-panel .alert-success", timeout=5000)
+                    await page.wait_for_selector(
+                        "#notebooks-panel .alert-success", timeout=5000
+                    )
                     assert (
                         await page.locator(
                             "#sidebar-notebook-chats-menu .sidebar-notebook-chat-item"
@@ -900,18 +1067,31 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                             model="qwen-32b",
                         )
                     await page.reload(wait_until="networkidle")
-                    await page.wait_for_selector("#chat-messages .chat-turn-assistant", timeout=5000)
-                    await _assert_chat_viewport_anchored_helper(page, label="notebook_chat")
+                    await page.wait_for_selector(
+                        "#chat-messages .chat-turn-assistant", timeout=5000
+                    )
+                    await _assert_chat_viewport_anchored_helper(
+                        page, label="notebook_chat"
+                    )
 
                     # Notebook overflow menu opens, closes on Escape restoring focus, and renders cleanly on desktop & mobile
-                    nb_actions_summary = page.locator("#notebook-chat-actions-menu > summary")
+                    nb_actions_summary = page.locator(
+                        "#notebook-chat-actions-menu > summary"
+                    )
                     await nb_actions_summary.click()
-                    assert await page.locator("#notebook-chat-actions-menu:has-text('Move chat into Notebook')").is_visible()
+                    assert await page.locator(
+                        "#notebook-chat-actions-menu:has-text('Move chat into Notebook')"
+                    ).is_visible()
                     await page.keyboard.press("Escape")
-                    assert not await page.locator("#notebook-detach-chat-btn").is_visible()
-                    assert await page.evaluate(
-                        "document.activeElement && document.activeElement.tagName === 'SUMMARY' && document.activeElement.closest('#notebook-chat-actions-menu') !== null"
-                    ) is True
+                    assert not await page.locator(
+                        "#notebook-detach-chat-btn"
+                    ).is_visible()
+                    assert (
+                        await page.evaluate(
+                            "document.activeElement && document.activeElement.tagName === 'SUMMARY' && document.activeElement.closest('#notebook-chat-actions-menu') !== null"
+                        )
+                        is True
+                    )
 
                     await nb_actions_summary.click()
                     overflow_nb_chats = await page.evaluate(
@@ -941,12 +1121,16 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                             return bad;
                         }"""
                     )
-                    assert unlabelled == [], f"Unlabelled interactive elements: {unlabelled}"
+                    assert unlabelled == [], (
+                        f"Unlabelled interactive elements: {unlabelled}"
+                    )
 
                     # Detach notebook chat back to standalone Chats
                     await page.click("#notebook-chat-actions-menu > summary")
                     await page.click("#notebook-detach-chat-btn")
-                    await page.wait_for_selector("#chat-panel.chat-viewport", timeout=5000)
+                    await page.wait_for_selector(
+                        "#chat-panel.chat-viewport", timeout=5000
+                    )
                     await page.wait_for_selector(
                         "#sidebar-chats .sidebar-chat-link:has-text('Standalone Spec Chat')",
                         timeout=5000,
@@ -956,11 +1140,15 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                         "() => !document.querySelector('#tab-content.htmx-settling')",
                         timeout=5000,
                     )
-                    await _assert_chat_viewport_anchored_helper(page, label="standalone_chat")
+                    await _assert_chat_viewport_anchored_helper(
+                        page, label="standalone_chat"
+                    )
 
                     # 6. Settings screen: sidebar tabs + "Ctrl+Enter sends message" defaults to checked
                     await page.click("#sidebar-settings-link")
-                    await page.wait_for_selector("#settings-panel .settings-sidebar", timeout=5000)
+                    await page.wait_for_selector(
+                        "#settings-panel .settings-sidebar", timeout=5000
+                    )
                     assert "tab=settings" in page.url
                     assert await page.locator("#setting-enter-to-send").count() == 0
                     ctrl_enter_toggle = page.locator("#setting-ctrl-enter-to-send")
@@ -988,12 +1176,21 @@ async def test_playwright_ui_validation_tabs_alerts_layout_and_a11y(
                         )
                         == "0"
                     )
-                    await page.click("#settings-panel .settings-tab-link:has-text('Nodes & Power')")
+                    await page.click(
+                        "#settings-panel .settings-tab-link:has-text('Nodes & Power')"
+                    )
                     await page.wait_for_selector("#nodes-cards", timeout=5000)
-                    await page.goto(f"{base_url}/ui/?tab=chat", wait_until="networkidle")
+                    await page.goto(
+                        f"{base_url}/ui/?tab=chat", wait_until="networkidle"
+                    )
                     await page.click("#sidebar-settings-link")
-                    await page.wait_for_selector("#setting-ctrl-enter-to-send", timeout=5000)
-                    assert await page.locator("#setting-ctrl-enter-to-send").is_checked() is False
+                    await page.wait_for_selector(
+                        "#setting-ctrl-enter-to-send", timeout=5000
+                    )
+                    assert (
+                        await page.locator("#setting-ctrl-enter-to-send").is_checked()
+                        is False
+                    )
                     await page.locator("#setting-ctrl-enter-to-send").check()
                     assert (
                         await page.evaluate(
@@ -1102,7 +1299,9 @@ async def test_playwright_chat_message_queue_while_streaming(
             ),
         )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     ui_settings = test_settings.model_copy(update={"ui_require_auth": False})
     async with httpx.AsyncClient() as upstream:
@@ -1116,37 +1315,51 @@ async def test_playwright_chat_message_queue_while_streaming(
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(headless=True)
                 try:
-                    page = await browser.new_page(viewport={"width": 1280, "height": 800})
+                    page = await browser.new_page(
+                        viewport={"width": 1280, "height": 800}
+                    )
                     page_errors: list[str] = []
                     console_errors: list[str] = []
                     page.on("pageerror", lambda err: page_errors.append(str(err)))
                     page.on(
                         "console",
-                        lambda msg: console_errors.append(msg.text)
-                        if msg.type == "error"
-                        else None,
+                        lambda msg: (
+                            console_errors.append(msg.text)
+                            if msg.type == "error"
+                            else None
+                        ),
                     )
 
-                    await page.goto(f"{base_url}/ui/?tab=chat", wait_until="networkidle")
+                    await page.goto(
+                        f"{base_url}/ui/?tab=chat", wait_until="networkidle"
+                    )
                     assert not await page.locator("#chat-queue-tray").is_visible()
 
                     # 1. Start Turn 1 and hold stream mid-flight
                     await page.fill("#chat_input", "First message")
                     await page.click("#chat-send-btn")
-                    await page.wait_for_selector("text=Turn 1 streaming...", timeout=5000)
+                    await page.wait_for_selector(
+                        "text=Turn 1 streaming...", timeout=5000
+                    )
 
                     assert await page.locator("#chat-stop-btn").is_visible()
                     assert await page.locator("#chat-send-btn").is_visible()
                     assert not await page.locator("#chat-send-btn").is_disabled()
                     assert "is-queuing" in (
-                        await page.locator("#chat-send-btn").get_attribute("class") or ""
+                        await page.locator("#chat-send-btn").get_attribute("class")
+                        or ""
                     )
 
                     # 2. Queue follow-ups while Turn 1 is streaming
                     await page.fill("#chat_input", "Second queued follow-up")
                     await page.press("#chat_input", "Enter")
-                    await page.wait_for_selector("#chat-queue-tray:not([hidden])", timeout=5000)
-                    assert await page.locator("#chat-queue-count").text_content() == "Queued (1)"
+                    await page.wait_for_selector(
+                        "#chat-queue-tray:not([hidden])", timeout=5000
+                    )
+                    assert (
+                        await page.locator("#chat-queue-count").text_content()
+                        == "Queued (1)"
+                    )
                     assert await page.locator("#chat_input").input_value() == ""
 
                     tray_box = await page.locator("#chat-queue-tray").bounding_box()
@@ -1156,32 +1369,61 @@ async def test_playwright_chat_message_queue_while_streaming(
 
                     await page.fill("#chat_input", "Third to remove")
                     await page.click("#chat-send-btn")
-                    assert await page.locator("#chat-queue-count").text_content() == "Queued (2)"
+                    assert (
+                        await page.locator("#chat-queue-count").text_content()
+                        == "Queued (2)"
+                    )
 
                     await page.fill("#chat_input", "Fourth to edit")
                     await page.press("#chat_input", "Enter")
-                    assert await page.locator("#chat-queue-count").text_content() == "Queued (3)"
+                    assert (
+                        await page.locator("#chat-queue-count").text_content()
+                        == "Queued (3)"
+                    )
 
                     # Remove & edit controls
-                    await page.locator(
-                        "#chat-queue-list .chat-queue-item", has_text="Third to remove"
-                    ).locator(".chat-queue-remove-btn").click()
-                    assert await page.locator("#chat-queue-count").text_content() == "Queued (2)"
+                    await (
+                        page.locator(
+                            "#chat-queue-list .chat-queue-item",
+                            has_text="Third to remove",
+                        )
+                        .locator(".chat-queue-remove-btn")
+                        .click()
+                    )
+                    assert (
+                        await page.locator("#chat-queue-count").text_content()
+                        == "Queued (2)"
+                    )
                     assert (
                         await page.locator(
-                            "#chat-queue-list .chat-queue-item", has_text="Third to remove"
+                            "#chat-queue-list .chat-queue-item",
+                            has_text="Third to remove",
                         ).count()
                         == 0
                     )
 
-                    await page.locator(
-                        "#chat-queue-list .chat-queue-item", has_text="Fourth to edit"
-                    ).locator(".chat-queue-edit-btn").click()
-                    assert await page.locator("#chat-queue-count").text_content() == "Queued (1)"
-                    assert await page.locator("#chat_input").input_value() == "Fourth to edit"
+                    await (
+                        page.locator(
+                            "#chat-queue-list .chat-queue-item",
+                            has_text="Fourth to edit",
+                        )
+                        .locator(".chat-queue-edit-btn")
+                        .click()
+                    )
+                    assert (
+                        await page.locator("#chat-queue-count").text_content()
+                        == "Queued (1)"
+                    )
+                    assert (
+                        await page.locator("#chat_input").input_value()
+                        == "Fourth to edit"
+                    )
                     await page.fill("#chat_input", "Fourth edited")
                     await page.press("#chat_input", "Enter")
-                    assert await page.locator("#chat-queue-count").text_content() == "Queued (2)"
+                    assert (
+                        await page.locator("#chat-queue-count").text_content()
+                        == "Queued (2)"
+                    )
 
                     # Mobile viewport layout check while queue tray is open
                     await page.set_viewport_size({"width": 390, "height": 844})
@@ -1197,9 +1439,15 @@ async def test_playwright_chat_message_queue_while_streaming(
 
                     # 3. Release Turn 1 -> Turn 2 & Turn 3 auto-drain in FIFO order
                     release_turn1.set()
-                    await page.wait_for_selector("text=Turn 1 streaming... done!", timeout=5000)
-                    await page.wait_for_selector("text=Turn 2 queued reply!", timeout=5000)
-                    await page.wait_for_selector("text=Turn 3 edited reply!", timeout=5000)
+                    await page.wait_for_selector(
+                        "text=Turn 1 streaming... done!", timeout=5000
+                    )
+                    await page.wait_for_selector(
+                        "text=Turn 2 queued reply!", timeout=5000
+                    )
+                    await page.wait_for_selector(
+                        "text=Turn 3 edited reply!", timeout=5000
+                    )
                     await page.wait_for_function(
                         "() => { const t = document.getElementById('chat-queue-tray'); return Boolean(t && t.hidden); }",
                         timeout=5000,
@@ -1220,15 +1468,21 @@ async def test_playwright_chat_message_queue_while_streaming(
                     await page.wait_for_selector("text=Turn 4 running...", timeout=5000)
                     await page.fill("#chat_input", "Preserved after stop")
                     await page.press("#chat_input", "Enter")
-                    assert await page.locator("#chat-queue-count").text_content() == "Queued (1)"
+                    assert (
+                        await page.locator("#chat-queue-count").text_content()
+                        == "Queued (1)"
+                    )
 
                     await page.click("#chat-stop-btn")
                     release_turn4.set()
-                    await page.wait_for_selector("#chat-status:has-text('Stopped')", timeout=5000)
+                    await page.wait_for_selector(
+                        "#chat-status:has-text('Stopped')", timeout=5000
+                    )
                     assert await page.locator("#chat-queue-tray").is_visible()
                     assert (
                         await page.locator(
-                            "#chat-queue-list .chat-queue-item", has_text="Preserved after stop"
+                            "#chat-queue-list .chat-queue-item",
+                            has_text="Preserved after stop",
                         ).count()
                         == 1
                     )
@@ -1268,12 +1522,18 @@ async def test_playwright_chat_scroll_locks_when_user_scrolls_up_during_streamin
     )
 
     release_more = threading.Event()
-    long_part1 = "\\n\\n".join(f"Paragraph {i}: " + ("word " * 25) for i in range(1, 22))
-    long_part2 = "\\n\\n" + "\\n\\n".join(f"Tail {i}: " + ("more " * 20) for i in range(1, 8))
+    long_part1 = "\\n\\n".join(
+        f"Paragraph {i}: " + ("word " * 25) for i in range(1, 22)
+    )
+    long_part2 = "\\n\\n" + "\\n\\n".join(
+        f"Tail {i}: " + ("more " * 20) for i in range(1, 8)
+    )
 
     def llm_handler(request: httpx.Request) -> httpx.Response:
         c1 = json.dumps({"choices": [{"delta": {"content": long_part1}}]})
-        c2 = json.dumps({"choices": [{"delta": {"content": long_part2}, "finish_reason": "stop"}]})
+        c2 = json.dumps(
+            {"choices": [{"delta": {"content": long_part2}, "finish_reason": "stop"}]}
+        )
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
@@ -1285,7 +1545,9 @@ async def test_playwright_chat_scroll_locks_when_user_scrolls_up_during_streamin
             ),
         )
 
-    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(side_effect=llm_handler)
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=llm_handler
+    )
 
     ui_settings = test_settings.model_copy(update={"ui_require_auth": False})
     async with httpx.AsyncClient() as upstream:
@@ -1302,7 +1564,9 @@ async def test_playwright_chat_scroll_locks_when_user_scrolls_up_during_streamin
                 page_errors: list[str] = []
                 page.on("pageerror", lambda err: page_errors.append(str(err)))
                 try:
-                    await page.goto(f"{base_url}/ui/?tab=chat", wait_until="networkidle")
+                    await page.goto(
+                        f"{base_url}/ui/?tab=chat", wait_until="networkidle"
+                    )
                     await page.fill("#chat_input", "Write a long response")
                     await page.click("#chat-send-btn")
                     await page.wait_for_selector("text=Paragraph 21:", timeout=5000)
@@ -1322,7 +1586,9 @@ async def test_playwright_chat_scroll_locks_when_user_scrolls_up_during_streamin
                     # Release the rest of the stream and verify text updates while scrollTop stays locked
                     release_more.set()
                     await page.wait_for_selector("text=Tail 7:", timeout=5000)
-                    await page.wait_for_selector("#chat-status:has-text('Ready')", timeout=5000)
+                    await page.wait_for_selector(
+                        "#chat-status:has-text('Ready')", timeout=5000
+                    )
                     final_top = await page.evaluate(
                         "() => document.getElementById('chat-messages').scrollTop"
                     )
@@ -1380,13 +1646,17 @@ async def test_playwright_notebook_monaco_workbench_tabs_splitters_and_chat(
         ) as base_url:
             async with async_playwright() as p:
                 browser = await p.chromium.launch(headless=True)
-                context = await browser.new_context(viewport={"width": 1440, "height": 900})
+                context = await browser.new_context(
+                    viewport={"width": 1440, "height": 900}
+                )
                 page = await context.new_page()
                 console_errors: list[str] = []
                 page_errors: list[str] = []
                 page.on(
                     "console",
-                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                    lambda msg: (
+                        console_errors.append(msg.text) if msg.type == "error" else None
+                    ),
                 )
                 page.on("pageerror", lambda exc: page_errors.append(str(exc)))
 
@@ -1418,7 +1688,9 @@ async def test_playwright_notebook_monaco_workbench_tabs_splitters_and_chat(
                     )
 
                     # Switch back to alpha.md, edit via Monaco model, switch to beta.py and back (dirty preserved)
-                    await page.click(f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"]')
+                    await page.click(
+                        f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"]'
+                    )
                     await page.evaluate(
                         """() => {
                             const ed = window.monaco.editor.getEditors()[0];
@@ -1429,8 +1701,12 @@ async def test_playwright_notebook_monaco_workbench_tabs_splitters_and_chat(
                         f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"].dirty',
                         timeout=3000,
                     )
-                    await page.click(f'#notebook-editor-tabs [data-tab-source-id="{src2.id}"]')
-                    await page.click(f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"]')
+                    await page.click(
+                        f'#notebook-editor-tabs [data-tab-source-id="{src2.id}"]'
+                    )
+                    await page.click(
+                        f'#notebook-editor-tabs [data-tab-source-id="{src1.id}"]'
+                    )
                     val_back = await page.evaluate(
                         "() => window.monaco.editor.getEditors()[0].getValue()"
                     )
@@ -1512,7 +1788,9 @@ async def test_playwright_notebook_collapsible_tree_inline_diff_and_piecemeal_co
         ) as base_url:
             async with async_playwright() as p:
                 browser = await p.chromium.launch(headless=True)
-                context = await browser.new_context(viewport={"width": 1440, "height": 900})
+                context = await browser.new_context(
+                    viewport={"width": 1440, "height": 900}
+                )
                 page = await context.new_page()
                 page_errors: list[str] = []
                 page.on("pageerror", lambda exc: page_errors.append(str(exc)))
@@ -1523,8 +1801,12 @@ async def test_playwright_notebook_collapsible_tree_inline_diff_and_piecemeal_co
                     )
 
                     # Collapsible Sources and Notes tree groups exist in Explorer
-                    await page.wait_for_selector("details.notebook-tree-group summary:has-text('Sources (1)')")
-                    await page.wait_for_selector("details.notebook-tree-group summary:has-text('Notes (0)')")
+                    await page.wait_for_selector(
+                        "details.notebook-tree-group summary:has-text('Sources (1)')"
+                    )
+                    await page.wait_for_selector(
+                        "details.notebook-tree-group summary:has-text('Notes (0)')"
+                    )
 
                     # Open source in middle Monaco editor
                     await page.click(f'[data-open-source="{src.id}"]')
@@ -1546,11 +1828,19 @@ async def test_playwright_notebook_collapsible_tree_inline_diff_and_piecemeal_co
 
                     # Toggle Inline Diff and wait for piecemeal hunk commit buttons
                     await page.click("#notebook-editor-diff-btn")
-                    await page.wait_for_selector('#notebook-editor-hunks-bar [data-commit-hunk="0"]', timeout=5000)
-                    await page.wait_for_selector('#notebook-editor-hunks-bar [data-commit-hunk="1"]', timeout=5000)
+                    await page.wait_for_selector(
+                        '#notebook-editor-hunks-bar [data-commit-hunk="0"]',
+                        timeout=5000,
+                    )
+                    await page.wait_for_selector(
+                        '#notebook-editor-hunks-bar [data-commit-hunk="1"]',
+                        timeout=5000,
+                    )
 
                     # Commit ONLY Hunk 1 (index 0)
-                    await page.click('#notebook-editor-hunks-bar [data-commit-hunk="0"]')
+                    await page.click(
+                        '#notebook-editor-hunks-bar [data-commit-hunk="0"]'
+                    )
                     await page.wait_for_function(
                         "() => document.querySelectorAll('#notebook-editor-hunks-bar [data-commit-hunk]').length === 1",
                         timeout=5000,

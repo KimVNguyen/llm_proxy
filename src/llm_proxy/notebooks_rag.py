@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -116,7 +117,9 @@ async def save_conversation_as_notebook_source(
     messages = await db.list_chat_messages(conversation_id)
     if not any(msg.content.strip() for msg in messages):
         raise ValueError("Conversation has no messages to save as a source")
-    transcript = format_conversation_markdown(conv, messages, include_reasoning=False).strip()
+    transcript = format_conversation_markdown(
+        conv, messages, include_reasoning=False
+    ).strip()
     transcript = transcript[:_MAX_EXTRACTED_CHARS]
     base_title = conv.title.strip() or f"Chat #{conv.id}"
     source_title = f"Chat: {base_title}"[:120]
@@ -133,8 +136,11 @@ async def save_conversation_as_notebook_source(
     return conv, saved
 
 
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+
+
 def _extract_json_array(raw: str) -> list[dict[str, Any]] | None:
-    text = raw.strip()
+    text = _THINK_BLOCK_RE.sub("", raw).strip()
     if text.startswith("```"):
         lines = text.splitlines()
         if len(lines) >= 2 and lines[0].startswith("```"):
@@ -216,18 +222,37 @@ async def llm_logical_chunk_blocks(
             payload["model"] = upstream_model
 
         try:
-            resp = await client.post(target_url, headers=headers, json=payload, timeout=90.0)
+            resp = await client.post(
+                target_url, headers=headers, json=payload, timeout=90.0
+            )
             if resp.status_code >= 400:
+                logger.warning(
+                    "Smart chunking upstream returned HTTP %s for model=%s",
+                    resp.status_code,
+                    upstream_model or "(empty)",
+                )
                 return None
             data = resp.json()
-        except (httpx.HTTPError, ValueError, TypeError):
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            logger.warning(
+                "Smart chunking upstream request failed (%s) for model=%s",
+                type(exc).__name__,
+                upstream_model or "(empty)",
+            )
             return None
 
         choices = data.get("choices") if isinstance(data, dict) else None
-        msg = choices[0].get("message") if isinstance(choices, list) and choices else None
+        msg = (
+            choices[0].get("message") if isinstance(choices, list) and choices else None
+        )
         raw_content = str(msg.get("content", "") if isinstance(msg, dict) else "")
         spans = _extract_json_array(raw_content)
         if not spans:
+            logger.warning(
+                "Smart chunking failed to extract JSON span array (model=%s, chars=%d)",
+                upstream_model or "(empty)",
+                len(raw_content),
+            )
             return None
 
         # Normalize, sort, clamp, and repair any skipped block IDs in [first_id..last_id]
@@ -249,14 +274,20 @@ async def llm_logical_chunk_blocks(
         cursor = first_id
         for s_id, e_id, sp_title, sp_summary in parsed_spans:
             if s_id > cursor:
-                gap_blocks = [block_map[bid] for bid in range(cursor, s_id) if bid in block_map]
+                gap_blocks = [
+                    block_map[bid] for bid in range(cursor, s_id) if bid in block_map
+                ]
                 if gap_blocks:
                     gap_body = "\n\n".join(b.text for b in gap_blocks).strip()
                     if gap_body:
                         heading = gap_blocks[0].heading_path
                         result_chunks.append(
                             NotebookChunkInput(
-                                title=(f"{safe_title} — {heading}" if heading else safe_title)[:240],
+                                title=(
+                                    f"{safe_title} — {heading}"
+                                    if heading
+                                    else safe_title
+                                )[:240],
                                 content=gap_body,
                                 heading_path=heading[:240],
                                 token_count=_estimate_chunk_tokens(gap_body),
@@ -274,7 +305,9 @@ async def llm_logical_chunk_blocks(
                 span_body = "\n\n".join(b.text for b in span_blocks).strip()
                 if span_body:
                     heading = span_blocks[0].heading_path
-                    chunk_title = f"{safe_title} — {sp_title}" if sp_title else safe_title
+                    chunk_title = (
+                        f"{safe_title} — {sp_title}" if sp_title else safe_title
+                    )
                     result_chunks.append(
                         NotebookChunkInput(
                             title=chunk_title[:240],
@@ -289,14 +322,18 @@ async def llm_logical_chunk_blocks(
             cursor = e_id + 1
 
         if cursor <= last_id:
-            tail_blocks = [block_map[bid] for bid in range(cursor, last_id + 1) if bid in block_map]
+            tail_blocks = [
+                block_map[bid] for bid in range(cursor, last_id + 1) if bid in block_map
+            ]
             if tail_blocks:
                 tail_body = "\n\n".join(b.text for b in tail_blocks).strip()
                 if tail_body:
                     heading = tail_blocks[0].heading_path
                     result_chunks.append(
                         NotebookChunkInput(
-                            title=(f"{safe_title} — {heading}" if heading else safe_title)[:240],
+                            title=(
+                                f"{safe_title} — {heading}" if heading else safe_title
+                            )[:240],
                             content=tail_body,
                             heading_path=heading[:240],
                             token_count=_estimate_chunk_tokens(tail_body),
@@ -325,7 +362,8 @@ async def _fetch_embeddings_from_instance(
         (
             inst
             for inst in instances
-            if inst.enabled and (inst.model_name == model_name or model_name in inst.models)
+            if inst.enabled
+            and (inst.model_name == model_name or model_name in inst.models)
         ),
         None,
     )
@@ -450,9 +488,21 @@ async def index_notebook_source_job(
             try:
                 node, instance = await selector.select_target(model=requested_model)
             except LLMProxyError:
-                await db.set_notebook_source_indexing_status(notebook_id, source_id, "ready_fast")
+                await db.set_notebook_source_indexing_status(
+                    notebook_id, source_id, "ready_fast"
+                )
                 return "ready_fast"
 
+            effective_model = (
+                requested_model
+                or (
+                    instance.model_name.strip()
+                    if instance and instance.model_name
+                    else ""
+                )
+                or (instance.models[0] if instance and instance.models else "")
+                or ""
+            )
             prepared = await acquire_and_prepare_upstream(
                 stack,
                 db=db,
@@ -460,7 +510,7 @@ async def index_notebook_source_job(
                 node=node,
                 instance=instance,
                 path="/v1/chat/completions",
-                model=requested_model or "",
+                model=effective_model,
                 lease_owner="notebook-indexer",
                 use_memory_queue=True,
             )
@@ -489,13 +539,16 @@ async def index_notebook_source_job(
             )
             final_status = "ready_smart"
         else:
-            await db.set_notebook_source_indexing_status(notebook_id, source_id, "failed")
+            await db.set_notebook_source_indexing_status(
+                notebook_id, source_id, "failed"
+            )
             persisted = await db.list_notebook_chunks(notebook_id, source_id=source_id)
             final_status = "failed"
 
         if persisted and settings.memory_embedding_model.strip():
             texts = [
-                f"{ch.title}\n{ch.context_summary}\n{ch.content}".strip() for ch in persisted
+                f"{ch.title}\n{ch.context_summary}\n{ch.content}".strip()
+                for ch in persisted
             ]
             vectors = await _embed_texts_batch(
                 texts, db=db, settings=settings, http_client=http_client
@@ -504,7 +557,10 @@ async def index_notebook_source_job(
                 batch_setter = getattr(db, "set_notebook_chunk_embeddings_batch", None)
                 if batch_setter is not None:
                     await batch_setter(
-                        [(ch.id, vec) for ch, vec in zip(persisted, vectors, strict=True)]
+                        [
+                            (ch.id, vec)
+                            for ch, vec in zip(persisted, vectors, strict=True)
+                        ]
                     )
                 else:
                     for ch, vec in zip(persisted, vectors, strict=True):
@@ -634,7 +690,9 @@ def _number_source_lines(content: str) -> str:
     """Prefix each source line with its 1-based line number for direct line-range patching."""
     if not content:
         return ""
-    return "\n".join(f"{idx}: {line}" for idx, line in enumerate(content.splitlines(), start=1))
+    return "\n".join(
+        f"{idx}: {line}" for idx, line in enumerate(content.splitlines(), start=1)
+    )
 
 
 def _format_full_sources_block(
@@ -646,7 +704,9 @@ def _format_full_sources_block(
     blocks: list[str] = []
     sources_meta: list[dict[str, Any]] = []
     for idx, src in enumerate(sources, start=1):
-        blocks.append(f"[{idx}] {src.title} (source_id={src.id})\n{_number_source_lines(src.content)}")
+        blocks.append(
+            f"[{idx}] {src.title} (source_id={src.id})\n{_number_source_lines(src.content)}"
+        )
         sources_meta.append(
             {
                 "index": idx,
@@ -670,12 +730,18 @@ async def select_notebook_prompt_context(
     http_client: httpx.AsyncClient | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Adaptively inject full sources when within context budget, or fall back to Hybrid RRF."""
-    enabled_sources = [s for s in await db.list_notebook_sources(notebook_id) if s.enabled]
+    enabled_sources = [
+        s for s in await db.list_notebook_sources(notebook_id) if s.enabled
+    ]
     if not enabled_sources:
         return "", []
-    total_tokens = sum(s.token_count or _estimate_chunk_tokens(s.content) for s in enabled_sources)
+    total_tokens = sum(
+        s.token_count or _estimate_chunk_tokens(s.content) for s in enabled_sources
+    )
     full_cap = settings.notebook_full_context_max_tokens
-    full_budget = min(max(512, int(context_length * 0.45)), full_cap) if full_cap > 0 else 0
+    full_budget = (
+        min(max(512, int(context_length * 0.45)), full_cap) if full_cap > 0 else 0
+    )
     if full_cap > 0 and context_length >= 1024 and total_tokens <= full_budget:
         return _format_full_sources_block(enabled_sources)
     chunks = await select_notebook_context(
@@ -705,7 +771,9 @@ async def select_notebook_studio_context(
     )
     if not resolved_sources:
         return "", []
-    total_tokens = sum(s.token_count or _estimate_chunk_tokens(s.content) for s in resolved_sources)
+    total_tokens = sum(
+        s.token_count or _estimate_chunk_tokens(s.content) for s in resolved_sources
+    )
     studio_budget = max(1024, int(context_length * 0.55))
     if total_tokens <= studio_budget:
         return _format_full_sources_block(resolved_sources)
@@ -746,7 +814,9 @@ def format_notebook_prompt_block(
     blocks: list[str] = []
     sources_meta: list[dict[str, Any]] = []
     for idx, chunk in enumerate(chunks, start=1):
-        blocks.append(f"[{idx}] {chunk.title} (source_id={chunk.source_id})\n{chunk.content}")
+        blocks.append(
+            f"[{idx}] {chunk.title} (source_id={chunk.source_id})\n{chunk.content}"
+        )
         sources_meta.append(
             {
                 "index": idx,
@@ -785,7 +855,9 @@ NOTEBOOK_SOURCE_LANGUAGE_MAP: dict[str, str] = {
 
 def resolve_editor_language(source_type: str) -> str:
     """Map a Notebook source_type to its canonical Monaco editor language ID."""
-    return NOTEBOOK_SOURCE_LANGUAGE_MAP.get((source_type or "").strip().lower(), "plaintext")
+    return NOTEBOOK_SOURCE_LANGUAGE_MAP.get(
+        (source_type or "").strip().lower(), "plaintext"
+    )
 
 
 class SourceConflictError(LLMProxyError):
@@ -825,7 +897,11 @@ async def save_notebook_source_and_reindex(
     existing = await db.get_notebook_source(notebook_id, source_id)
     if existing is None:
         return None
-    if expected_sha256 and existing.content_sha256 and existing.content_sha256 != expected_sha256:
+    if (
+        expected_sha256
+        and existing.content_sha256
+        and existing.content_sha256 != expected_sha256
+    ):
         raise SourceConflictError(existing)
 
     content_changed = False

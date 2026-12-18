@@ -28,7 +28,9 @@ def _require_slug(raw_name: str) -> str:
     try:
         return normalize_node_name(raw_name)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
 
 async def require_api_key(request: Request, state: AppStateDep) -> str:
@@ -86,7 +88,9 @@ async def upsert_node(
         )
         normalized_mac = normalize_mac(resolved_mac)
     except (MacDiscoveryError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
     saved = await db.upsert_node(normalized_name, payload, normalized_mac)
     await db.record_audit_event(
@@ -118,7 +122,9 @@ async def get_node(node_name: str, request: Request) -> NodeRecord:
     normalized_name = _require_slug(node_name)
     node = await request.app.state.db.get_node(normalized_name)
     if node is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Node not found"
+        )
     return node
 
 
@@ -132,7 +138,9 @@ async def delete_node(node_name: str, request: Request) -> Response:
     normalized_name = _require_slug(node_name)
     deleted = await request.app.state.db.delete_node(normalized_name)
     if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Node not found"
+        )
     await request.app.state.db.record_audit_event(
         actor=actor_from_request(request),
         action="node.delete",
@@ -152,7 +160,9 @@ async def wake_node(node_name: str, request: Request) -> dict[str, str]:
     power_manager = request.app.state.power_manager
     node = await db.get_node(normalized_name)
     if node is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Node not found"
+        )
 
     try:
         await power_manager.ensure_node_awake(node)
@@ -181,7 +191,9 @@ async def node_status(node_name: str, request: Request) -> NodeStatusResponse:
     power_manager = request.app.state.power_manager
     node = await db.get_node(normalized_name)
     if node is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Node not found"
+        )
 
     online = await power_manager.ping_host(node.host)
     llm_healthy = await check_node_or_instances_health(db, power_manager, node)
@@ -231,12 +243,15 @@ async def upsert_instance(
     try:
         saved = await request.app.state.db.upsert_instance(normalized_instance, payload)
     except NodeNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
     await request.app.state.db.record_audit_event(
         actor=actor_from_request(request),
         action="instance.upsert",
         target=normalized_instance,
-        detail=f"node={payload.node_name}" + (", api_key=updated" if payload.api_key else ""),
+        detail=f"node={payload.node_name}"
+        + (", api_key=updated" if payload.api_key else ""),
     )
     return saved
 
@@ -265,7 +280,9 @@ async def get_instance(instance_name: str, request: Request) -> InstanceRecord:
     normalized = _require_slug(instance_name)
     inst = await request.app.state.db.get_instance(normalized)
     if inst is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found"
+        )
     return inst
 
 
@@ -279,7 +296,9 @@ async def delete_instance(instance_name: str, request: Request) -> Response:
     normalized = _require_slug(instance_name)
     deleted = await request.app.state.db.delete_instance(normalized)
     if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found"
+        )
     await request.app.state.db.record_audit_event(
         actor=actor_from_request(request),
         action="instance.delete",
@@ -310,6 +329,10 @@ async def sync_single_instance_models(
     normalized = _require_slug(instance_name)
     inst = await request.app.state.db.get_instance(normalized)
     if inst is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found")
-    synced = await request.app.state.power_manager.sync_instance_models(instance_name=normalized)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found"
+        )
+    synced = await request.app.state.power_manager.sync_instance_models(
+        instance_name=normalized
+    )
     return {"synced": synced}

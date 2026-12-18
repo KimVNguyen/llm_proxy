@@ -44,18 +44,24 @@ class UpstreamAddressPolicy:
         try:
             ip: IPAddress = ipaddress.ip_address(raw_ip.split("%", 1)[0])
         except ValueError as exc:
-            raise UpstreamAddressBlockedError(f"Unparseable upstream address {raw_ip!r}") from exc
+            raise UpstreamAddressBlockedError(
+                f"Unparseable upstream address {raw_ip!r}"
+            ) from exc
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
         if ip.is_loopback:
             if self.allow_loopback:
                 return ip
-            raise UpstreamAddressBlockedError(f"Upstream address {ip} is loopback (blocked)")
+            raise UpstreamAddressBlockedError(
+                f"Upstream address {ip} is loopback (blocked)"
+            )
         if ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved:
             raise UpstreamAddressBlockedError(
                 f"Upstream address {ip} is link-local/unspecified/multicast/reserved (blocked)"
             )
-        if self.allowed_networks and not any(ip in net for net in self.allowed_networks):
+        if self.allowed_networks and not any(
+            ip in net for net in self.allowed_networks
+        ):
             raise UpstreamAddressBlockedError(
                 f"Upstream address {ip} is outside UPSTREAM_ALLOWED_CIDRS (blocked)"
             )
@@ -94,7 +100,9 @@ async def resolve_and_check(
 class GuardedBackend(httpcore.AnyIOBackend):
     """Network backend that resolves, validates, and pins the connect address."""
 
-    def __init__(self, policy: UpstreamAddressPolicy, *, resolver: Resolver | None = None) -> None:
+    def __init__(
+        self, policy: UpstreamAddressPolicy, *, resolver: Resolver | None = None
+    ) -> None:
         super().__init__()
         self._policy = policy
         self._resolver = resolver
@@ -137,7 +145,9 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
         resolver: Resolver | None = None,
         limits: httpx.Limits | None = None,
     ) -> None:
-        resolved_limits = limits or httpx.Limits(max_connections=100, max_keepalive_connections=20)
+        resolved_limits = limits or httpx.Limits(
+            max_connections=100, max_keepalive_connections=20
+        )
         super().__init__(limits=resolved_limits)
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=httpx.create_ssl_context(),
