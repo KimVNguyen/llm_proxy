@@ -24,6 +24,11 @@ jobs:
       - run: uv sync --frozen
       - run: uv run ruff check src tests
       - run: uv run ruff format --check src tests
+      - name: Check first-party frontend JavaScript syntax
+        run: |
+          for f in src/llm_proxy/static/ui*.js; do
+            node --check "$f"
+          done
       - run: uv run pytest -m "not e2e and not integration" -q
 
   integration-postgres:
