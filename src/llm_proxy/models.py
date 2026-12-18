@@ -446,6 +446,7 @@ class InstanceRecord(BaseModel):
     model_name: str = ""
     models: list[str] = Field(default_factory=list)
     model_context_lengths: dict[str, int] = Field(default_factory=dict)
+    model_modalities: dict[str, list[str]] = Field(default_factory=dict)
     llm_base_url: str
     health_path: str = "/health"
     max_active: int = 1
@@ -453,6 +454,14 @@ class InstanceRecord(BaseModel):
     enabled: bool = True
     has_api_key: bool = False
     updated_at: datetime
+
+    def supports_vision(self, model_name: str) -> bool:
+        """Return True if the sanitized model advertises image input modality."""
+        clean = sanitize_model_name(model_name)
+        modalities = self.model_modalities.get(clean) or self.model_modalities.get(
+            model_name, []
+        )
+        return any(m.strip().lower() == "image" for m in modalities)
 
 
 class NodeRecord(BaseModel):

@@ -270,6 +270,7 @@ class FakeDatabase:
         models: list[str],
         model_context_lengths: dict[str, int] | None = None,
         model_upstream_ids: dict[str, str] | None = None,
+        model_modalities: dict[str, list[str]] | None = None,
     ) -> None:
         normalized = instance_name.strip().lower()
         existing = self.instances.get(normalized)
@@ -279,11 +280,19 @@ class FakeDatabase:
                 model_context_lengths,
                 model_upstream_ids,
             )
+            modalities_clean: dict[str, list[str]] = {}
+            for raw_k, raw_v in (model_modalities or {}).items():
+                clean_k = sanitize_model_name(str(raw_k))
+                if clean_k and isinstance(raw_v, list):
+                    modalities_clean[clean_k] = [
+                        str(m).strip().lower() for m in raw_v if str(m).strip()
+                    ]
             self.instance_upstream_models[normalized] = upstream_clean
             self.instances[normalized] = existing.model_copy(
                 update={
                     "models": cleaned,
                     "model_context_lengths": ctx_clean,
+                    "model_modalities": modalities_clean,
                     "updated_at": self.now_fn(),
                 }
             )

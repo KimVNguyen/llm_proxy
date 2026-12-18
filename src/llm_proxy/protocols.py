@@ -61,6 +61,7 @@ class DatabaseProtocol(Protocol):
         models: list[str],
         model_context_lengths: dict[str, int] | None = None,
         model_upstream_ids: dict[str, str] | None = None,
+        model_modalities: dict[str, list[str]] | None = None,
     ) -> None: ...
     async def get_instance_api_key(self, instance_name: str) -> str: ...
     async def get_instance_upstream_model_id(

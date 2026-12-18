@@ -30,7 +30,7 @@ _NODE_COLUMNS = """
 _INSTANCE_COLUMNS = """
     instance_name, node_name, model_name, models, model_context_lengths, llm_base_url,
     health_path, max_active, max_queued, enabled, (api_key_encrypted <> '') AS has_api_key,
-    updated_at
+    updated_at, model_modalities
 """.strip()
 
 _REQUEST_COLUMNS = """
@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS llm_instances (
     models JSONB NOT NULL DEFAULT '[]'::jsonb,
     model_context_lengths JSONB NOT NULL DEFAULT '{}'::jsonb,
     model_upstream_ids JSONB NOT NULL DEFAULT '{}'::jsonb,
+    model_modalities JSONB NOT NULL DEFAULT '{}'::jsonb,
     llm_base_url TEXT NOT NULL,
     health_path TEXT NOT NULL DEFAULT '/health',
     max_active INTEGER NOT NULL DEFAULT 1,
@@ -157,6 +158,8 @@ ALTER TABLE llm_instances
     ADD COLUMN IF NOT EXISTS model_context_lengths JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE llm_instances
     ADD COLUMN IF NOT EXISTS model_upstream_ids JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE llm_instances
+    ADD COLUMN IF NOT EXISTS model_modalities JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE llm_instances
     ADD COLUMN IF NOT EXISTS api_key_encrypted TEXT NOT NULL DEFAULT '';
 
@@ -370,12 +373,24 @@ def _row_to_instance(row: tuple[Any, ...]) -> InstanceRecord:
         [str(m) for m in raw_models],
         raw_ctx,
     )
+    raw_modalities = (
+        row[12] if len(row) > 12 and isinstance(row[12], dict) else {}
+    )
+    clean_modalities: dict[str, list[str]] = {}
+    for k, v in raw_modalities.items():
+        if isinstance(v, list):
+            clean_key = sanitize_model_name(str(k))
+            if clean_key:
+                clean_modalities[clean_key] = [
+                    str(m).strip().lower() for m in v if str(m).strip()
+                ]
     return InstanceRecord(
         instance_name=row[0],
         node_name=row[1],
         model_name=sanitize_model_name(str(row[2] or "")),
         models=clean_models,
         model_context_lengths=ctx_map,
+        model_modalities=clean_modalities,
         llm_base_url=row[5],
         health_path=row[6],
         max_active=row[7],

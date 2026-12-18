@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -10,18 +11,29 @@ from llm_proxy.models import (
     InstanceRecord,
     SecretDecryptionError,
     normalize_instance_model_catalog,
+    sanitize_model_name,
 )
 from llm_proxy.protocols import DatabaseProtocol
 
 logger = logging.getLogger(__name__)
 
 
-async def fetch_instance_model_metadata(
+@dataclass(slots=True)
+class InstanceModelCatalog:
+    """Normalized model IDs, context lengths, upstream ID map, and input modalities."""
+
+    models: list[str]
+    context_lengths: dict[str, int]
+    upstream_ids: dict[str, str]
+    modalities: dict[str, list[str]] = field(default_factory=dict)
+
+
+async def fetch_instance_model_catalog(
     db: DatabaseProtocol,
     http_client: Any,
     instance: InstanceRecord,
-) -> tuple[list[str], dict[str, int], dict[str, str]] | None:
-    """Fetch sanitized model IDs, context lengths, and private upstream ID map."""
+) -> InstanceModelCatalog | None:
+    """Fetch sanitized model IDs, context lengths, upstream ID map, and input modalities."""
     if not instance.llm_base_url.strip():
         return None
     base = instance.llm_base_url.rstrip("/")
@@ -49,6 +61,7 @@ async def fetch_instance_model_metadata(
 
     raw_models: list[str] = []
     raw_ctx_map: dict[str, int] = {}
+    modalities_map: dict[str, list[str]] = {}
     for item in payload["data"]:
         if not isinstance(item, dict) or not item.get("id"):
             continue
@@ -61,10 +74,22 @@ async def fetch_instance_model_metadata(
             item.get("max_model_len")
             or item.get("context_length")
             or item.get("n_ctx")
+            or meta.get("n_ctx")
             or meta.get("n_ctx_train")
         )
         if isinstance(raw_ctx, int) and raw_ctx > 0:
             raw_ctx_map[raw_mid] = raw_ctx
+        arch = (
+            item.get("architecture")
+            if isinstance(item.get("architecture"), dict)
+            else {}
+        )
+        raw_in_mod = arch.get("input_modalities")
+        if isinstance(raw_in_mod, list):
+            clean_mid = sanitize_model_name(raw_mid)
+            cleaned_mods = [str(m).strip().lower() for m in raw_in_mod if str(m).strip()]
+            if clean_mid and cleaned_mods:
+                modalities_map[clean_mid] = cleaned_mods
 
     models, ctx_map, upstream_map = normalize_instance_model_catalog(
         raw_models, raw_ctx_map
@@ -132,7 +157,24 @@ async def fetch_instance_model_metadata(
                     if status_code == 200 and ctx_len is not None:
                         ctx_map[mid] = ctx_len
 
-    return models, ctx_map, upstream_map
+    return InstanceModelCatalog(
+        models=models,
+        context_lengths=ctx_map,
+        upstream_ids=upstream_map,
+        modalities=modalities_map,
+    )
+
+
+async def fetch_instance_model_metadata(
+    db: DatabaseProtocol,
+    http_client: Any,
+    instance: InstanceRecord,
+) -> tuple[list[str], dict[str, int], dict[str, str]] | None:
+    """Fetch sanitized model IDs, context lengths, and private upstream ID map."""
+    catalog = await fetch_instance_model_catalog(db, http_client, instance)
+    if catalog is None:
+        return None
+    return catalog.models, catalog.context_lengths, catalog.upstream_ids
 
 
 async def sync_instance_models(
@@ -141,7 +183,7 @@ async def sync_instance_models(
     *,
     instance_name: str | None = None,
 ) -> dict[str, list[str]]:
-    """Sync /v1/models and context lengths for enabled instances into Postgres."""
+    """Sync /v1/models, context lengths, and input modalities for enabled instances into Postgres."""
     if instance_name is not None:
         inst = await db.get_instance(instance_name)
         instances = [inst] if inst is not None else []
@@ -150,17 +192,17 @@ async def sync_instance_models(
     if not instances:
         return {}
     results = await asyncio.gather(
-        *(fetch_instance_model_metadata(db, http_client, i) for i in instances)
+        *(fetch_instance_model_catalog(db, http_client, i) for i in instances)
     )
     synced: dict[str, list[str]] = {}
     for inst, res in zip(instances, results, strict=True):
         if res is not None:
-            models, ctx_map, upstream_map = res
             await db.set_instance_models(
                 inst.instance_name,
-                models,
-                ctx_map,
-                model_upstream_ids=upstream_map,
+                res.models,
+                res.context_lengths,
+                model_upstream_ids=res.upstream_ids,
+                model_modalities=res.modalities,
             )
-            synced[inst.instance_name] = models
+            synced[inst.instance_name] = res.models
     return synced

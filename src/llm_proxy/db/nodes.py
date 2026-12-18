@@ -220,23 +220,33 @@ class NodesRepositoryMixin:
         models: list[str],
         model_context_lengths: dict[str, int] | None = None,
         model_upstream_ids: dict[str, str] | None = None,
+        model_modalities: dict[str, list[str]] | None = None,
     ) -> None:
-        """Persist sanitized model IDs, context lengths, and private upstream ID map."""
+        """Persist sanitized model IDs, context lengths, upstream ID map, and modalities."""
         normalized = normalize_node_name(instance_name)
         cleaned, ctx_clean, upstream_clean = normalize_instance_model_catalog(
             models,
             model_context_lengths,
             model_upstream_ids,
         )
+        modalities_clean: dict[str, list[str]] = {}
+        for raw_k, raw_v in (model_modalities or {}).items():
+            clean_k = sanitize_model_name(str(raw_k))
+            if clean_k and isinstance(raw_v, list):
+                modalities_clean[clean_k] = [
+                    str(m).strip().lower() for m in raw_v if str(m).strip()
+                ]
         async with self._require_pool().connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
                     "UPDATE llm_instances SET models = %s, model_context_lengths = %s, "
-                    "model_upstream_ids = %s, updated_at = NOW() WHERE instance_name = %s",
+                    "model_upstream_ids = %s, model_modalities = %s, updated_at = NOW() "
+                    "WHERE instance_name = %s",
                     (
                         Jsonb(cleaned),
                         Jsonb(ctx_clean),
                         Jsonb(upstream_clean),
+                        Jsonb(modalities_clean),
                         normalized,
                     ),
                 )
