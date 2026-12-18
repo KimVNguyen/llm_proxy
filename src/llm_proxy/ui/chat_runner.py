@@ -43,10 +43,13 @@ from llm_proxy.ui.builtin_tools import (
 from llm_proxy.ui.chat_runner_helpers import (
     _CONTEXT_LIMIT_RE,
     _TERMINAL_WRITE_TOOLS,
+    ThinkTagSplitter,
     _compact_completed_tool_calls,
+    _compact_mid_turn_messages,
     _compact_tool_args_dict,
     _format_turn_metrics,
     _parse_exceeded_context_size,
+    sort_openai_tools,
 )
 from llm_proxy.ui.chat_service import (
     ChatStreamJob,
@@ -222,7 +225,9 @@ class ChatTurnRunner:
                 if self.http_client is not None
                 else build_upstream_client(
                     self.settings,
-                    timeout=httpx.Timeout(180.0, connect=10.0),
+                    timeout=httpx.Timeout(
+                        self.settings.upstream_read_timeout_seconds, connect=10.0
+                    ),
                 )
             )
             try:
@@ -246,7 +251,12 @@ class ChatTurnRunner:
                 retried_tool_json = False
                 retried_context = False
                 round_perfs: list[dict[str, Any]] = []
-                for round_idx in range(self.settings.mcp_max_tool_rounds + 1):
+                max_tool_rounds = (
+                    self.settings.agent_max_tool_rounds
+                    if builtin_tools
+                    else self.settings.mcp_max_tool_rounds
+                )
+                for round_idx in range(max_tool_rounds + 1):
                     # Hold NodeQueue and DB execution slot only across active LLM inference,
                     # releasing them during tool execution and human approval waits.
                     try:
@@ -303,7 +313,9 @@ class ChatTurnRunner:
                                         full_notebook_sources_loaded=full_sources_loaded,
                                     )
                                 )
-                                openai_tools = [*mcp_tool_schemas, *builtin_schemas]
+                                openai_tools = sort_openai_tools(
+                                    [*mcp_tool_schemas, *builtin_schemas]
+                                )
                                 if openai_tools:
                                     upstream_payload["tools"] = openai_tools
 
@@ -344,8 +356,7 @@ class ChatTurnRunner:
                                     tool_acc=tool_acc,
                                     allow_tool_json_retry=bool(openai_tools)
                                     and not retried_tool_json,
-                                    allow_context_retry=(round_idx == 0)
-                                    and not retried_context,
+                                    allow_context_retry=not retried_context,
                                     context_limit_out=exceeded_n_ctx,
                                     perf_out=round_perfs,
                                 )
@@ -369,44 +380,57 @@ class ChatTurnRunner:
                                         if openai_tools
                                         else 0
                                     )
-                                    (
-                                        api_messages,
-                                        full_sources_loaded,
-                                    ) = await self._build_api_messages(
-                                        client=client,
-                                        target=target,
-                                        headers=headers,
-                                        conv_id=conv_id,
-                                        assistant_id=assistant_msg.id,
-                                        conv_summary=conv_summary,
-                                        conv_summary_through=conv_summary_through,
-                                        chosen_model=chosen_model,
-                                        system_prompt=system_prompt,
-                                        instance=instance,
-                                        job=job,
-                                        notebook_id=notebook_id,
-                                        max_context_length=context_cap,
-                                        reserved_tokens=actual_tool_tokens,
-                                    )
-                                    builtin_schemas, builtin_handlers = (
-                                        build_openai_builtin_tools(
-                                            builtin_tools,
-                                            settings=self.settings,
-                                            db=self.db,
-                                            http_client=client,
-                                            actor=actor,
+                                    if round_idx == 0:
+                                        (
+                                            api_messages,
+                                            full_sources_loaded,
+                                        ) = await self._build_api_messages(
+                                            client=client,
+                                            target=target,
+                                            headers=headers,
+                                            conv_id=conv_id,
+                                            assistant_id=assistant_msg.id,
+                                            conv_summary=conv_summary,
+                                            conv_summary_through=conv_summary_through,
+                                            chosen_model=chosen_model,
+                                            system_prompt=system_prompt,
+                                            instance=instance,
+                                            job=job,
                                             notebook_id=notebook_id,
-                                            conversation_id=conv_id,
-                                            exclude_message_id=assistant_msg.id,
-                                            full_notebook_sources_loaded=full_sources_loaded,
+                                            max_context_length=context_cap,
+                                            reserved_tokens=actual_tool_tokens,
                                         )
-                                    )
-                                    openai_tools = [*mcp_tool_schemas, *builtin_schemas]
-                                    upstream_payload["messages"] = api_messages
-                                    if openai_tools:
-                                        upstream_payload["tools"] = openai_tools
+                                        builtin_schemas, builtin_handlers = (
+                                            build_openai_builtin_tools(
+                                                builtin_tools,
+                                                settings=self.settings,
+                                                db=self.db,
+                                                http_client=client,
+                                                actor=actor,
+                                                notebook_id=notebook_id,
+                                                conversation_id=conv_id,
+                                                exclude_message_id=assistant_msg.id,
+                                                full_notebook_sources_loaded=full_sources_loaded,
+                                            )
+                                        )
+                                        openai_tools = sort_openai_tools(
+                                            [*mcp_tool_schemas, *builtin_schemas]
+                                        )
+                                        upstream_payload["messages"] = api_messages
+                                        if openai_tools:
+                                            upstream_payload["tools"] = openai_tools
+                                        else:
+                                            upstream_payload.pop("tools", None)
                                     else:
-                                        upstream_payload.pop("tools", None)
+                                        # Mid-turn overflow: compact earlier tool outputs in place.
+                                        upstream_payload["messages"] = (
+                                            _compact_mid_turn_messages(
+                                                upstream_payload.get("messages", []),
+                                                target_tokens=max(
+                                                    512, context_cap - actual_tool_tokens
+                                                ),
+                                            )
+                                        )
                                     continue
                                 if outcome == "retry_tool_json":
                                     retried_tool_json = True
@@ -451,10 +475,7 @@ class ChatTurnRunner:
                         self.chat_manager.publish(job, "error", {"message": client_err})
                         return
                     round_calls = tool_acc.finalize() if tool_acc is not None else []
-                    if (
-                        not round_calls
-                        or round_idx >= self.settings.mcp_max_tool_rounds
-                    ):
+                    if not round_calls or round_idx >= max_tool_rounds:
                         break
 
                     self.chat_manager.publish(
@@ -623,13 +644,17 @@ class ChatTurnRunner:
                         )
                         await _flush_partial(force=True)
                         break
-                    compacted_calls = _compact_completed_tool_calls(round_calls, traces)
+                    next_tool_calls = (
+                        round_calls
+                        if self.settings.agent_preserve_kv_prefix
+                        else _compact_completed_tool_calls(round_calls, traces)
+                    )
                     upstream_payload["messages"] = [
                         *upstream_payload["messages"],
                         {
                             "role": "assistant",
                             "content": None,
-                            "tool_calls": compacted_calls,
+                            "tool_calls": next_tool_calls,
                         },
                         *tool_messages,
                     ]
@@ -1083,6 +1108,7 @@ class ChatTurnRunner:
         first_token_at: float | None = None
         round_timings: dict[str, Any] | None = None
         round_usage: dict[str, Any] | None = None
+        think_splitter = ThinkTagSplitter()
 
         async def _process_sse_line(line: str) -> None:
             nonlocal first_token_at, round_timings, round_usage
@@ -1106,13 +1132,18 @@ class ChatTurnRunner:
             if isinstance(text_piece, str) and text_piece:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
-                content_parts.append(text_piece)
-                out_delta["content"] = text_piece
+                clean_text, inline_reason = think_splitter.feed(text_piece)
+                if clean_text:
+                    content_parts.append(clean_text)
+                    out_delta["content"] = clean_text
+                if inline_reason:
+                    reasoning_parts.append(inline_reason)
+                    out_delta["reasoning"] = out_delta.get("reasoning", "") + inline_reason
             if isinstance(reason_piece, str) and reason_piece:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
                 reasoning_parts.append(reason_piece)
-                out_delta["reasoning"] = reason_piece
+                out_delta["reasoning"] = out_delta.get("reasoning", "") + reason_piece
             if tool_acc is not None and "tool_calls" in delta:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
@@ -1167,6 +1198,17 @@ class ChatTurnRunner:
             line_buf += decoder.decode(b"", final=True)
             if line_buf.strip():
                 await _process_sse_line(line_buf)
+            tail_content, tail_reason = think_splitter.flush()
+            if tail_content or tail_reason:
+                tail_delta: dict[str, str] = {}
+                if tail_content:
+                    content_parts.append(tail_content)
+                    tail_delta["content"] = tail_content
+                if tail_reason:
+                    reasoning_parts.append(tail_reason)
+                    tail_delta["reasoning"] = tail_reason
+                self.chat_manager.publish(job, "delta", tail_delta)
+                await flush_partial()
             if perf_out is not None:
                 round_end = time.monotonic()
                 ttft_ms = (

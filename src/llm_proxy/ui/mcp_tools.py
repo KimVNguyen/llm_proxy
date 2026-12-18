@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -91,6 +92,64 @@ async def build_openai_tools_for_servers(
     return tools, registry
 
 
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+
+
+def repair_tool_json_arguments(raw: str) -> str:
+    """Repair common minor LLM JSON syntax flaws in tool-call arguments.
+
+    Handles empty strings, markdown code fences, trailing commas before ``}``/``]``,
+    and unclosed outer braces/brackets while leaving already-valid JSON untouched.
+    """
+    text = raw.strip()
+    if not text:
+        return "{}"
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return text
+    except ValueError:
+        pass
+
+    # Strip surrounding markdown code fences (e.g. ```json ... ```).
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+
+    # Trim any stray leading prose before the first '{'.
+    first_brace = text.find("{")
+    if first_brace > 0:
+        text = text[first_brace:]
+
+    # Remove trailing commas before closing delimiters.
+    candidate = _TRAILING_COMMA_RE.sub(r"\1", text)
+    try:
+        parsed = json.loads(candidate)
+        if isinstance(parsed, dict):
+            return json.dumps(parsed)
+    except ValueError:
+        pass
+
+    # Attempt to close unclosed outer braces/brackets.
+    open_braces = candidate.count("{") - candidate.count("}")
+    open_brackets = candidate.count("[") - candidate.count("]")
+    if open_braces > 0 or open_brackets > 0:
+        closed = candidate + ("]" * max(0, open_brackets)) + ("}" * max(0, open_braces))
+        closed = _TRAILING_COMMA_RE.sub(r"\1", closed)
+        try:
+            parsed = json.loads(closed)
+            if isinstance(parsed, dict):
+                return json.dumps(parsed)
+        except ValueError:
+            pass
+
+    return raw
+
+
 class ToolCallAccumulator:
     """Accumulates streamed OpenAI delta.tool_calls chunks into complete tool calls."""
 
@@ -123,12 +182,25 @@ class ToolCallAccumulator:
                     entry["function"]["arguments"] += fn["arguments"]
 
     def finalize(self) -> list[dict[str, Any]]:
-        """Return accumulated tool calls ordered by stream index."""
-        return [
-            self._calls[idx]
-            for idx in sorted(self._calls)
-            if self._calls[idx]["function"]["name"]
-        ]
+        """Return accumulated tool calls ordered by stream index with repaired JSON args."""
+        out: list[dict[str, Any]] = []
+        for idx in sorted(self._calls):
+            call = self._calls[idx]
+            if not call["function"]["name"]:
+                continue
+            repaired_args = repair_tool_json_arguments(
+                str(call["function"].get("arguments", ""))
+            )
+            out.append(
+                {
+                    **call,
+                    "function": {
+                        **call["function"],
+                        "arguments": repaired_args,
+                    },
+                }
+            )
+        return out
 
 
 async def _execute_single_tool_call(

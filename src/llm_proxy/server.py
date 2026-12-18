@@ -63,7 +63,9 @@ def create_app(
         if http_client is not None
         else build_upstream_client(
             resolved_settings,
-            timeout=httpx.Timeout(180.0, connect=10.0),
+            timeout=httpx.Timeout(
+                resolved_settings.upstream_read_timeout_seconds, connect=10.0
+            ),
         )
     )
     resolved_pm = (
