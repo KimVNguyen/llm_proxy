@@ -78,6 +78,69 @@ from llm_proxy.upstream import (
 
 logger = logging.getLogger(__name__)
 
+
+def _normalize_messages_for_chat_template(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Coalesce consecutive same-role turns and non-leading system blocks for strict Jinja templates.
+
+    Strict llama.cpp Jinja chat templates (Gemma, Qwen, Mistral) raise HTTP 400 if
+    a system message appears mid-conversation or if user/assistant turns do not
+    strictly alternate after the leading system message(s).
+    """
+    leading_systems: list[dict[str, Any]] = []
+    extra_system_parts: list[str] = []
+    turns: list[dict[str, Any]] = []
+
+    for msg in messages:
+        role = str(msg.get("role") or "")
+        content = msg.get("content")
+        if role == "system":
+            if not turns:
+                if isinstance(content, str) and content.strip():
+                    leading_systems.append({"role": "system", "content": content.strip()})
+            elif isinstance(content, str) and content.strip():
+                extra_system_parts.append(content.strip())
+            continue
+
+        if not turns and role == "assistant" and not msg.get("tool_calls"):
+            continue
+
+        if (
+            turns
+            and role in {"user", "assistant"}
+            and turns[-1].get("role") == role
+            and not turns[-1].get("tool_calls")
+            and not msg.get("tool_calls")
+            and isinstance(turns[-1].get("content"), str)
+            and isinstance(content, str)
+        ):
+            prev_text = turns[-1]["content"].strip()
+            curr_text = content.strip()
+            if curr_text and curr_text != prev_text:
+                turns[-1] = {
+                    **turns[-1],
+                    "content": (
+                        f"{prev_text}\n\n{curr_text}" if prev_text else curr_text
+                    ),
+                }
+            continue
+
+        turns.append(dict(msg))
+
+    if extra_system_parts:
+        extra_block = "\n\n".join(extra_system_parts)
+        if leading_systems:
+            leading_systems[-1] = {
+                "role": "system",
+                "content": f"{leading_systems[-1]['content']}\n\n{extra_block}",
+            }
+        else:
+            leading_systems.append({"role": "system", "content": extra_block})
+
+    return [*leading_systems, *turns]
+
+
 __all__ = [
     "_CONTEXT_LIMIT_RE",
     "_TERMINAL_WRITE_TOOLS",
@@ -129,9 +192,15 @@ class ChatTurnRunner:
         actor: str = "ui",
         notebook_id: int | None = None,
         active_source_id: int | None = None,
+        workspace_root: str | None = None,
         fast_write_finish: bool = False,
     ) -> None:
         """Execute target selection, wake, context compaction, streaming, and DB finalization."""
+        effective_ws_root = (
+            workspace_root.strip()
+            if workspace_root and workspace_root.strip()
+            else self.settings.agent_workspace_root
+        )
         stack = AsyncExitStack()
         req_record: RequestRecord | None = None
         content_parts: list[str] = []
@@ -325,6 +394,7 @@ class ChatTurnRunner:
                                         taint_tracker=taint_tracker,
                                         turn_nonce=turn_nonce,
                                         plan_state=plan_state,
+                                        workspace_root=effective_ws_root,
                                     )
                                 )
                                 openai_tools = sort_openai_tools(
@@ -457,19 +527,23 @@ class ChatTurnRunner:
                                             "state": "tool",
                                         },
                                     )
-                                    upstream_payload["messages"] = [
-                                        *upstream_payload["messages"],
-                                        {
-                                            "role": "system",
-                                            "content": (
-                                                "Your previous tool call failed JSON parsing on the server "
-                                                "(likely unescaped quotes or truncated long text). Retry with "
-                                                "compact valid JSON arguments. When saving your previous reply "
-                                                "with save_notebook_note or save_notebook_source, set "
-                                                "use_last_assistant_message=true and omit the content field."
-                                            ),
-                                        },
-                                    ]
+                                    upstream_payload["messages"] = (
+                                        _normalize_messages_for_chat_template(
+                                            [
+                                                *upstream_payload["messages"],
+                                                {
+                                                    "role": "system",
+                                                    "content": (
+                                                        "Your previous tool call failed JSON parsing on the server "
+                                                        "(likely unescaped quotes or truncated long text). Retry with "
+                                                        "compact valid JSON arguments. When saving your previous reply "
+                                                        "with save_notebook_note or save_notebook_source, set "
+                                                        "use_last_assistant_message=true and omit the content field."
+                                                    ),
+                                                },
+                                            ]
+                                        )
+                                    )
                                     continue
                                 break
                     except QueueFullError as exc:
@@ -543,6 +617,7 @@ class ChatTurnRunner:
                             tool_name,
                             args,
                             notebook_id=notebook_id,
+                            workspace_root=effective_ws_root,
                         )
                         if err is None and preview_tuple is not None:
                             _previews[_cache_key(tool_name, args)] = preview_tuple
@@ -567,6 +642,7 @@ class ChatTurnRunner:
                             tool_name=tool_name,
                             args=args,
                             notebook_id=notebook_id,
+                            workspace_root=effective_ws_root,
                             flush_partial=_flush_partial,
                             prepared_preview=cached_preview,
                             prepared_diff_meta=cached_meta,
@@ -966,7 +1042,7 @@ class ChatTurnRunner:
                 )
         for msg in kept:
             api_messages.append({"role": msg.role, "content": msg.content})
-        return api_messages, full_sources_loaded
+        return _normalize_messages_for_chat_template(api_messages), full_sources_loaded
 
     async def _prevalidate_tool_call(
         self,
@@ -974,6 +1050,7 @@ class ChatTurnRunner:
         args: dict[str, Any],
         *,
         notebook_id: int | None,
+        workspace_root: str | None = None,
     ) -> tuple[str | None, tuple[str, bool, dict[str, Any] | None] | None]:
         """Validate mutable patch targets and return (error, cached_preview_tuple) in one pass."""
         edits_arg = args.get("edits") if isinstance(args.get("edits"), list) else None
@@ -999,7 +1076,7 @@ class ChatTurnRunner:
             return err, (preview, True, diff_meta)
         if tool_name == "patch_file":
             err, preview = prepare_file_patch(
-                self.settings.agent_workspace_root,
+                workspace_root or self.settings.agent_workspace_root,
                 str(args.get("path", "")),
                 old_text=str(args.get("old_text", "") or ""),
                 new_text=str(args.get("new_text", "") or ""),
@@ -1017,6 +1094,7 @@ class ChatTurnRunner:
         args: dict[str, Any],
         *,
         notebook_id: int | None,
+        workspace_root: str | None = None,
     ) -> tuple[str, bool]:
         """Build the unified diff or command preview string and `is_diff` flag for approval cards."""
         is_diff = tool_name in {"patch_file", "write_file", "patch_notebook_source"}
@@ -1045,7 +1123,7 @@ class ChatTurnRunner:
             return preview, is_diff
         if tool_name == "patch_file":
             preview = preview_file_patch(
-                self.settings.agent_workspace_root,
+                workspace_root or self.settings.agent_workspace_root,
                 str(args.get("path", "")),
                 old_text=str(args.get("old_text", "") or ""),
                 new_text=str(args.get("new_text", "") or ""),
@@ -1057,7 +1135,7 @@ class ChatTurnRunner:
             return preview, is_diff
         if tool_name == "write_file":
             preview = preview_file_write(
-                self.settings.agent_workspace_root,
+                workspace_root or self.settings.agent_workspace_root,
                 str(args.get("path", "")),
                 content=str(args.get("content", "")),
             )
@@ -1076,6 +1154,7 @@ class ChatTurnRunner:
         tool_name: str,
         args: dict[str, Any],
         notebook_id: int | None,
+        workspace_root: str | None = None,
         flush_partial: Callable[..., Awaitable[None]],
         prepared_preview: tuple[str, bool] | None = None,
         prepared_diff_meta: dict[str, Any] | None = None,
@@ -1089,6 +1168,7 @@ class ChatTurnRunner:
                 tool_name,
                 args,
                 notebook_id=notebook_id,
+                workspace_root=workspace_root,
             )
         approval_seg: dict[str, str] = {
             "type": "approval",

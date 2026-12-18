@@ -102,3 +102,32 @@ def test_workspace_panel_partial_and_file_endpoints(tmp_path: Path) -> None:
     with client.websocket_connect(f"/ui/api/workspaces/{wid}/terminal?ticket=invalid") as ws_conn:
         msg = ws_conn.receive_text()
         assert "unauthorized" in msg.lower()
+
+
+async def test_workspace_scoped_agent_tools_write_to_project_subdir(
+    tmp_path: Path,
+) -> None:
+    """Embedded agent chat tools scope file operations to the selected project root_path."""
+    import httpx
+
+    from llm_proxy.ui.builtin_tools import build_openai_builtin_tools
+
+    proj_dir = tmp_path / "my-proj"
+    proj_dir.mkdir()
+    db = FakeDatabase()
+    settings = Settings(_env_file=None, agent_workspace_root=str(tmp_path))
+    async with httpx.AsyncClient() as http_client:
+        schemas, handlers = build_openai_builtin_tools(
+            ["files"],
+            settings=settings,
+            db=db,
+            http_client=http_client,
+            workspace_root=str(proj_dir),
+        )
+    assert any(s["function"]["name"] == "write_file" for s in schemas)
+    res = await handlers["write_file"](
+        {"path": "app.py", "content": "print('scoped')\n"}
+    )
+    assert "app.py" in res
+    assert (proj_dir / "app.py").read_text(encoding="utf-8") == "print('scoped')\n"
+    assert not (tmp_path / "app.py").exists()

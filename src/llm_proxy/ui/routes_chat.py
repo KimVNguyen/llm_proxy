@@ -261,6 +261,7 @@ def register_chat_routes(
         builtin_tools: list[str] | None = None,
         notebook_id: int | None = None,
         active_source_id: int | None = None,
+        workspace_root: str | None = None,
         fast_write_finish: bool = False,
     ) -> AsyncIterator[bytes]:
         """Create a fresh assistant message, launch background runner, and yield SSE events."""
@@ -309,6 +310,7 @@ def register_chat_routes(
                 actor=actor_from_request(request),
                 notebook_id=notebook_id,
                 active_source_id=active_source_id,
+                workspace_root=workspace_root,
                 fast_write_finish=fast_write_finish,
             )
 
@@ -336,6 +338,7 @@ def register_chat_routes(
         builtin_tools: Annotated[list[str] | None, Form()] = None,
         notebook_id: Annotated[str, Form()] = "",
         active_source_id: Annotated[str, Form()] = "",
+        workspace_id: Annotated[str, Form()] = "",
         fast_write_finish: Annotated[str | None, Form()] = None,
     ) -> StreamingResponse:
         user_text = message.strip()
@@ -363,6 +366,13 @@ def register_chat_routes(
                 if active_source_id.strip().isdigit()
                 else None
             )
+            scoped_ws_root: str | None = None
+            if workspace_id.strip().isdigit() and hasattr(db, "get_workspace"):
+                ws_rec = await db.get_workspace(int(workspace_id.strip()))  # type: ignore[attr-defined]
+                if ws_rec is not None:
+                    from llm_proxy.ui.routes_workspaces import _resolve_workspace_dir
+
+                    scoped_ws_root = str(_resolve_workspace_dir(ws_rec.root_path, settings))
 
             conv = None
             if conversation_id.strip().isdigit():
@@ -416,6 +426,7 @@ def register_chat_routes(
                 builtin_tools=builtin_tools,
                 notebook_id=conv_notebook_id,
                 active_source_id=parsed_active_source_id,
+                workspace_root=scoped_ws_root,
                 fast_write_finish=_is_form_flag_enabled(fast_write_finish),
             ):
                 yield frame

@@ -188,6 +188,7 @@ def build_openai_builtin_tools(
     taint_tracker: SessionTaintTracker | None = None,
     turn_nonce: str = "",
     plan_state: PlanState | None = None,
+    workspace_root: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Callable[[dict[str, Any]], Awaitable[str]]]]:
     """Build OpenAI function schemas and async handlers for selected built-in Harness tools."""
     groups = {g.strip().lower() for g in (enabled_groups or []) if g.strip()}
@@ -198,7 +199,7 @@ def build_openai_builtin_tools(
 
     schemas: list[dict[str, Any]] = []
     handlers: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {}
-    ws_root = settings.agent_workspace_root.strip()
+    ws_root = (workspace_root or settings.agent_workspace_root).strip()
     active_sandbox = sandbox_client
     if (
         active_sandbox is None
