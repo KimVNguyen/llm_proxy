@@ -59,6 +59,7 @@
     let syncingMonaco = false;
     let wsSocket = null;
     let activeDrawerTab = "terminal";
+    const expandedDirs = new Set();
     const drawerBuffers = {
       terminal: "Click Terminal to open a sandboxed shell session.\n",
       problems: "Click Diagnostics to run workspace lint & syntax checks.\n",
@@ -358,6 +359,115 @@
       }
     }
 
+    function buildFileTreeModel(paths) {
+      const root = { name: "", path: "", isDir: true, children: new Map() };
+      for (const rel of paths) {
+        const parts = String(rel).split("/").filter(Boolean);
+        let cur = root;
+        let acc = "";
+        for (let i = 0; i < parts.length; i += 1) {
+          const part = parts[i];
+          acc = acc ? `${acc}/${part}` : part;
+          const isLast = i === parts.length - 1;
+          if (!cur.children.has(part)) {
+            cur.children.set(part, {
+              name: part,
+              path: acc,
+              isDir: !isLast,
+              children: new Map(),
+            });
+          } else if (!isLast) {
+            cur.children.get(part).isDir = true;
+          }
+          cur = cur.children.get(part);
+        }
+      }
+      return root;
+    }
+
+    function sortedTreeChildren(node) {
+      return Array.from(node.children.values()).sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+      });
+    }
+
+    function renderTreeNodes(parentNode, containerEl, depth, forceExpandAll) {
+      for (const node of sortedTreeChildren(parentNode)) {
+        const li = document.createElement("li");
+        li.setAttribute("role", "treeitem");
+        if (node.isDir) {
+          const isOpen =
+            forceExpandAll ||
+            expandedDirs.has(node.path) ||
+            (activePath && activePath.startsWith(node.path + "/"));
+          li.setAttribute("aria-expanded", isOpen ? "true" : "false");
+
+          const dirBtn = document.createElement("button");
+          dirBtn.type = "button";
+          dirBtn.className = "workspace-file-item workspace-dir-item";
+          dirBtn.style.paddingLeft = `${8 + depth * 14}px`;
+          dirBtn.title = node.path;
+
+          const chev = document.createElement("span");
+          chev.className = "workspace-tree-chevron";
+          chev.setAttribute("aria-hidden", "true");
+          chev.textContent = isOpen ? "▾" : "▸";
+
+          const icon = document.createElement("span");
+          icon.className = "workspace-tree-icon";
+          icon.setAttribute("aria-hidden", "true");
+          icon.textContent = isOpen ? "📂" : "📁";
+
+          const label = document.createElement("span");
+          label.className = "workspace-tree-label";
+          label.textContent = node.name;
+
+          dirBtn.appendChild(chev);
+          dirBtn.appendChild(icon);
+          dirBtn.appendChild(label);
+          dirBtn.addEventListener("click", () => {
+            if (expandedDirs.has(node.path)) {
+              expandedDirs.delete(node.path);
+            } else {
+              expandedDirs.add(node.path);
+            }
+            renderFileTree();
+          });
+          li.appendChild(dirBtn);
+
+          if (isOpen) {
+            const subUl = document.createElement("ul");
+            subUl.className = "workspace-file-subtree";
+            subUl.setAttribute("role", "group");
+            renderTreeNodes(node, subUl, depth + 1, forceExpandAll);
+            li.appendChild(subUl);
+          }
+        } else {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "workspace-file-item" + (node.path === activePath ? " active" : "");
+          btn.style.paddingLeft = `${22 + depth * 14}px`;
+          btn.title = node.path;
+
+          const icon = document.createElement("span");
+          icon.className = "workspace-tree-icon";
+          icon.setAttribute("aria-hidden", "true");
+          icon.textContent = "📄";
+
+          const label = document.createElement("span");
+          label.className = "workspace-tree-label";
+          label.textContent = node.name;
+
+          btn.appendChild(icon);
+          btn.appendChild(label);
+          btn.addEventListener("click", () => openFile(node.path));
+          li.appendChild(btn);
+        }
+        containerEl.appendChild(li);
+      }
+    }
+
     function renderFileTree() {
       if (!treeEl) return;
       const query = filterEl ? filterEl.value.trim().toLowerCase() : "";
@@ -380,18 +490,8 @@
         treeEl.appendChild(empty);
         return;
       }
-      for (const rel of visible) {
-        const li = document.createElement("li");
-        li.setAttribute("role", "treeitem");
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "workspace-file-item" + (rel === activePath ? " active" : "");
-        btn.textContent = rel;
-        btn.title = rel;
-        btn.addEventListener("click", () => openFile(rel));
-        li.appendChild(btn);
-        treeEl.appendChild(li);
-      }
+      const treeRoot = buildFileTreeModel(visible);
+      renderTreeNodes(treeRoot, treeEl, 0, Boolean(query));
     }
 
     async function readJsonError(resp, fallback) {

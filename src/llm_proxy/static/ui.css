@@ -5276,3 +5276,32 @@ body.vscode-workbench #notebook-right-toggle {
 .workspace-whitelist-remove:hover {
   color: var(--danger, #f87171);
 }
+
+.workspace-file-subtree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.workspace-file-item {
+  gap: 6px;
+}
+.workspace-dir-item {
+  font-weight: 500;
+}
+.workspace-tree-chevron {
+  width: 12px;
+  flex: 0 0 12px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.workspace-tree-icon {
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 1;
+}
+.workspace-tree-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
