@@ -196,7 +196,7 @@ class ChatRepositoryMixin:
         status: str = "completed",
         model: str = "",
         node_name: str = "",
-        segments: list[dict[str, str]] | None = None,
+        segments: list[dict[str, Any]] | None = None,
     ) -> ChatMessage:
         """Append a message to a chat conversation and bump updated_at."""
         sql = f"""
@@ -248,7 +248,7 @@ class ChatRepositoryMixin:
         status: str | None = None,
         model: str | None = None,
         node_name: str | None = None,
-        segments: list[dict[str, str]] | None = None,
+        segments: list[dict[str, Any]] | None = None,
         metrics_text: str | None = None,
     ) -> ChatMessage | None:
         """Update an existing chat message's content, reasoning, or status."""

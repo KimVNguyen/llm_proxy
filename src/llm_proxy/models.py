@@ -604,7 +604,7 @@ class ChatMessage(BaseModel):
     model: str = ""
     node_name: str = ""
     created_at: datetime
-    segments: list[dict[str, str]] = Field(default_factory=list)
+    segments: list[dict[str, Any]] = Field(default_factory=list)
     metrics_text: str = ""
 
 

@@ -1579,6 +1579,8 @@
                     UI.appendContent(assistantTurn, seg.text, cardCtx);
                   } else if (seg && seg.type === "approval") {
                     UI.renderApprovalCard(assistantTurn, seg, cardCtx);
+                  } else if (seg && seg.type === "copilot_review" && typeof UI.renderCopilotReviewCard === "function") {
+                    UI.renderCopilotReviewCard(assistantTurn, seg, cardCtx);
                   } else if (seg && seg.type === "metrics" && seg.text) {
                     UI.appendMetrics(assistantTurn, seg.text);
                   }
@@ -1721,6 +1723,12 @@
             if (assistantTurn && assistantTurn.prose && assistantTurn.prose.parentElement) {
               UI.markSegmentBreak(assistantTurn);
               UI.renderApprovalCard(assistantTurn, payload, cardCtx);
+              scrollBottom(false);
+            }
+          } else if (evtName === "copilot_review") {
+            if (assistantTurn && assistantTurn.prose && assistantTurn.prose.parentElement && typeof UI.renderCopilotReviewCard === "function") {
+              UI.markSegmentBreak(assistantTurn);
+              UI.renderCopilotReviewCard(assistantTurn, payload, cardCtx);
               scrollBottom(false);
             }
           } else if (evtName === "delta") {

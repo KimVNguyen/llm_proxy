@@ -8,6 +8,7 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -424,6 +425,7 @@ class ChatTurnRunner:
                                     ),
                                 )
 
+                            touched_files: dict[str, dict[str, Any]] = {}
                             while True:
                                 tool_acc = (
                                     ToolCallAccumulator() if openai_tools else None
@@ -634,6 +636,7 @@ class ChatTurnRunner:
                         _previews: dict[
                             tuple[str, str], tuple[str, bool, dict[str, Any] | None]
                         ] = round_previews,
+                        _touched: dict[str, dict[str, Any]] = touched_files,
                     ) -> tuple[bool, str]:
                         if tool_name == "run_command":
                             return await self._evaluate_command_gate(
@@ -647,6 +650,17 @@ class ChatTurnRunner:
                                 http_client=client,
                                 flush_partial=_flush_partial,
                             )
+                        if (
+                            tool_name in {"write_file", "patch_file"}
+                            and workspace_id is not None
+                            and effective_ws_root
+                        ):
+                            self._snapshot_workspace_file_before_edit(
+                                workspace_root=effective_ws_root,
+                                rel_path=str(args.get("path") or ""),
+                                touched_files=_touched,
+                            )
+                            return True, ""
                         cached = _previews.pop(_cache_key(tool_name, args), None)
                         cached_preview = (
                             (cached[0], cached[1]) if cached is not None else None
@@ -805,6 +819,15 @@ class ChatTurnRunner:
                 if self.settings.request_log_store_content
                 else None,
             )
+            if workspace_id is not None and touched_files and effective_ws_root:
+                self._finalize_workspace_copilot_review(
+                    job=job,
+                    workspace_id=workspace_id,
+                    workspace_root=effective_ws_root,
+                    assistant_msg_id=assistant_msg.id,
+                    touched_files=touched_files,
+                    segments=job.segments,
+                )
             await self.db.update_chat_message(
                 assistant_msg.id,
                 content=final_content,
@@ -832,6 +855,15 @@ class ChatTurnRunner:
                     status="failed",
                     assembled_text=partial_content,
                     error="Stopped by user",
+                )
+            if workspace_id is not None and touched_files and effective_ws_root:
+                self._finalize_workspace_copilot_review(
+                    job=job,
+                    workspace_id=workspace_id,
+                    workspace_root=effective_ws_root,
+                    assistant_msg_id=assistant_msg.id,
+                    touched_files=touched_files,
+                    segments=job.segments,
                 )
             await self.db.update_chat_message(
                 assistant_msg.id,
@@ -864,6 +896,15 @@ class ChatTurnRunner:
             if req_record is not None:
                 await self.db.complete_request(
                     req_record.id, status="failed", error=clean_err
+                )
+            if workspace_id is not None and touched_files and effective_ws_root:
+                self._finalize_workspace_copilot_review(
+                    job=job,
+                    workspace_id=workspace_id,
+                    workspace_root=effective_ws_root,
+                    assistant_msg_id=assistant_msg.id,
+                    touched_files=touched_files,
+                    segments=job.segments,
                 )
             await self.db.update_chat_message(
                 assistant_msg.id,
@@ -1162,6 +1203,110 @@ class ChatTurnRunner:
             f"{args.get('path', '')} ({len(str(args.get('content', '')))} chars)",
             is_diff,
         )
+
+    @staticmethod
+    def _snapshot_workspace_file_before_edit(
+        *,
+        workspace_root: str,
+        rel_path: str,
+        touched_files: dict[str, dict[str, Any]],
+    ) -> None:
+        """Capture pre-turn file contents once before the first write/patch in a turn."""
+        cleaned = rel_path.strip().lstrip("/")
+        if not cleaned or cleaned in touched_files:
+            return
+        base = Path(workspace_root).resolve()
+        candidate = (base / cleaned).resolve()
+        try:
+            rel = candidate.relative_to(base).as_posix()
+        except ValueError:
+            return
+        if rel in touched_files:
+            return
+        existed = candidate.is_file()
+        original = (
+            candidate.read_text(encoding="utf-8", errors="replace") if existed else ""
+        )
+        touched_files[rel] = {
+            "path": rel,
+            "existed": existed,
+            "original_content": original,
+        }
+
+    def _finalize_workspace_copilot_review(
+        self,
+        *,
+        job: ChatStreamJob,
+        workspace_id: int,
+        workspace_root: str,
+        assistant_msg_id: int,
+        touched_files: dict[str, dict[str, Any]],
+        segments: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Compare final on-disk workspace files against pre-turn snapshots and emit one review."""
+        import difflib
+        from uuid import uuid4
+
+        base = Path(workspace_root).resolve()
+        review_files: list[dict[str, Any]] = []
+        for rel, snap in touched_files.items():
+            candidate = (base / rel).resolve()
+            try:
+                candidate.relative_to(base)
+            except ValueError:
+                continue
+            proposed = (
+                candidate.read_text(encoding="utf-8", errors="replace")
+                if candidate.is_file()
+                else ""
+            )
+            original = str(snap.get("original_content") or "")
+            existed = bool(snap.get("existed"))
+            if existed and proposed == original:
+                continue
+            diff_lines = list(
+                difflib.unified_diff(
+                    original.splitlines(),
+                    proposed.splitlines(),
+                    lineterm="",
+                )
+            )
+            additions = sum(
+                1
+                for ln in diff_lines
+                if ln.startswith("+") and not ln.startswith("+++")
+            )
+            deletions = sum(
+                1
+                for ln in diff_lines
+                if ln.startswith("-") and not ln.startswith("---")
+            )
+            if not existed and additions == 0 and proposed:
+                additions = len(proposed.splitlines())
+            review_files.append(
+                {
+                    "path": rel,
+                    "existed": existed,
+                    "original_content": original,
+                    "proposed_content": proposed,
+                    "additions": additions,
+                    "deletions": deletions,
+                    "status": "pending",
+                }
+            )
+        if not review_files:
+            return None
+        review_seg: dict[str, Any] = {
+            "type": "copilot_review",
+            "review_id": uuid4().hex[:16],
+            "workspace_id": workspace_id,
+            "message_id": assistant_msg_id,
+            "status": "pending",
+            "files": review_files,
+        }
+        segments.append(review_seg)
+        self.chat_manager.publish(job, "copilot_review", review_seg)
+        return review_seg
 
     async def _evaluate_command_gate(
         self,

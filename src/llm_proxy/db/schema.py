@@ -590,7 +590,7 @@ def _row_to_chat_conversation(row: tuple[Any, ...]) -> ChatConversation:
 def _row_to_chat_message(row: tuple[Any, ...]) -> ChatMessage:
     raw_segments = row[9] if len(row) > 9 and isinstance(row[9], list) else []
     segments = [
-        {"type": str(seg.get("type", "")), "text": str(seg.get("text", ""))}
+        {str(k): v for k, v in seg.items()}
         for seg in raw_segments
         if isinstance(seg, dict)
     ]

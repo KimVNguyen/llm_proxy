@@ -26,6 +26,11 @@
     const activeFileEl = document.getElementById("workspace-active-file");
     const dirtyEl = document.getElementById("workspace-dirty-indicator");
     const monacoHost = document.getElementById("workspace-monaco-host");
+    const monacoDiffHost = document.getElementById("workspace-monaco-diff-host");
+    const diffActionsEl = document.getElementById("workspace-diff-actions");
+    const diffKeepBtn = document.getElementById("workspace-diff-keep-btn");
+    const diffUndoBtn = document.getElementById("workspace-diff-undo-btn");
+    const diffCloseBtn = document.getElementById("workspace-diff-close-btn");
     const gutterEl = document.getElementById("workspace-editor-gutter");
     const editorEl = document.getElementById("workspace-file-editor");
     const saveBtn = document.getElementById("workspace-save-file-btn");
@@ -56,6 +61,10 @@
     let monacoApi = null;
     let monacoEditor = null;
     let monacoModel = null;
+    let monacoDiffEditor = null;
+    let monacoDiffOrigModel = null;
+    let monacoDiffModModel = null;
+    let activeDiffEntry = null;
     let syncingMonaco = false;
     let wsSocket = null;
     let activeDrawerTab = "terminal";
@@ -146,45 +155,7 @@
 
     function setEditorContent(filePath, content) {
       if (editorEl) editorEl.value = content;
-      if (agentToggleBtn && agentPane) {
-      agentToggleBtn.addEventListener("click", () => {
-        const nextHidden = !agentPane.hidden;
-        agentPane.hidden = nextHidden;
-        agentToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
-        agentToggleBtn.classList.toggle("active", !nextHidden);
-      });
-    }
-
-    if (agentNewChatBtn) {
-      agentNewChatBtn.addEventListener("click", () => {
-        if (agentNewChatBtn.hasAttribute("hx-post")) return;
-        if (chatConvIdEl) chatConvIdEl.value = "";
-        if (chatMessagesEl) {
-          chatMessagesEl.textContent = "";
-          const hint = document.createElement("p");
-          hint.className = "vscode-empty-hint workspace-agent-empty";
-          hint.textContent =
-            "Ask the coding agent to inspect files, write code, or run checks in the active project.";
-          chatMessagesEl.appendChild(hint);
-        }
-      });
-    }
-
-    if (chatStatusEl) {
-      let wasStreaming = false;
-      const statusObserver = new MutationObserver(() => {
-        const txt = (chatStatusEl.textContent || "").trim().toLowerCase();
-        if (txt.includes("streaming") || txt.includes("thinking") || txt.includes("running")) {
-          wasStreaming = true;
-        } else if (wasStreaming && (txt === "ready" || txt === "idle")) {
-          wasStreaming = false;
-          loadFiles();
-        }
-      });
-      statusObserver.observe(chatStatusEl, { childList: true, characterData: true, subtree: true });
-    }
-
-    updateLineNumbers();
+      updateLineNumbers();
       if (monacoApi && monacoEditor) {
         syncingMonaco = true;
         try {
@@ -538,6 +509,7 @@
       const data = await resp.json();
       activePath = data.path;
       savedContent = data.content || "";
+      if (activeDiffEntry) closeWorkspaceReviewDiff();
       if (activeFileEl) activeFileEl.textContent = activePath;
       setEditorContent(activePath, savedContent);
       setDirty(false);
@@ -926,9 +898,114 @@
       loadFiles();
     }
 
+    function closeWorkspaceReviewDiff(reviewId, filePath) {
+      if (reviewId && activeDiffEntry && activeDiffEntry.reviewId !== reviewId) return;
+      if (filePath && activeDiffEntry && activeDiffEntry.filePath !== filePath) return;
+      activeDiffEntry = null;
+      if (diffActionsEl) diffActionsEl.hidden = true;
+      if (monacoDiffHost) monacoDiffHost.hidden = true;
+      if (monacoEditor && monacoHost) {
+        monacoHost.hidden = false;
+      } else {
+        if (gutterEl) gutterEl.hidden = false;
+        if (editorEl) editorEl.hidden = false;
+      }
+      if (activeFileEl) activeFileEl.textContent = activePath || "No file selected";
+    }
+
+    function openWorkspaceReviewDiff(entry) {
+      if (!entry || !monacoDiffHost || typeof UI.ensureMonacoLoaded !== "function") return;
+      UI.ensureMonacoLoaded()
+        .then((monaco) => {
+          if (!document.body.contains(panel)) return;
+          monacoApi = monaco;
+          activeDiffEntry = entry;
+          if (monacoHost) monacoHost.hidden = true;
+          if (gutterEl) gutterEl.hidden = true;
+          if (editorEl) editorEl.hidden = true;
+          monacoDiffHost.hidden = false;
+          if (diffActionsEl) diffActionsEl.hidden = false;
+          if (activeFileEl) {
+            activeFileEl.textContent = (entry.filePath || "Diff") + " (Agent Diff)";
+          }
+          if (monacoDiffOrigModel) {
+            monacoDiffOrigModel.dispose();
+            monacoDiffOrigModel = null;
+          }
+          if (monacoDiffModModel) {
+            monacoDiffModModel.dispose();
+            monacoDiffModModel = null;
+          }
+          const lang = detectLanguage(entry.filePath);
+          monacoDiffOrigModel = monaco.editor.createModel(String(entry.originalContent || ""), lang);
+          monacoDiffModModel = monaco.editor.createModel(String(entry.proposedContent || ""), lang);
+          if (!monacoDiffEditor) {
+            monacoDiffEditor = monaco.editor.createDiffEditor(monacoDiffHost, {
+              theme: "llm-proxy-vs-dark",
+              automaticLayout: true,
+              readOnly: true,
+              renderSideBySide: true,
+              minimap: { enabled: false },
+              fontSize: 13.5,
+              lineHeight: 21,
+              scrollBeyondLastLine: false,
+            });
+          }
+          monacoDiffEditor.setModel({
+            original: monacoDiffOrigModel,
+            modified: monacoDiffModModel,
+          });
+        })
+        .catch(() => {});
+    }
+
+    UI.openWorkspaceReviewDiff = openWorkspaceReviewDiff;
+    UI.closeWorkspaceReviewDiff = closeWorkspaceReviewDiff;
+
+    if (diffKeepBtn) {
+      diffKeepBtn.addEventListener("click", () => {
+        if (activeDiffEntry && typeof activeDiffEntry.onDecision === "function") {
+          activeDiffEntry.onDecision(true);
+        }
+      });
+    }
+    if (diffUndoBtn) {
+      diffUndoBtn.addEventListener("click", () => {
+        if (activeDiffEntry && typeof activeDiffEntry.onDecision === "function") {
+          activeDiffEntry.onDecision(false);
+        }
+      });
+    }
+    if (diffCloseBtn) {
+      diffCloseBtn.addEventListener("click", () => {
+        closeWorkspaceReviewDiff();
+      });
+    }
+
+    window.addEventListener("llm-proxy:workspace-files-changed", (evt) => {
+      if (!document.body.contains(panel)) return;
+      loadFiles();
+      const detail = evt && evt.detail ? evt.detail : {};
+      if (activePath && (!detail.path || detail.path === activePath) && getEditorValue() === savedContent) {
+        openFile(activePath);
+      }
+    });
+
     document.addEventListener("htmx:beforeSwap", (evt) => {
       const target = evt && evt.detail ? evt.detail.target : null;
       if (target && target.id === "tab-content" && document.body.contains(panel)) {
+        if (monacoDiffOrigModel) {
+          monacoDiffOrigModel.dispose();
+          monacoDiffOrigModel = null;
+        }
+        if (monacoDiffModModel) {
+          monacoDiffModModel.dispose();
+          monacoDiffModModel = null;
+        }
+        if (monacoDiffEditor) {
+          monacoDiffEditor.dispose();
+          monacoDiffEditor = null;
+        }
         if (monacoModel) {
           monacoModel.dispose();
           monacoModel = null;

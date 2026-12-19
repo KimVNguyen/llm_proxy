@@ -131,7 +131,9 @@
         btn.appendChild(nameSpan);
         btn.appendChild(statsSpan);
         btn.addEventListener("click", function () {
-          if (typeof UI.openPendingApprovalDiff === "function") {
+          if (item.filePath && typeof UI.openWorkspaceReviewDiff === "function") {
+            UI.openWorkspaceReviewDiff(item);
+          } else if (typeof UI.openPendingApprovalDiff === "function") {
             UI.openPendingApprovalDiff(item);
           }
         });
@@ -440,11 +442,220 @@
     }
   }
 
+  function renderCopilotReviewCard(assistantTurn, payload, ctx) {
+    if (!assistantTurn || !payload) return;
+    var wrap = assistantTurn.wrap || (assistantTurn.prose && assistantTurn.prose.parentElement);
+    if (!wrap) return;
+    var reviewId = String(payload.review_id || "");
+    var workspaceId = Number(payload.workspace_id || 0);
+    var files = Array.isArray(payload.files) ? payload.files : [];
+    if (!files.length) return;
+    if (reviewId) {
+      var existing = wrap.querySelector('[data-review-id="' + reviewId.replace(/"/g, "") + '"]');
+      if (existing) return;
+    }
+
+    var mount = (ctx && ctx.mountPath ? String(ctx.mountPath) : "/ui").replace(/\/$/, "");
+    var card = document.createElement("div");
+    card.className = "chat-approval-card chat-approval-card-compact";
+    if (reviewId) card.dataset.reviewId = reviewId;
+
+    var title = document.createElement("div");
+    title.className = "chat-approval-title";
+    title.textContent = "Edited " + files.length + (files.length === 1 ? " file" : " files");
+    card.appendChild(title);
+
+    var filesContainer = document.createElement("div");
+    filesContainer.className = "copilot-review-card-files";
+    card.appendChild(filesContainer);
+
+    var cardActions = document.createElement("div");
+    cardActions.className = "chat-approval-actions copilot-review-card-actions";
+    card.appendChild(cardActions);
+
+    var rowMap = new Map();
+
+    function refreshCardActions() {
+      cardActions.textContent = "";
+      var pendingCount = 0;
+      files.forEach(function (f) {
+        if (!f.status || f.status === "pending") pendingCount += 1;
+      });
+      if (pendingCount === 0) return;
+
+      var keepAllBtn = document.createElement("button");
+      keepAllBtn.type = "button";
+      keepAllBtn.className = "btn btn-primary btn-sm copilot-keep-btn";
+      keepAllBtn.textContent = pendingCount > 1 ? "Keep All" : "Keep";
+      keepAllBtn.addEventListener("click", function () {
+        applyDecision(null, "keep");
+      });
+
+      var undoAllBtn = document.createElement("button");
+      undoAllBtn.type = "button";
+      undoAllBtn.className = "btn btn-secondary btn-sm copilot-undo-btn";
+      undoAllBtn.textContent = pendingCount > 1 ? "Undo All" : "Undo";
+      undoAllBtn.addEventListener("click", function () {
+        applyDecision(null, "undo");
+      });
+
+      cardActions.appendChild(keepAllBtn);
+      cardActions.appendChild(undoAllBtn);
+    }
+
+    function updateRowStatus(fileEntry) {
+      var rowInfo = rowMap.get(fileEntry.path);
+      if (!rowInfo) return;
+      rowInfo.statusWrap.textContent = "";
+      if (fileEntry.status === "kept") {
+        var keptBadge = document.createElement("span");
+        keptBadge.className = "badge badge-healthy";
+        keptBadge.textContent = "Kept";
+        rowInfo.statusWrap.appendChild(keptBadge);
+      } else if (fileEntry.status === "undone") {
+        var undoneBadge = document.createElement("span");
+        undoneBadge.className = "badge badge-sleeping";
+        undoneBadge.textContent = "Undone";
+        rowInfo.statusWrap.appendChild(undoneBadge);
+      }
+      var trayKey = "review:" + reviewId + ":" + fileEntry.path;
+      pendingSourceApprovals.delete(trayKey);
+    }
+
+    async function applyDecision(filePath, action) {
+      if (!workspaceId || !reviewId) return;
+      var targetFiles = filePath
+        ? files.filter(function (f) { return f.path === filePath; })
+        : files.filter(function (f) { return !f.status || f.status === "pending"; });
+      if (!targetFiles.length) return;
+
+      var buttons = card.querySelectorAll("button.copilot-keep-btn, button.copilot-undo-btn");
+      buttons.forEach(function (b) { b.disabled = true; });
+      try {
+        var resp = await fetch(
+          mount + "/api/workspaces/" + encodeURIComponent(String(workspaceId)) +
+          "/review/" + encodeURIComponent(reviewId) + "/" + encodeURIComponent(action),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Requested-With": "fetch"
+            },
+            body: JSON.stringify(filePath ? { path: filePath } : {})
+          }
+        );
+        if (!resp.ok) {
+          buttons.forEach(function (b) { b.disabled = false; });
+          return;
+        }
+        var nextStatus = action === "keep" ? "kept" : "undone";
+        targetFiles.forEach(function (f) {
+          f.status = nextStatus;
+          updateRowStatus(f);
+        });
+        renderCopilotReviewTray();
+        refreshCardActions();
+        if (typeof UI.closeWorkspaceReviewDiff === "function") {
+          UI.closeWorkspaceReviewDiff(reviewId, filePath);
+        }
+        window.dispatchEvent(new CustomEvent("llm-proxy:workspace-files-changed", {
+          detail: { workspaceId: workspaceId, path: filePath || "", action: action }
+        }));
+      } catch (_err) {
+        buttons.forEach(function (b) { b.disabled = false; });
+      }
+    }
+
+    files.forEach(function (fileEntry) {
+      var row = document.createElement("div");
+      row.className = "copilot-review-card-file-row";
+
+      var fileBtn = document.createElement("button");
+      fileBtn.type = "button";
+      fileBtn.className = "copilot-review-file-btn";
+      var pathSpan = document.createElement("span");
+      pathSpan.className = "copilot-review-file-name";
+      pathSpan.textContent = fileEntry.path || "file";
+      var statsSpan = document.createElement("span");
+      statsSpan.className = "copilot-review-file-stats";
+      var addSpan = document.createElement("span");
+      addSpan.className = "copilot-diff-add";
+      addSpan.textContent = "+" + Number(fileEntry.additions || 0);
+      var delSpan = document.createElement("span");
+      delSpan.className = "copilot-diff-del";
+      delSpan.textContent = "-" + Number(fileEntry.deletions || 0);
+      statsSpan.appendChild(addSpan);
+      statsSpan.appendChild(document.createTextNode(" "));
+      statsSpan.appendChild(delSpan);
+      fileBtn.appendChild(pathSpan);
+      fileBtn.appendChild(statsSpan);
+
+      var trayEntry = {
+        approvalId: "review:" + reviewId + ":" + (fileEntry.path || ""),
+        reviewId: reviewId,
+        workspaceId: workspaceId,
+        filePath: fileEntry.path || "",
+        sourceTitle: fileEntry.path || "file",
+        additions: Number(fileEntry.additions || 0),
+        deletions: Number(fileEntry.deletions || 0),
+        originalContent: String(fileEntry.original_content || ""),
+        proposedContent: String(fileEntry.proposed_content || ""),
+        existed: Boolean(fileEntry.existed),
+        onDecision: function (isKeep) {
+          return applyDecision(fileEntry.path, isKeep ? "keep" : "undo");
+        }
+      };
+
+      fileBtn.addEventListener("click", function () {
+        if (typeof UI.openWorkspaceReviewDiff === "function") {
+          UI.openWorkspaceReviewDiff(trayEntry);
+        }
+      });
+
+      var statusWrap = document.createElement("span");
+      statusWrap.className = "copilot-review-row-status";
+      row.appendChild(fileBtn);
+      row.appendChild(statusWrap);
+      filesContainer.appendChild(row);
+      rowMap.set(fileEntry.path, { row: row, statusWrap: statusWrap });
+
+      if (fileEntry.status === "kept" || fileEntry.status === "undone") {
+        updateRowStatus(fileEntry);
+      } else {
+        var keepOne = document.createElement("button");
+        keepOne.type = "button";
+        keepOne.className = "btn btn-primary btn-xs copilot-keep-btn";
+        keepOne.textContent = "Keep";
+        keepOne.addEventListener("click", function () {
+          applyDecision(fileEntry.path, "keep");
+        });
+        var undoOne = document.createElement("button");
+        undoOne.type = "button";
+        undoOne.className = "btn btn-secondary btn-xs copilot-undo-btn";
+        undoOne.textContent = "Undo";
+        undoOne.addEventListener("click", function () {
+          applyDecision(fileEntry.path, "undo");
+        });
+        statusWrap.appendChild(keepOne);
+        statusWrap.appendChild(undoOne);
+        pendingSourceApprovals.set(trayEntry.approvalId, trayEntry);
+      }
+    });
+
+    refreshCardActions();
+    renderCopilotReviewTray();
+    wrap.appendChild(card);
+    if (ctx && typeof ctx.onAfterDomUpdate === "function") {
+      ctx.onAfterDomUpdate();
+    }
+  }
+
   UI.createThinkingBlock = createThinkingBlock;
   UI.createProseBlock = createProseBlock;
   UI.appendReasoning = appendReasoning;
   UI.appendContent = appendContent;
   UI.renderApprovalCard = renderApprovalCard;
+  UI.renderCopilotReviewCard = renderCopilotReviewCard;
   UI.appendMetrics = appendMetrics;
   UI.markSegmentBreak = markSegmentBreak;
 })();

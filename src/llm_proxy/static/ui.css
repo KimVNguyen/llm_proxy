@@ -5305,3 +5305,36 @@ body.vscode-workbench #notebook-right-toggle {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.copilot-review-card-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.copilot-review-card-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.copilot-review-row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.copilot-review-card-actions {
+  margin-top: 10px;
+}
+.workspace-diff-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 8px;
+}
+.btn-xs {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}

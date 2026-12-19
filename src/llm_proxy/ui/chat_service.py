@@ -133,7 +133,7 @@ class ChatStreamJob:
     sources: list[dict[str, Any]] | None = None
     pending_approval: dict[str, Any] | None = None
     metrics_text: str = ""
-    segments: list[dict[str, str]] = field(default_factory=list)
+    segments: list[dict[str, Any]] = field(default_factory=list)
     break_thinking: bool = False
     break_content: bool = False
     done: bool = False

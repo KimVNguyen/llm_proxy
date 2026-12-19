@@ -84,6 +84,50 @@ class AgentLoopGuard:
         return None
 
 
+class StreamRepetitionDetector:
+    """Detects degenerate token/phrase repetition loops in a streaming LLM response."""
+
+    def __init__(
+        self,
+        *,
+        window_chars: int = 1000,
+        min_period: int = 12,
+        max_period: int = 160,
+        min_repeats: int = 5,
+        min_total_chars: int = 120,
+    ) -> None:
+        self._window_chars = max(256, window_chars)
+        self._min_period = max(4, min_period)
+        self._max_period = max(self._min_period, max_period)
+        self._min_repeats = max(3, min_repeats)
+        self._min_total_chars = max(60, min_total_chars)
+        self._tail = ""
+
+    def feed(self, chunk: str) -> bool:
+        """Append a streamed text chunk and return True if a repetition loop is detected."""
+        if not chunk:
+            return False
+        self._tail = (self._tail + chunk)[-self._window_chars :]
+        tail = self._tail
+        n = len(tail)
+        if n < self._min_total_chars:
+            return False
+        max_p = min(self._max_period, n // self._min_repeats)
+        for p in range(self._min_period, max_p + 1):
+            if tail[-1] != tail[-1 - p] or tail[-2] != tail[-2 - p]:
+                continue
+            repeats = max(self._min_repeats, (self._min_total_chars + p - 1) // p)
+            needed = p * repeats
+            if n < needed:
+                continue
+            unit = tail[-p:]
+            if len(set(unit.strip())) < 4:
+                continue
+            if tail.endswith(unit * repeats):
+                return True
+        return False
+
+
 @dataclass
 class PlanState:
     """Structured step checklist updated by the agent's ``update_plan`` tool."""

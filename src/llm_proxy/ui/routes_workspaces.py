@@ -107,6 +107,10 @@ class WhitelistPatternPayload(BaseModel):
     pattern: str = Field(min_length=1, max_length=200)
 
 
+class ReviewActionPayload(BaseModel):
+    path: str | None = Field(default=None, max_length=400)
+
+
 class WorkspaceFileWritePayload(BaseModel):
     path: str = Field(min_length=1, max_length=400)
     content: str
@@ -447,6 +451,88 @@ def register_workspace_routes(
         saved = await db.update_workspace(workspace_id, command_whitelist=updated)  # type: ignore[attr-defined]
         assert saved is not None
         return {"workspace_id": saved.id, "command_whitelist": saved.command_whitelist}
+
+    @router.post("/api/workspaces/{workspace_id}/review/{review_id}/{action}")
+    async def api_workspace_review_action(
+        workspace_id: int,
+        review_id: str,
+        action: Literal["keep", "undo"],
+        payload: ReviewActionPayload | None = None,
+    ) -> dict[str, Any]:
+        """Keep or Undo end-of-turn workspace file edits from a Copilot review segment."""
+        _, ws_dir = await _require_workspace_dir(db, workspace_id, settings)
+        target_path = (
+            payload.path.strip()
+            if payload is not None and payload.path and payload.path.strip()
+            else None
+        )
+        convs = await db.list_conversations(limit=50, workspace_id=workspace_id)
+        for conv in convs:
+            msgs = await db.list_chat_messages(conv.id)
+            for msg in msgs:
+                if not msg.segments:
+                    continue
+                updated_segments: list[dict[str, Any]] = []
+                matched_seg: dict[str, Any] | None = None
+                for seg in msg.segments:
+                    if (
+                        isinstance(seg, dict)
+                        and seg.get("type") == "copilot_review"
+                        and str(seg.get("review_id") or "") == review_id
+                    ):
+                        new_seg = {**seg}
+                        new_files: list[dict[str, Any]] = []
+                        for fentry in seg.get("files") or []:
+                            if not isinstance(fentry, dict):
+                                continue
+                            f_copy = {**fentry}
+                            rel = str(f_copy.get("path") or "")
+                            if target_path is None or rel == target_path:
+                                if action == "undo":
+                                    confined = _resolve_confined_file(ws_dir, rel)
+                                    if bool(f_copy.get("existed")):
+                                        confined.parent.mkdir(
+                                            parents=True, exist_ok=True
+                                        )
+                                        confined.write_text(
+                                            str(f_copy.get("original_content") or ""),
+                                            encoding="utf-8",
+                                        )
+                                    elif confined.is_file():
+                                        confined.unlink()
+                                    f_copy["status"] = "undone"
+                                else:
+                                    f_copy["status"] = "kept"
+                            new_files.append(f_copy)
+                        new_seg["files"] = new_files
+                        statuses = {
+                            str(f.get("status") or "pending") for f in new_files
+                        }
+                        if "pending" in statuses:
+                            new_seg["status"] = "pending"
+                        elif statuses == {"kept"}:
+                            new_seg["status"] = "kept"
+                        elif statuses == {"undone"}:
+                            new_seg["status"] = "undone"
+                        else:
+                            new_seg["status"] = "resolved"
+                        matched_seg = new_seg
+                        updated_segments.append(new_seg)
+                    else:
+                        updated_segments.append(seg)
+                if matched_seg is not None:
+                    await db.update_chat_message(msg.id, segments=updated_segments)
+                    return {
+                        "ok": True,
+                        "action": action,
+                        "review_id": review_id,
+                        "status": matched_seg["status"],
+                        "files": [
+                            {"path": f.get("path"), "status": f.get("status")}
+                            for f in matched_seg.get("files") or []
+                        ],
+                    }
+        raise HTTPException(status_code=404, detail="Review not found.")
 
     @router.get("/api/workspaces/{workspace_id}/files")
     async def api_workspace_files(workspace_id: int) -> dict[str, Any]:

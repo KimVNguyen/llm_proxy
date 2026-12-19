@@ -110,12 +110,18 @@
           <span id="workspace-dirty-indicator" class="workspace-dirty-indicator" title="Unsaved changes" hidden>&#9679;</span>
         </div>
         <div class="workspace-editor-actions">
+          <div id="workspace-diff-actions" class="workspace-diff-actions" hidden>
+            <button type="button" id="workspace-diff-keep-btn" class="btn btn-primary btn-sm copilot-keep-btn">Keep</button>
+            <button type="button" id="workspace-diff-undo-btn" class="btn btn-secondary btn-sm copilot-undo-btn">Undo</button>
+            <button type="button" id="workspace-diff-close-btn" class="btn btn-ghost btn-sm">Close Diff</button>
+          </div>
           <span class="workspace-shortcut-hint">Ctrl+S</span>
           <button type="button" id="workspace-save-file-btn" class="btn btn-primary btn-sm" disabled>Save File</button>
         </div>
       </div>
       <div class="workspace-editor-wrap">
         <div id="workspace-monaco-host" class="workspace-monaco-host" hidden></div>
+        <div id="workspace-monaco-diff-host" class="workspace-monaco-host" hidden></div>
         <pre id="workspace-editor-gutter" class="workspace-editor-gutter" aria-hidden="true">1</pre>
         <textarea id="workspace-file-editor"
                   class="workspace-file-editor"
@@ -213,6 +219,16 @@
         {% if agent_allow_terminal %}
           <input type="hidden" name="builtin_tools" value="terminal">
         {% endif %}
+        <div id="copilot-review-tray" class="copilot-review-tray" hidden aria-label="Pending workspace edits">
+          <div class="copilot-review-tray-header">
+            <span id="copilot-review-summary" class="copilot-review-summary"></span>
+            <div class="copilot-review-tray-actions">
+              <button type="button" id="copilot-tray-keep-btn" class="btn btn-primary btn-sm copilot-keep-btn">Keep</button>
+              <button type="button" id="copilot-tray-undo-btn" class="btn btn-secondary btn-sm copilot-undo-btn">Undo</button>
+            </div>
+          </div>
+          <div id="copilot-review-files" class="copilot-review-files"></div>
+        </div>
         <div class="chat-composer-pill chat-composer-card">
           <textarea id="chat_input"
                     name="message"

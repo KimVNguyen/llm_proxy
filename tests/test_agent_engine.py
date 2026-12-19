@@ -85,6 +85,29 @@ def test_plan_state_updates_and_filters_tools_by_mode() -> None:
     assert len(build_tools) == 5
 
 
+def test_stream_repetition_detector_catches_phrase_loops_without_false_positives() -> None:
+    """StreamRepetitionDetector aborts degenerate phrase loops while ignoring markdown dividers and normal prose."""
+    from llm_proxy.ui.agent_engine import StreamRepetitionDetector
+
+    # Normal prose and markdown dividers must not trigger
+    det = StreamRepetitionDetector()
+    assert det.feed("Here is a normal paragraph explaining how the proxy works.\n\n") is False
+    assert det.feed("-" * 160 + "\n") is False
+    assert det.feed("=" * 160 + "\n") is False
+    assert det.feed("    " * 50 + "\n") is False
+
+    # Degenerate phrase loop (like Gemma-4 E4B phrase-locking) must trigger
+    det2 = StreamRepetitionDetector()
+    phrase = ", Sir, please, Sir, fill me up, Sir, "
+    triggered = False
+    for _ in range(10):
+        if det2.feed(phrase):
+            triggered = True
+            break
+    assert triggered is True
+
+
+
 @pytest.mark.asyncio
 async def test_workspace_lock_registry_serializes_concurrent_runs() -> None:
     """S3.7: WorkspaceLockRegistry prevents two runs from mutating the same workspace concurrently."""

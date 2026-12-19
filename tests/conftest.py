@@ -436,7 +436,7 @@ class FakeDatabase:
         status: str = "completed",
         model: str = "",
         node_name: str = "",
-        segments: list[dict[str, str]] | None = None,
+        segments: list[dict[str, Any]] | None = None,
     ) -> ChatMessage:
         now = self.now_fn()
         msg_id = self._next_msg_id
@@ -476,7 +476,7 @@ class FakeDatabase:
         status: str | None = None,
         model: str | None = None,
         node_name: str | None = None,
-        segments: list[dict[str, str]] | None = None,
+        segments: list[dict[str, Any]] | None = None,
         metrics_text: str | None = None,
     ) -> ChatMessage | None:
         for conv_id, msgs in self.chat_messages.items():

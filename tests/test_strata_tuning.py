@@ -277,3 +277,56 @@ async def test_compaction_offload_falls_back_when_unset_or_offline() -> None:
     )
     assert url == fallback.target_url
     assert model == "qwen4-35b"
+
+
+@pytest.mark.asyncio
+async def test_build_api_messages_enforces_strict_role_alternation_after_stopped_turns() -> None:
+    """Regression for chat id 97: stopped/failed assistant turns must not leave consecutive user turns."""
+    from llm_proxy.db import NodeSelector
+    from llm_proxy.ui.chat_runner import ChatTurnRunner
+    from llm_proxy.ui.chat_service import ChatStreamManager
+    from tests.conftest import FakeDatabase, FakePowerManager
+
+    db = FakeDatabase()
+    conv = await db.create_conversation(title="Chat 97", model="gemma-4-e2b-it")
+    await db.add_chat_message(conv.id, role="user", content="Prompt 1", status="completed")
+    await db.add_chat_message(conv.id, role="assistant", content="Reply 1", status="completed")
+    await db.add_chat_message(conv.id, role="user", content="Prompt 2", status="completed")
+    await db.add_chat_message(conv.id, role="assistant", content="Partial...", status="stopped")
+    await db.add_chat_message(conv.id, role="user", content="Prompt 2", status="completed")
+    await db.add_chat_message(conv.id, role="assistant", content="Upstream HTTP 400", status="failed")
+    await db.add_chat_message(conv.id, role="user", content="Prompt 2 tweaked", status="completed")
+    pending = await db.add_chat_message(conv.id, role="assistant", content="", status="streaming")
+
+    settings = Settings(_env_file=None)
+    runner = ChatTurnRunner(
+        db=db,
+        power_manager=FakePowerManager(db),
+        selector=NodeSelector(db),
+        settings=settings,
+        chat_manager=ChatStreamManager(),
+        app_state=type("S", (), {})(),
+        http_client=None,
+    )
+    msgs, _ = await runner._build_api_messages(
+        conv_id=conv.id,
+        assistant_id=pending.id,
+        system_prompt="Be helpful.",
+        conv_summary="Prior summary.",
+        chosen_model="gemma-4-e2b-it",
+        instance=None,
+        client=None,  # type: ignore[arg-type]
+        job=None,  # type: ignore[arg-type]
+        target=None,  # type: ignore[arg-type]
+        headers={},
+        conv_summary_through=0,
+    )
+
+    roles = [m["role"] for m in msgs]
+    assert roles == ["system", "system", "user", "assistant", "user"], f"Unexpected roles: {roles}"
+    assert msgs[0]["content"] == "Be helpful."
+    assert "Prior summary." in msgs[1]["content"]
+    assert "Prompt 2" in msgs[4]["content"]
+    assert "Prompt 2 tweaked" in msgs[4]["content"]
+    assert msgs[4]["content"].count("Prompt 2") == 2  # Prompt 2 + Prompt 2 tweaked, duplicate deduped!
+
