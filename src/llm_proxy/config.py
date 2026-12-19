@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     agent_workspace_root: str = ""
     agent_allow_terminal: bool = False
     agent_require_tool_approval: bool = True
+    agent_command_guard_enabled: bool = True
+    agent_command_guard_node: str = "bosgame"
+    agent_command_guard_model: str = ""
     agent_command_timeout_seconds: float = 30.0
     upstream_read_timeout_seconds: float = 600.0
     agent_max_tool_rounds: int = 50

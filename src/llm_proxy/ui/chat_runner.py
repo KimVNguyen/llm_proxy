@@ -32,7 +32,11 @@ from llm_proxy.notebooks_rag import (
 )
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 from llm_proxy.routes.openai_proxy import SSEStreamAccumulator
-from llm_proxy.ui.agent_engine import AgentLoopGuard, PlanState
+from llm_proxy.ui.agent_engine import (
+    AgentLoopGuard,
+    PlanState,
+    StreamRepetitionDetector,
+)
 from llm_proxy.ui.builtin_tools import (
     build_openai_builtin_tools,
     parse_optional_bool,
@@ -631,20 +635,18 @@ class ChatTurnRunner:
                             tuple[str, str], tuple[str, bool, dict[str, Any] | None]
                         ] = round_previews,
                     ) -> tuple[bool, str]:
-                        if (
-                            tool_name == "run_command"
-                            and workspace_id is not None
-                            and hasattr(self.db, "get_workspace")
-                        ):
-                            ws_rec = await self.db.get_workspace(workspace_id)  # type: ignore[attr-defined]
-                            if ws_rec is not None:
-                                from llm_proxy.ui.policy_engine import (
-                                    is_command_whitelisted,
-                                )
-
-                                cmd = str(args.get("command") or "")
-                                if is_command_whitelisted(cmd, ws_rec.command_whitelist):
-                                    return True, ""
+                        if tool_name == "run_command":
+                            return await self._evaluate_command_gate(
+                                job=job,
+                                node=node,
+                                assistant_msg=assistant_msg,
+                                args=args,
+                                notebook_id=notebook_id,
+                                workspace_id=workspace_id,
+                                workspace_root=effective_ws_root,
+                                http_client=client,
+                                flush_partial=_flush_partial,
+                            )
                         cached = _previews.pop(_cache_key(tool_name, args), None)
                         cached_preview = (
                             (cached[0], cached[1]) if cached is not None else None
@@ -1161,6 +1163,87 @@ class ChatTurnRunner:
             is_diff,
         )
 
+    async def _evaluate_command_gate(
+        self,
+        *,
+        job: ChatStreamJob,
+        node: NodeRecord,
+        assistant_msg: ChatMessage,
+        args: dict[str, Any],
+        notebook_id: int | None,
+        workspace_id: int | None,
+        workspace_root: str | None,
+        http_client: httpx.AsyncClient,
+        flush_partial: Callable[..., Awaitable[None]],
+    ) -> tuple[bool, str]:
+        """Gate ``run_command`` via static destructive check, project whitelist, and Bosgame guard."""
+        from llm_proxy.ui.command_guard import evaluate_command_safety
+        from llm_proxy.ui.policy_engine import (
+            classify_command_risk,
+            is_command_whitelisted,
+        )
+
+        cmd = str(args.get("command") or "")
+        if classify_command_risk(cmd) == "destructive":
+            return await self._request_tool_approval(
+                job=job,
+                node=node,
+                assistant_msg=assistant_msg,
+                tool_name="run_command",
+                args=args,
+                notebook_id=notebook_id,
+                workspace_id=workspace_id,
+                workspace_root=workspace_root,
+                flush_partial=flush_partial,
+                guard_reason="Blocked by static destructive-command policy.",
+            )
+
+        if workspace_id is not None and hasattr(self.db, "get_workspace"):
+            ws_rec = await self.db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+            if ws_rec is not None and is_command_whitelisted(
+                cmd, ws_rec.command_whitelist
+            ):
+                return True, ""
+
+        guard_reason = ""
+        if self.settings.agent_command_guard_enabled:
+            guard_node = (
+                self.settings.agent_command_guard_node or "bosgame"
+            ).strip()
+            self.chat_manager.publish(
+                job,
+                "status",
+                {
+                    "text": f"Checking command safety on {guard_node}…",
+                    "node_name": node.node_name,
+                    "state": "tool",
+                },
+            )
+            verdict = await evaluate_command_safety(
+                command=cmd,
+                workspace_root=workspace_root,
+                db=self.db,
+                power_manager=self.power_manager,
+                settings=self.settings,
+                http_client=http_client,
+            )
+            if not verdict.dangerous:
+                return True, ""
+            guard_reason = verdict.reason
+
+        return await self._request_tool_approval(
+            job=job,
+            node=node,
+            assistant_msg=assistant_msg,
+            tool_name="run_command",
+            args=args,
+            notebook_id=notebook_id,
+            workspace_id=workspace_id,
+            workspace_root=workspace_root,
+            flush_partial=flush_partial,
+            guard_reason=guard_reason,
+        )
+
     async def _request_tool_approval(
         self,
         *,
@@ -1175,6 +1258,7 @@ class ChatTurnRunner:
         flush_partial: Callable[..., Awaitable[None]],
         prepared_preview: tuple[str, bool] | None = None,
         prepared_diff_meta: dict[str, Any] | None = None,
+        guard_reason: str = "",
     ) -> tuple[bool, str]:
         """Emit an approval card, persist its state in segments, and wait for user decision/feedback."""
         entry = self.chat_manager.create_approval(
@@ -1192,6 +1276,8 @@ class ChatTurnRunner:
                 notebook_id=notebook_id,
                 workspace_root=workspace_root,
             )
+        if tool_name == "run_command" and guard_reason:
+            preview = f"[Bosgame Gate: {guard_reason}]\n{preview}"
         approval_seg: dict[str, str] = {
             "type": "approval",
             "approval_id": entry.approval_id,
@@ -1303,12 +1389,15 @@ class ChatTurnRunner:
         round_timings: dict[str, Any] | None = None
         round_usage: dict[str, Any] | None = None
         think_splitter = ThinkTagSplitter()
+        content_rep = StreamRepetitionDetector()
+        reason_rep = StreamRepetitionDetector()
+        repetition_triggered = False
 
-        async def _process_sse_line(line: str) -> None:
+        async def _process_sse_line(line: str) -> bool:
             nonlocal first_token_at, round_timings, round_usage
             evt = parse_sse_data_line(line)
             if evt is None:
-                return
+                return False
             acc.feed_event(evt)
             if isinstance(evt.get("timings"), dict):
                 round_timings = evt["timings"]
@@ -1316,13 +1405,14 @@ class ChatTurnRunner:
                 round_usage = evt["usage"]
             choices = evt.get("choices")
             if not isinstance(choices, list) or not choices:
-                return
+                return False
             delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
             if not isinstance(delta, dict):
-                return
+                return False
             text_piece = delta.get("content")
             reason_piece = delta.get("reasoning_content")
             out_delta: dict[str, str] = {}
+            loop_hit = False
             if isinstance(text_piece, str) and text_piece:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
@@ -1330,14 +1420,20 @@ class ChatTurnRunner:
                 if clean_text:
                     content_parts.append(clean_text)
                     out_delta["content"] = clean_text
+                    if content_rep.feed(clean_text):
+                        loop_hit = True
                 if inline_reason:
                     reasoning_parts.append(inline_reason)
                     out_delta["reasoning"] = out_delta.get("reasoning", "") + inline_reason
+                    if reason_rep.feed(inline_reason):
+                        loop_hit = True
             if isinstance(reason_piece, str) and reason_piece:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
                 reasoning_parts.append(reason_piece)
                 out_delta["reasoning"] = out_delta.get("reasoning", "") + reason_piece
+                if reason_rep.feed(reason_piece):
+                    loop_hit = True
             if tool_acc is not None and "tool_calls" in delta:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
@@ -1345,6 +1441,7 @@ class ChatTurnRunner:
             if out_delta:
                 self.chat_manager.publish(job, "delta", out_delta)
                 await flush_partial()
+            return loop_hit
 
         async with client.stream(
             "POST",
@@ -1388,21 +1485,32 @@ class ChatTurnRunner:
                 line_buf += decoder.decode(chunk, final=False)
                 while "\n" in line_buf:
                     line, line_buf = line_buf.split("\n", 1)
-                    await _process_sse_line(line)
-            line_buf += decoder.decode(b"", final=True)
-            if line_buf.strip():
-                await _process_sse_line(line_buf)
-            tail_content, tail_reason = think_splitter.flush()
-            if tail_content or tail_reason:
-                tail_delta: dict[str, str] = {}
-                if tail_content:
-                    content_parts.append(tail_content)
-                    tail_delta["content"] = tail_content
-                if tail_reason:
-                    reasoning_parts.append(tail_reason)
-                    tail_delta["reasoning"] = tail_reason
-                self.chat_manager.publish(job, "delta", tail_delta)
-                await flush_partial()
+                    if await _process_sse_line(line):
+                        repetition_triggered = True
+                        break
+                if repetition_triggered:
+                    break
+            if not repetition_triggered:
+                line_buf += decoder.decode(b"", final=True)
+                if line_buf.strip() and await _process_sse_line(line_buf):
+                    repetition_triggered = True
+            if repetition_triggered:
+                notice = "\n\n[Stopped: repetition loop detected]"
+                content_parts.append(notice)
+                self.chat_manager.publish(job, "delta", {"content": notice})
+                await flush_partial(force=True)
+            else:
+                tail_content, tail_reason = think_splitter.flush()
+                if tail_content or tail_reason:
+                    tail_delta: dict[str, str] = {}
+                    if tail_content:
+                        content_parts.append(tail_content)
+                        tail_delta["content"] = tail_content
+                    if tail_reason:
+                        reasoning_parts.append(tail_reason)
+                        tail_delta["reasoning"] = tail_reason
+                    self.chat_manager.publish(job, "delta", tail_delta)
+                    await flush_partial()
             if perf_out is not None:
                 round_end = time.monotonic()
                 ttft_ms = (
