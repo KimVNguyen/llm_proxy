@@ -33,7 +33,17 @@
           </div>
         </div>
       {% elif seg.type == 'copilot_review' %}
-        <div class="chat-approval-card chat-approval-card-compact" data-review-id="{{ seg.review_id or '' }}">
+        {% set rev_ns = namespace(has_pending=false) %}
+        {% if seg.files %}
+          {% for f in seg.files %}
+            {% if f.status != 'kept' and f.status != 'undone' %}
+              {% set rev_ns.has_pending = true %}
+            {% endif %}
+          {% endfor %}
+        {% endif %}
+        <div class="chat-approval-card chat-approval-card-compact"
+             data-review-id="{{ seg.review_id or '' }}"
+             {% if rev_ns.has_pending %}data-review-payload="{{ seg | tojson | forceescape }}"{% endif %}>
           <div class="chat-approval-title">
             Edited {{ (seg.files | length) if seg.files else 0 }} file{{ 's' if (seg.files | length) != 1 else '' }}
           </div>

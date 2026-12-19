@@ -521,7 +521,7 @@
     if (!files.length) return;
     if (reviewId) {
       var existing = wrap.querySelector('[data-review-id="' + reviewId.replace(/"/g, "") + '"]');
-      if (existing) return;
+      if (existing && !(ctx && ctx.replaceEl === existing)) return;
     }
 
     var mount = (ctx && ctx.mountPath ? String(ctx.mountPath) : "/ui").replace(/\/$/, "");
@@ -729,10 +729,34 @@
     if (firstPending && typeof UI.openWorkspaceReviewDiff === "function") {
       UI.openWorkspaceReviewDiff(firstPending);
     }
-    wrap.appendChild(card);
+    if (ctx && ctx.replaceEl && ctx.replaceEl.parentElement === wrap) {
+      wrap.replaceChild(card, ctx.replaceEl);
+    } else {
+      wrap.appendChild(card);
+    }
     if (ctx && typeof ctx.onAfterDomUpdate === "function") {
       ctx.onAfterDomUpdate();
     }
+  }
+
+  function hydrateWorkspaceReviewCards(mountPath) {
+    var cards = document.querySelectorAll(".chat-approval-card[data-review-payload]");
+    if (!cards.length) return;
+    cards.forEach(function (card) {
+      var raw = card.dataset.reviewPayload || "";
+      if (!raw || !card.parentElement) return;
+      try {
+        var payload = JSON.parse(raw);
+        card.removeAttribute("data-review-payload");
+        renderCopilotReviewCard(
+          { wrap: card.parentElement },
+          payload,
+          { mountPath: mountPath || "/ui", replaceEl: card }
+        );
+      } catch (_err) {
+        // Ignore malformed serialized review payloads.
+      }
+    });
   }
 
   function getPendingWorkspaceDiff(filePath) {
@@ -757,6 +781,7 @@
   UI.appendContent = appendContent;
   UI.renderApprovalCard = renderApprovalCard;
   UI.renderCopilotReviewCard = renderCopilotReviewCard;
+  UI.hydrateWorkspaceReviewCards = hydrateWorkspaceReviewCards;
   UI.getPendingWorkspaceDiff = getPendingWorkspaceDiff;
   UI.clearWorkspaceReviewTray = clearWorkspaceReviewTray;
   UI.appendMetrics = appendMetrics;

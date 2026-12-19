@@ -1042,6 +1042,9 @@
 
     updateLineNumbers();
     mountMonacoIfAvailable();
+    if (typeof UI.hydrateWorkspaceReviewCards === "function") {
+      UI.hydrateWorkspaceReviewCards(mount);
+    }
     setDrawerTab("terminal");
     if (selector) {
       selector.addEventListener("change", () => {

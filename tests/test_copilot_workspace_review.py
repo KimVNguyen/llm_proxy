@@ -171,6 +171,12 @@ async def test_workspace_review_keep_and_undo_endpoints(tmp_path: Path) -> None:
     client = TestClient(app)
     csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
 
+    # Reloading workspace partial must include data-review-payload for pending reviews
+    page_resp = client.get(f"/ui/partials/workspace?workspace_id={ws.id}")
+    assert page_resp.status_code == 200
+    assert 'data-review-id="rev123"' in page_resp.text
+    assert "data-review-payload=" in page_resp.text
+
     # Keep only main.py
     keep_resp = client.post(
         f"/ui/api/workspaces/{ws.id}/review/{review_id}/keep",
