@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import re
 import secrets
@@ -30,11 +31,58 @@ from llm_proxy.protocols import DatabaseProtocol
 from llm_proxy.sandbox.daemon import _SKIP_DIRS, MAX_FILE_BYTES
 from llm_proxy.sandbox.git_checkpoints import (
     create_checkpoint,
+    delete_checkpoint,
     list_checkpoints,
     restore_checkpoint,
 )
 from llm_proxy.sandbox.lsp_bridge import collect_diagnostics
 from llm_proxy.sandbox.pty_manager import PtySessionManager
+
+logger = logging.getLogger(__name__)
+
+
+async def cleanup_conversation_checkpoints(
+    db: DatabaseProtocol,
+    conversation_id: int,
+) -> int:
+    """Delete workspace checkpoints referenced by a conversation before deleting it."""
+    if not hasattr(db, "list_chat_messages") or not hasattr(db, "get_workspace"):
+        return 0
+    messages = await db.list_chat_messages(conversation_id)
+    refs_by_ws: dict[int, set[str]] = {}
+    for msg in messages:
+        for seg in msg.segments or []:
+            if not isinstance(seg, dict) or seg.get("type") != "checkpoint":
+                continue
+            ref = str(seg.get("ref") or "").strip()
+            ws_raw = seg.get("workspace_id")
+            if not ref or ws_raw is None:
+                continue
+            try:
+                ws_id = int(ws_raw)
+            except (TypeError, ValueError):
+                continue
+            refs_by_ws.setdefault(ws_id, set()).add(ref)
+    if not refs_by_ws:
+        return 0
+    deleted = 0
+    for ws_id, refs in refs_by_ws.items():
+        ws = await db.get_workspace(ws_id)  # type: ignore[attr-defined]
+        if ws is None or not getattr(ws, "root_path", ""):
+            continue
+        root = Path(ws.root_path)
+        for ref in refs:
+            try:
+                if await asyncio.to_thread(delete_checkpoint, root, ref):
+                    deleted += 1
+            except (OSError, RuntimeError):
+                logger.warning(
+                    "Failed deleting checkpoint %s in workspace %s",
+                    ref,
+                    ws_id,
+                    exc_info=True,
+                )
+    return deleted
 
 
 @dataclass
@@ -355,6 +403,7 @@ def register_workspace_routes(
             raise HTTPException(status_code=404, detail="Workspace not found.")
         conv = await db.get_conversation(conversation_id)
         if conv is not None and conv.workspace_id == workspace_id:
+            await cleanup_conversation_checkpoints(db, conversation_id)
             await db.delete_conversation(conversation_id)
         if templates is None:
             return HTMLResponse('<section id="workspace-ide-panel"></section>')

@@ -12,7 +12,8 @@
         ("requests", "Request Log"),
         ("batch", "Batch Queue"),
         ("queues", "Processing Queues"),
-        ("mcp", "MCP Tools")
+        ("mcp", "MCP Tools"),
+        ("whitelist", "Command Whitelist")
       ] %}
         <a href="{{ mount_path }}/?tab=settings&amp;section={{ sec_id }}"
            class="settings-tab-link {% if cur_section == sec_id %}active{% endif %}"
@@ -34,6 +35,35 @@
         {% include "_queues_panel.html" %}
       {% elif cur_section == "mcp" %}
         {% include "_mcp_panel.html" %}
+      {% elif cur_section == "whitelist" %}
+        <section id="settings-whitelist-panel"
+                 class="card stack"
+                 data-mount-path="{{ mount_path }}"
+                 aria-label="Command Whitelist Settings">
+          <div class="section-header">
+            <h2>Command Whitelist</h2>
+          </div>
+          <p class="muted">Pre-approved commands and glob patterns per workspace. Matching non-destructive commands run without prompting.</p>
+          {% if workspaces %}
+            <div class="workspace-field">
+              <label for="settings-whitelist-workspace">Workspace</label>
+              <select id="settings-whitelist-workspace" class="model-select">
+                {% for ws in workspaces %}
+                  <option value="{{ ws.id }}">{{ ws.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <form id="settings-whitelist-form" class="workspace-whitelist-form">
+              <label class="sr-only" for="settings-whitelist-input">Whitelist command pattern</label>
+              <input id="settings-whitelist-input" type="text" maxlength="200" placeholder="Add allowed command or glob (e.g. pytest, uv run pytest*, ruff check*)…" autocomplete="off" />
+              <button type="submit" class="btn btn-primary btn-sm">Add</button>
+            </form>
+            <div id="settings-whitelist-error" class="alert alert-error" role="alert" hidden></div>
+            <ul id="settings-whitelist-list" class="workspace-whitelist-list" aria-label="Whitelisted commands"></ul>
+          {% else %}
+            <p class="muted">Create a workspace first to manage its command whitelist.</p>
+          {% endif %}
+        </section>
       {% else %}
         <section id="settings-general-panel" class="card stack" aria-label="General Settings">
           <h2>General</h2>

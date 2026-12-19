@@ -5462,3 +5462,18 @@ body.workspace-resizing {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.chat-checkpoint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  margin: 6px 0;
+  border-radius: 6px;
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.35);
+  font-size: 0.78rem;
+}
+.chat-checkpoint-label {
+  color: var(--muted);
+}

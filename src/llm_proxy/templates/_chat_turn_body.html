@@ -73,6 +73,16 @@
             </div>
           {% endif %}
         </details>
+      {% elif seg.type == 'checkpoint' %}
+        <div class="chat-checkpoint-row" data-checkpoint-ref="{{ seg.ref or '' }}" data-workspace-id="{{ seg.workspace_id or '' }}">
+          <span class="chat-checkpoint-label">Checkpoint saved</span>
+          {% if seg.ref and seg.workspace_id %}
+            <button type="button"
+                    class="btn btn-ghost btn-xs copilot-checkpoint-restore-btn"
+                    data-checkpoint-ref="{{ seg.ref }}"
+                    data-workspace-id="{{ seg.workspace_id }}">Restore Checkpoint</button>
+          {% endif %}
+        </div>
       {% elif seg.type == 'metrics' and seg.text %}
         <div class="chat-turn-metrics">{{ seg.text }}</div>
       {% endif %}

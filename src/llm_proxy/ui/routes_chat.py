@@ -244,6 +244,9 @@ def register_chat_routes(
         request: Request,
         conversation_id: int,
     ) -> HTMLResponse:
+        from llm_proxy.ui.routes_workspaces import cleanup_conversation_checkpoints
+
+        await cleanup_conversation_checkpoints(db, conversation_id)
         await db.delete_conversation(conversation_id)
         ctx = await build_chat_context(
             db,

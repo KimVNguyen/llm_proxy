@@ -139,7 +139,7 @@ def mount_ui(
     async def ui_root_redirect() -> RedirectResponse:
         return RedirectResponse(url=f"{mount_path}/", status_code=307)
 
-    _SETTINGS_SECTIONS = {"general", "nodes", "requests", "batch", "queues", "mcp"}
+    _SETTINGS_SECTIONS = {"general", "nodes", "requests", "batch", "queues", "mcp", "whitelist"}
 
     async def _load_settings_context(section: str) -> dict[str, Any]:
         resolved = section if section in _SETTINGS_SECTIONS else "general"
@@ -174,6 +174,10 @@ def mount_ui(
             ctx.update(await build_queues_context(db, mount_path=mount_path))
         elif resolved == "mcp":
             ctx.update(await build_mcp_context(db, settings, mount_path=mount_path))
+        elif resolved == "whitelist":
+            ctx["workspaces"] = (
+                await db.list_workspaces() if hasattr(db, "list_workspaces") else []
+            )
         return ctx
 
     @router.get("", response_class=HTMLResponse)

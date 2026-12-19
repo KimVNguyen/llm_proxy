@@ -34,7 +34,6 @@
     </div>
     <div class="chat-topbar-actions workspace-topbar-actions">
       <button type="button" id="workspace-new-btn" class="btn btn-secondary btn-sm" aria-expanded="{{ 'true' if (not workspaces or show_create_form) else 'false' }}" aria-controls="workspace-create-form">+ Workspace</button>
-      <button type="button" id="workspace-checkpoint-btn" class="btn btn-secondary btn-sm">Checkpoint</button>
       <button type="button" id="workspace-diagnostics-btn" class="btn btn-secondary btn-sm">Diagnostics</button>
       <button type="button" id="workspace-terminal-connect-btn" class="btn btn-primary btn-sm">Terminal</button>
       <button type="button" id="workspace-drawer-toggle-btn" class="btn btn-secondary btn-sm active" aria-expanded="true" aria-controls="workspace-drawer" title="Show or hide bottom terminal panel">Hide Terminal</button>
@@ -148,8 +147,6 @@
           <div class="segmented-nav workspace-drawer-tabs" role="tablist">
             <button type="button" role="tab" id="ws-tab-terminal" data-drawer-tab="terminal" aria-selected="true" class="segmented-btn active">Terminal</button>
             <button type="button" role="tab" id="ws-tab-problems" data-drawer-tab="problems" aria-selected="false" class="segmented-btn">Problems</button>
-            <button type="button" role="tab" id="ws-tab-checkpoints" data-drawer-tab="checkpoints" aria-selected="false" class="segmented-btn">Checkpoints</button>
-            <button type="button" role="tab" id="ws-tab-whitelist" data-drawer-tab="whitelist" aria-selected="false" class="segmented-btn">Whitelist</button>
           </div>
           <div class="workspace-drawer-header-actions">
             <button type="button" id="workspace-drawer-clear-btn" class="btn btn-secondary btn-sm">Clear</button>
@@ -157,14 +154,6 @@
           </div>
         </div>
         <pre id="workspace-drawer-output" class="workspace-drawer-output" role="region" aria-live="polite"></pre>
-        <div id="workspace-whitelist-pane" class="workspace-whitelist-pane" hidden>
-          <form id="workspace-whitelist-form" class="workspace-whitelist-form">
-            <label class="sr-only" for="workspace-whitelist-input">Whitelist command pattern</label>
-            <input id="workspace-whitelist-input" type="text" maxlength="200" placeholder="Add allowed command or glob (e.g. pytest, uv run pytest*, ruff check*)…" autocomplete="off" />
-            <button type="submit" class="btn btn-primary btn-sm">Add</button>
-          </form>
-          <ul id="workspace-whitelist-list" class="workspace-whitelist-list" aria-label="Whitelisted commands"></ul>
-        </div>
         <form id="workspace-terminal-form" class="workspace-terminal-form">
           <span class="workspace-terminal-prompt" aria-hidden="true">$</span>
           <label class="sr-only" for="workspace-terminal-input">Terminal command</label>

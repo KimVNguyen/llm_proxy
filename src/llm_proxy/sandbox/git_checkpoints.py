@@ -203,3 +203,32 @@ def prune_checkpoints(root: Path, *, keep_last: int = 50) -> int:
                 shutil.rmtree(snap_dir)
                 deleted += 1
     return deleted
+
+
+def delete_checkpoint(root: Path, ref: str) -> bool:
+    """Delete a specific Git shadow ref or snapshot directory."""
+    resolved = root.resolve()
+    if ref.startswith(_SHADOW_PREFIX):
+        if not _is_git_repo(resolved):
+            return False
+        try:
+            _run_git(resolved, ["show-ref", "--verify", "--quiet", ref])
+            _run_git(resolved, ["update-ref", "-d", ref])
+            return True
+        except subprocess.CalledProcessError:
+            return False
+    if ref.startswith("snapshot:"):
+        snap_id = ref.removeprefix("snapshot:")
+        if not snap_id or "/" in snap_id or ".." in snap_id:
+            return False
+        snap_dir = (resolved / _SNAPSHOT_DIR / snap_id).resolve()
+        base_dir = (resolved / _SNAPSHOT_DIR).resolve()
+        try:
+            snap_dir.relative_to(base_dir)
+        except ValueError:
+            return False
+        if snap_dir.is_dir():
+            shutil.rmtree(snap_dir)
+            return True
+        return False
+    return False

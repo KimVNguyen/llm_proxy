@@ -785,12 +785,88 @@
     renderCopilotReviewTray();
   }
 
+  function renderCheckpointCard(assistantTurn, payload, ctx) {
+    var wrap = assistantTurn && (assistantTurn.wrap || (assistantTurn.prose && assistantTurn.prose.parentElement));
+    if (!wrap || !payload) return;
+    var cpRef = String(payload.ref || "");
+    var wsId = payload.workspace_id;
+    if (cpRef) {
+      var existing = wrap.querySelector('.chat-checkpoint-row[data-checkpoint-ref="' + cpRef.replace(/"/g, "") + '"]');
+      if (existing) existing.remove();
+    }
+    var row = document.createElement("div");
+    row.className = "chat-checkpoint-row";
+    if (cpRef) row.setAttribute("data-checkpoint-ref", cpRef);
+    if (wsId !== undefined && wsId !== null) row.setAttribute("data-workspace-id", String(wsId));
+
+    var label = document.createElement("span");
+    label.className = "chat-checkpoint-label";
+    label.textContent = "Checkpoint saved";
+    row.appendChild(label);
+
+    if (cpRef && wsId !== undefined && wsId !== null && wsId !== "") {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost btn-xs copilot-checkpoint-restore-btn";
+      btn.setAttribute("data-checkpoint-ref", cpRef);
+      btn.setAttribute("data-workspace-id", String(wsId));
+      btn.textContent = "Restore Checkpoint";
+      row.appendChild(btn);
+    }
+
+    wrap.appendChild(row);
+    if (ctx && typeof ctx.onAfterDomUpdate === "function") {
+      ctx.onAfterDomUpdate();
+    }
+  }
+
+  document.addEventListener("click", async function (evt) {
+    var target = evt.target;
+    if (!(target instanceof Element)) return;
+    var btn = target.closest(".copilot-checkpoint-restore-btn");
+    if (!btn || btn.disabled) return;
+    var ref = btn.getAttribute("data-checkpoint-ref") || "";
+    var wid = btn.getAttribute("data-workspace-id") || "";
+    if (!ref || !wid) return;
+
+    var baseMount = ((document.body && document.body.dataset.mountPath) || "/ui").replace(/\/$/, "");
+    btn.disabled = true;
+    var prevText = btn.textContent;
+    btn.textContent = "Restoring…";
+    try {
+      var resp = await fetch(
+        baseMount + "/api/workspaces/" + encodeURIComponent(wid) + "/checkpoints/restore",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" },
+          body: JSON.stringify({ ref: ref }),
+        }
+      );
+      if (!resp.ok) {
+        btn.disabled = false;
+        btn.textContent = prevText || "Restore Checkpoint";
+        return;
+      }
+      var row = btn.closest(".chat-checkpoint-row");
+      var badge = document.createElement("span");
+      badge.className = "badge badge-healthy";
+      badge.textContent = "Restored";
+      btn.replaceWith(badge);
+      if (row) row.classList.add("is-restored");
+      window.dispatchEvent(new CustomEvent("llm-proxy:workspace-files-changed"));
+    } catch (_err) {
+      btn.disabled = false;
+      btn.textContent = prevText || "Restore Checkpoint";
+    }
+  });
+
   UI.createThinkingBlock = createThinkingBlock;
   UI.createProseBlock = createProseBlock;
   UI.appendReasoning = appendReasoning;
   UI.appendContent = appendContent;
   UI.renderApprovalCard = renderApprovalCard;
   UI.renderCopilotReviewCard = renderCopilotReviewCard;
+  UI.renderCheckpointCard = renderCheckpointCard;
   UI.hydrateWorkspaceReviewCards = hydrateWorkspaceReviewCards;
   UI.getPendingWorkspaceDiff = getPendingWorkspaceDiff;
   UI.clearWorkspaceReviewTray = clearWorkspaceReviewTray;

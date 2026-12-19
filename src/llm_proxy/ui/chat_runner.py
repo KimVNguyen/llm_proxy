@@ -33,6 +33,7 @@ from llm_proxy.notebooks_rag import (
 )
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 from llm_proxy.routes.openai_proxy import SSEStreamAccumulator
+from llm_proxy.sandbox.git_checkpoints import create_checkpoint
 from llm_proxy.ui.agent_engine import (
     AgentLoopGuard,
     PlanState,
@@ -155,6 +156,11 @@ __all__ = [
     "_format_turn_metrics",
     "_parse_exceeded_context_size",
 ]
+
+
+_MUTATING_WORKSPACE_TOOLS = frozenset(
+    {"write_file", "patch_file", "delete_file", "move_file", "run_command"}
+)
 
 
 class ChatTurnRunner:
@@ -426,6 +432,7 @@ class ChatTurnRunner:
                                 )
 
                             touched_files: dict[str, dict[str, Any]] = {}
+                            turn_checkpoint_created = False
                             while True:
                                 tool_acc = (
                                     ToolCallAccumulator() if openai_tools else None
@@ -681,6 +688,35 @@ class ChatTurnRunner:
                         )
 
                     async def _on_tool_start(tool_name: str) -> None:
+                        nonlocal turn_checkpoint_created
+                        if (
+                            not turn_checkpoint_created
+                            and tool_name in _MUTATING_WORKSPACE_TOOLS
+                            and workspace_id is not None
+                            and effective_ws_root
+                        ):
+                            turn_checkpoint_created = True
+                            try:
+                                cp = await asyncio.to_thread(
+                                    create_checkpoint,
+                                    Path(effective_ws_root),
+                                    label=f"chat-{assistant_msg.conversation_id}-msg-{assistant_msg.id}",
+                                )
+                                cp_seg = {
+                                    "type": "checkpoint",
+                                    "ref": cp.ref,
+                                    "workspace_id": workspace_id,
+                                    "label": cp.label,
+                                }
+                                job.segments.append(cp_seg)
+                                self.chat_manager.publish(job, "checkpoint", cp_seg)
+                                await _flush_partial(force=True)
+                            except Exception:
+                                logger.warning(
+                                    "Pre-edit checkpoint creation failed for workspace %s",
+                                    workspace_id,
+                                    exc_info=True,
+                                )
                         self.chat_manager.publish(
                             job,
                             "status",

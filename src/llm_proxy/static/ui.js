@@ -1581,6 +1581,8 @@
                     UI.renderApprovalCard(assistantTurn, seg, cardCtx);
                   } else if (seg && seg.type === "copilot_review" && typeof UI.renderCopilotReviewCard === "function") {
                     UI.renderCopilotReviewCard(assistantTurn, seg, cardCtx);
+                  } else if (seg && seg.type === "checkpoint" && typeof UI.renderCheckpointCard === "function") {
+                    UI.renderCheckpointCard(assistantTurn, seg, cardCtx);
                   } else if (seg && seg.type === "metrics" && seg.text) {
                     UI.appendMetrics(assistantTurn, seg.text);
                   }
@@ -1729,6 +1731,12 @@
             if (assistantTurn && assistantTurn.prose && assistantTurn.prose.parentElement && typeof UI.renderCopilotReviewCard === "function") {
               UI.markSegmentBreak(assistantTurn);
               UI.renderCopilotReviewCard(assistantTurn, payload, cardCtx);
+              scrollBottom(false);
+            }
+          } else if (evtName === "checkpoint") {
+            if (assistantTurn && assistantTurn.prose && assistantTurn.prose.parentElement && typeof UI.renderCheckpointCard === "function") {
+              UI.markSegmentBreak(assistantTurn);
+              UI.renderCheckpointCard(assistantTurn, payload, cardCtx);
               scrollBottom(false);
             }
           } else if (evtName === "delta") {
@@ -1966,9 +1974,140 @@
     }
   }
 
+  function initSettingsWhitelistPanel() {
+    var panel = document.getElementById("settings-whitelist-panel");
+    if (!panel || panel.dataset.whitelistBound === "1") return;
+    panel.dataset.whitelistBound = "1";
+
+    var wsSelect = document.getElementById("settings-whitelist-workspace");
+    var form = document.getElementById("settings-whitelist-form");
+    var input = document.getElementById("settings-whitelist-input");
+    var errorEl = document.getElementById("settings-whitelist-error");
+    var listEl = document.getElementById("settings-whitelist-list");
+    if (!wsSelect || !listEl) return;
+
+    var baseMount = mountPath.replace(/\/$/, "");
+    var csrfHeaders = { "Content-Type": "application/json", "X-Requested-With": "fetch" };
+
+    function setError(msg) {
+      if (!errorEl) return;
+      errorEl.textContent = msg || "";
+      errorEl.hidden = !msg;
+    }
+
+    function currentWsId() {
+      return wsSelect.value || "";
+    }
+
+    function renderWhitelist(items) {
+      listEl.textContent = "";
+      if (!items || !items.length) {
+        var empty = document.createElement("li");
+        empty.className = "vscode-empty-hint";
+        empty.textContent =
+          "No whitelisted commands yet. Add one above or click Always Allow on a command card.";
+        listEl.appendChild(empty);
+        return;
+      }
+      items.forEach(function (pat) {
+        var li = document.createElement("li");
+        li.className = "workspace-whitelist-chip";
+        var code = document.createElement("code");
+        code.textContent = pat;
+        var rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "workspace-whitelist-remove";
+        rmBtn.setAttribute("aria-label", "Remove whitelisted command " + pat);
+        rmBtn.title = "Remove";
+        rmBtn.textContent = "×";
+        rmBtn.addEventListener("click", async function () {
+          var wid = currentWsId();
+          if (!wid) return;
+          setError("");
+          var resp = await fetch(
+            baseMount + "/api/workspaces/" + encodeURIComponent(wid) + "/whitelist",
+            {
+              method: "DELETE",
+              headers: csrfHeaders,
+              body: JSON.stringify({ pattern: pat }),
+            }
+          );
+          if (!resp.ok) {
+            var errMsg = "Failed to remove whitelist entry.";
+            try {
+              var errBody = await resp.json();
+              if (errBody && errBody.detail) errMsg = String(errBody.detail);
+            } catch (_ignore) {}
+            setError(errMsg);
+            return;
+          }
+          var data = await resp.json();
+          renderWhitelist(data.command_whitelist || []);
+        });
+        li.appendChild(code);
+        li.appendChild(rmBtn);
+        listEl.appendChild(li);
+      });
+    }
+
+    async function loadWhitelist() {
+      var wid = currentWsId();
+      if (!wid) {
+        renderWhitelist([]);
+        return;
+      }
+      setError("");
+      var resp = await fetch(
+        baseMount + "/api/workspaces/" + encodeURIComponent(wid) + "/whitelist"
+      );
+      if (!resp.ok) {
+        setError("Failed to load command whitelist.");
+        return;
+      }
+      var data = await resp.json();
+      renderWhitelist(data.command_whitelist || []);
+    }
+
+    wsSelect.addEventListener("change", loadWhitelist);
+
+    if (form && input) {
+      form.addEventListener("submit", async function (evt) {
+        evt.preventDefault();
+        var wid = currentWsId();
+        if (!wid) return;
+        var pattern = input.value.trim();
+        if (!pattern) return;
+        setError("");
+        var resp = await fetch(
+          baseMount + "/api/workspaces/" + encodeURIComponent(wid) + "/whitelist",
+          {
+            method: "POST",
+            headers: csrfHeaders,
+            body: JSON.stringify({ pattern: pattern }),
+          }
+        );
+        if (!resp.ok) {
+          var errMsg = "Failed to add whitelist entry.";
+          try {
+            var errBody = await resp.json();
+            if (errBody && errBody.detail) errMsg = String(errBody.detail);
+          } catch (_ignore) {}
+          setError(errMsg);
+          return;
+        }
+        var data = await resp.json();
+        input.value = "";
+        renderWhitelist(data.command_whitelist || []);
+      });
+    }
+
+    loadWhitelist();
+  }
+
   function initDynamicPanels() {
     if (UI.initNodesPanel) UI.initNodesPanel();
     initChatPanel();
+    initSettingsWhitelistPanel();
     if (UI.initCodeEditors) UI.initCodeEditors();
     if (UI.syncNotebookRightSidebar) UI.syncNotebookRightSidebar();
     if (UI.initNotebookSplitters) UI.initNotebookSplitters();
