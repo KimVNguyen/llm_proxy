@@ -91,16 +91,6 @@
     <nav id="vscode-activity-bar" class="vscode-activity-bar" aria-label="Activity Bar">
       <div class="vscode-activity-top">
         <button type="button"
-                id="activity-explorer-btn"
-                data-sidebar-view="notebooks"
-                class="vscode-activity-btn {% if active_tab not in ('settings', 'nodes', 'requests', 'batch', 'mcp') and initial_sidebar_view == 'notebooks' %}active{% endif %}"
-                title="Notebooks"
-                aria-label="Notebooks"
-                aria-controls="app-sidebar"
-                aria-expanded="{{ 'true' if initial_sidebar_view == 'notebooks' else 'false' }}">
-          {{ notebook_icon(20) }}
-        </button>
-        <button type="button"
                 id="activity-chats-btn"
                 data-sidebar-view="chats"
                 class="vscode-activity-btn {% if active_tab not in ('settings', 'nodes', 'requests', 'batch', 'mcp') and initial_sidebar_view == 'chats' %}active{% endif %}"
@@ -111,11 +101,14 @@
           {{ chat_icon(20) }}
         </button>
         <button type="button"
-                id="activity-search-btn"
-                class="vscode-activity-btn"
-                title="Search Notebooks &amp; Chats"
-                aria-label="Search Notebooks and Chats">
-          {{ search_icon(20) }}
+                id="activity-explorer-btn"
+                data-sidebar-view="notebooks"
+                class="vscode-activity-btn {% if active_tab not in ('settings', 'nodes', 'requests', 'batch', 'mcp') and initial_sidebar_view == 'notebooks' %}active{% endif %}"
+                title="Notebooks"
+                aria-label="Notebooks"
+                aria-controls="app-sidebar"
+                aria-expanded="{{ 'true' if initial_sidebar_view == 'notebooks' else 'false' }}">
+          {{ notebook_icon(20) }}
         </button>
         <a href="{{ mount_path }}/?tab=workspace"
            id="activity-workspace-btn"

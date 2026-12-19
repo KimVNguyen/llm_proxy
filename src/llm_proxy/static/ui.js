@@ -184,7 +184,11 @@
       } else {
         openSidebar();
       }
-      var searchInp = document.getElementById("sidebar-chat-search");
+      var view = currentSidebarView();
+      var searchId = view === "notebooks"
+        ? "sidebar-notebooks-search"
+        : (view === "workspace" ? "sidebar-projects-search" : "sidebar-chats-search");
+      var searchInp = document.getElementById(searchId) || document.querySelector("[data-section-search]");
       if (searchInp instanceof HTMLElement) {
         searchInp.focus();
       }
@@ -798,15 +802,33 @@
 
   document.addEventListener("input", function (e) {
     var target = e.target;
-    if (!(target instanceof HTMLInputElement) || target.id !== "sidebar-chat-search") return;
+    if (!(target instanceof HTMLInputElement)) return;
+    var scope = target.getAttribute("data-section-search");
+    if (!scope) return;
     var q = (target.value || "").trim().toLowerCase();
-    var root = document.getElementById("sidebar-chats");
-    if (!root) return;
-    root.querySelectorAll(".sidebar-chat-item").forEach(function (item) {
-      var link = item.querySelector(".sidebar-chat-link");
-      var txt = (link ? link.textContent : "").toLowerCase();
-      item.style.display = !q || txt.indexOf(q) !== -1 ? "" : "none";
-    });
+    if (scope === "chats") {
+      var chatsSec = document.getElementById("sidebar-chats-section");
+      if (!chatsSec) return;
+      chatsSec.querySelectorAll(".sidebar-chat-item").forEach(function (item) {
+        var link = item.querySelector(".sidebar-chat-link");
+        var txt = (link ? link.textContent : "").toLowerCase();
+        item.style.display = !q || txt.indexOf(q) !== -1 ? "" : "none";
+      });
+    } else if (scope === "notebooks") {
+      var nbSec = document.getElementById("sidebar-notebooks-section");
+      if (!nbSec) return;
+      nbSec.querySelectorAll(".sidebar-notebook-accordion").forEach(function (acc) {
+        var txt = (acc.textContent || "").toLowerCase();
+        acc.style.display = !q || txt.indexOf(q) !== -1 ? "" : "none";
+      });
+    } else if (scope === "projects") {
+      var projSec = document.getElementById("sidebar-projects-section");
+      if (!projSec) return;
+      projSec.querySelectorAll("[data-project-accordion]").forEach(function (acc) {
+        var txt = (acc.textContent || "").toLowerCase();
+        acc.style.display = !q || txt.indexOf(q) !== -1 ? "" : "none";
+      });
+    }
   });
 
   document.addEventListener("change", function (e) {

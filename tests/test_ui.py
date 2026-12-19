@@ -2864,14 +2864,24 @@ async def test_vscode_workbench_shell_activity_bar_topbar_and_statusbar(
             'id="vscode-toggle-right-btn"',
             'id="vscode-activity-bar"',
             'aria-label="Activity Bar"',
+            'id="activity-chats-btn"',
             'id="activity-explorer-btn"',
-            'id="activity-search-btn"',
+            'id="activity-workspace-btn"',
+            'id="sidebar-chats-search"',
+            'id="sidebar-notebooks-search"',
+            'id="sidebar-projects-search"',
             'id="sidebar-settings-link"',
             'id="vscode-statusbar"',
             'id="statusbar-node"',
             'id="statusbar-editor"',
         ):
             assert token in resp.text, token
+        assert 'id="activity-search-btn"' not in resp.text
+        assert (
+            resp.text.index('id="activity-chats-btn"')
+            < resp.text.index('id="activity-explorer-btn"')
+            < resp.text.index('id="activity-workspace-btn"')
+        )
 
         css_resp = await client.get("/ui/static/ui.css")
         assert css_resp.status_code == 200

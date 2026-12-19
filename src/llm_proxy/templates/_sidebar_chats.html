@@ -2,51 +2,6 @@
 <div id="sidebar-chats"
      class="sidebar-chats vscode-sidebar-panes"
      {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
-  <div class="vscode-sidebar-toolbar">
-    <input type="search"
-           id="sidebar-chat-search"
-           name="q"
-           value="{{ chat_query or '' }}"
-           class="sidebar-search vscode-sidebar-search"
-           placeholder="Filter notebooks &amp; chats…"
-           aria-label="Filter chats and notebooks"
-           hx-get="{{ mount_path }}/partials/chat/sidebar"
-           hx-target="#sidebar-chats"
-           hx-swap="outerHTML"
-           hx-sync="this:replace"
-           hx-trigger="input changed delay:300ms, search"
-           hx-vals='{"active_id": "{{ active_conversation.id if active_conversation else "" }}", "active_notebook_id": "{{ active_notebook.id if active_notebook else "" }}", "active_workspace_id": "{{ active_workspace_id if active_workspace_id is defined and active_workspace_id else "" }}", "limit": "{{ chat_limit or 50 }}"}'>
-    <details id="sidebar-new-menu" class="sidebar-new-menu vscode-new-menu">
-      <summary class="vscode-icon-btn sidebar-new-summary" title="New chat or notebook" aria-label="Create new chat or notebook">
-        {{ plus_icon(15) }}
-      </summary>
-      <div class="sidebar-new-dropdown" role="menu">
-        <button type="button"
-                role="menuitem"
-                class="sidebar-new-item sidebar-new-chat-item"
-                aria-label="New Chat"
-                hx-post="{{ mount_path }}/partials/chat/new"
-                hx-target="#tab-content"
-                hx-push-url="{{ mount_path }}/?tab=chat"
-                hx-disabled-elt="this">{{ chat_icon(14) }}<span>New Chat</span></button>
-        <button type="button"
-                role="menuitem"
-                class="sidebar-new-item new-notebook-btn"
-                aria-label="New Notebook"
-                hx-post="{{ mount_path }}/partials/notebooks/new"
-                hx-target="#tab-content"
-                hx-disabled-elt="this">{{ notebook_icon(14) }}<span>New Notebook</span></button>
-        <button type="button"
-                role="menuitem"
-                class="sidebar-new-item sidebar-new-project-item"
-                aria-label="New Project"
-                hx-get="{{ mount_path }}/partials/workspace?new=1"
-                hx-target="#tab-content"
-                hx-push-url="{{ mount_path }}/?tab=workspace">{{ plus_icon(14) }}<span>New Project</span></button>
-      </div>
-    </details>
-  </div>
-
   {% set is_notebook_view = (active_tab == 'notebooks') or (active_notebook is not none) %}
 
   <details id="sidebar-notebooks-section" class="vscode-accordion vscode-accordion-primary" open>
@@ -67,6 +22,21 @@
       </span>
     </summary>
     <div class="vscode-accordion-body">
+      <div class="vscode-sidebar-toolbar vscode-section-toolbar">
+        <input type="search"
+               id="sidebar-notebooks-search"
+               data-section-search="notebooks"
+               class="sidebar-search vscode-sidebar-search"
+               placeholder="Filter notebooks…"
+               aria-label="Filter notebooks">
+        <button type="button"
+                class="vscode-icon-btn vscode-inline-new-nb"
+                title="New Notebook"
+                aria-label="Create new notebook"
+                hx-post="{{ mount_path }}/partials/notebooks/new"
+                hx-target="#tab-content"
+                hx-disabled-elt="this">{{ plus_icon(15) }}</button>
+      </div>
       {% if notebooks %}
         <div class="sidebar-notebook-list vscode-tree-list">
           {% for nb in notebooks %}
@@ -367,6 +337,45 @@
       </span>
     </summary>
     <div class="vscode-accordion-body">
+      <div class="vscode-sidebar-toolbar vscode-section-toolbar">
+        <input type="search"
+               id="sidebar-chats-search"
+               data-section-search="chats"
+               name="q"
+               value="{{ chat_query or '' }}"
+               class="sidebar-search vscode-sidebar-search"
+               placeholder="Filter chats…"
+               aria-label="Filter chats">
+        <details id="sidebar-new-menu" class="sidebar-new-menu vscode-new-menu">
+          <summary class="vscode-icon-btn sidebar-new-summary" title="New chat" aria-label="Create new chat">
+            {{ plus_icon(15) }}
+          </summary>
+          <div class="sidebar-new-dropdown" role="menu">
+            <button type="button"
+                    role="menuitem"
+                    class="sidebar-new-item sidebar-new-chat-item"
+                    aria-label="New Chat"
+                    hx-post="{{ mount_path }}/partials/chat/new"
+                    hx-target="#tab-content"
+                    hx-push-url="{{ mount_path }}/?tab=chat"
+                    hx-disabled-elt="this">{{ chat_icon(14) }}<span>New Chat</span></button>
+            <button type="button"
+                    role="menuitem"
+                    class="sidebar-new-item new-notebook-btn"
+                    aria-label="New Notebook"
+                    hx-post="{{ mount_path }}/partials/notebooks/new"
+                    hx-target="#tab-content"
+                    hx-disabled-elt="this">{{ notebook_icon(14) }}<span>New Notebook</span></button>
+            <button type="button"
+                    role="menuitem"
+                    class="sidebar-new-item sidebar-new-project-item"
+                    aria-label="New Project"
+                    hx-get="{{ mount_path }}/partials/workspace?new=1"
+                    hx-target="#tab-content"
+                    hx-push-url="{{ mount_path }}/?tab=workspace">{{ plus_icon(14) }}<span>New Project</span></button>
+          </div>
+        </details>
+      </div>
       {% if conversations %}
         <div class="sidebar-chat-list vscode-tree-list">
           {% set grouped_convs = conversation_groups if conversation_groups is defined else [("Chats", conversations)] %}
@@ -432,6 +441,21 @@
       </span>
     </summary>
     <div class="vscode-accordion-body">
+      <div class="vscode-sidebar-toolbar vscode-section-toolbar">
+        <input type="search"
+               id="sidebar-projects-search"
+               data-section-search="projects"
+               class="sidebar-search vscode-sidebar-search"
+               placeholder="Filter projects…"
+               aria-label="Filter projects">
+        <a href="{{ mount_path }}/?tab=workspace"
+           class="vscode-icon-btn"
+           title="New Project"
+           aria-label="New Project"
+           hx-get="{{ mount_path }}/partials/workspace?new=1"
+           hx-target="#tab-content"
+           hx-push-url="{{ mount_path }}/?tab=workspace">{{ plus_icon(15) }}</a>
+      </div>
       {% if workspaces %}
         <div class="sidebar-chat-list vscode-tree-list" role="list" aria-label="Workspace projects">
           {% for ws in workspaces %}
