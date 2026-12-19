@@ -37,6 +37,7 @@
       <button type="button" id="workspace-checkpoint-btn" class="btn btn-secondary btn-sm">Checkpoint</button>
       <button type="button" id="workspace-diagnostics-btn" class="btn btn-secondary btn-sm">Diagnostics</button>
       <button type="button" id="workspace-terminal-connect-btn" class="btn btn-primary btn-sm">Terminal</button>
+      <button type="button" id="workspace-drawer-toggle-btn" class="btn btn-secondary btn-sm active" aria-expanded="true" aria-controls="workspace-drawer" title="Show or hide bottom terminal panel">Hide Terminal</button>
       <button type="button" id="workspace-agent-toggle-btn" class="btn btn-secondary btn-sm active" aria-expanded="true" aria-controls="workspace-agent-pane">Agent Chat</button>
     </div>
   </header>
@@ -130,7 +131,7 @@
                   placeholder="Select a file from Explorer to inspect or edit…"></textarea>
       </div>
 
-      <div class="workspace-drawer" aria-label="Workspace Drawer">
+      <div id="workspace-drawer" class="workspace-drawer" aria-label="Workspace Drawer">
         <div class="workspace-drawer-header">
           <div class="segmented-nav workspace-drawer-tabs" role="tablist">
             <button type="button" role="tab" id="ws-tab-terminal" data-drawer-tab="terminal" aria-selected="true" class="segmented-btn active">Terminal</button>
@@ -138,7 +139,10 @@
             <button type="button" role="tab" id="ws-tab-checkpoints" data-drawer-tab="checkpoints" aria-selected="false" class="segmented-btn">Checkpoints</button>
             <button type="button" role="tab" id="ws-tab-whitelist" data-drawer-tab="whitelist" aria-selected="false" class="segmented-btn">Whitelist</button>
           </div>
-          <button type="button" id="workspace-drawer-clear-btn" class="btn btn-secondary btn-sm">Clear</button>
+          <div class="workspace-drawer-header-actions">
+            <button type="button" id="workspace-drawer-clear-btn" class="btn btn-secondary btn-sm">Clear</button>
+            <button type="button" id="workspace-drawer-hide-btn" class="btn btn-secondary btn-sm" title="Hide terminal panel" aria-label="Hide terminal panel">Hide</button>
+          </div>
         </div>
         <pre id="workspace-drawer-output" class="workspace-drawer-output" role="region" aria-live="polite"></pre>
         <div id="workspace-whitelist-pane" class="workspace-whitelist-pane" hidden>

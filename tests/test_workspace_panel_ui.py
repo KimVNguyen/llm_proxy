@@ -457,3 +457,33 @@ def test_command_always_allow_session_and_prefix_whitelist() -> None:
     assert resp.json()["approved"] is True
     assert resp.json()["whitelisted_pattern"] == "pytest"
     assert chat_mgr.get_always_allow_commands(42) == ["pytest"]
+
+
+def test_workspace_terminal_drawer_toggle_controls_rendered(tmp_path: Path) -> None:
+    """Workspace IDE renders show/hide controls for the bottom terminal drawer."""
+    proj_dir = tmp_path / "proj-term"
+    proj_dir.mkdir()
+    db = FakeDatabase()
+    settings = Settings(
+        _env_file=None,
+        ui_require_auth=False,
+        agent_workspace_root=str(tmp_path),
+    )
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=FakePowerManager(db),
+        mount_ui_app=True,
+    )
+    client = TestClient(app)
+    csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
+    ws = client.post(
+        "/ui/api/workspaces",
+        json={"name": "proj-term", "root_path": str(proj_dir), "trust_preset": "balanced"},
+        headers=csrf,
+    ).json()
+    resp = client.get(f"/ui/partials/workspace?workspace_id={ws['id']}")
+    assert resp.status_code == 200
+    assert 'id="workspace-drawer"' in resp.text
+    assert 'id="workspace-drawer-toggle-btn"' in resp.text
+    assert 'id="workspace-drawer-hide-btn"' in resp.text

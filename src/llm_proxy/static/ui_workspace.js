@@ -34,6 +34,9 @@
     const gutterEl = document.getElementById("workspace-editor-gutter");
     const editorEl = document.getElementById("workspace-file-editor");
     const saveBtn = document.getElementById("workspace-save-file-btn");
+    const drawerEl = document.getElementById("workspace-drawer");
+    const drawerToggleBtn = document.getElementById("workspace-drawer-toggle-btn");
+    const drawerHideBtn = document.getElementById("workspace-drawer-hide-btn");
     const drawerOut = document.getElementById("workspace-drawer-output");
     const drawerClearBtn = document.getElementById("workspace-drawer-clear-btn");
     const drawerTabs = Array.from(panel.querySelectorAll("[data-drawer-tab]"));
@@ -227,6 +230,27 @@
       }
       gutterEl.textContent = lines.join("\n");
       gutterEl.scrollTop = editorEl.scrollTop;
+    }
+
+    function setDrawerVisible(visible) {
+      if (!drawerEl) return;
+      drawerEl.hidden = !visible;
+      if (drawerToggleBtn) {
+        drawerToggleBtn.setAttribute("aria-expanded", visible ? "true" : "false");
+        drawerToggleBtn.classList.toggle("active", visible);
+        drawerToggleBtn.textContent = visible ? "Hide Terminal" : "Show Terminal";
+      }
+    }
+
+    if (drawerToggleBtn && drawerEl) {
+      drawerToggleBtn.addEventListener("click", () => {
+        setDrawerVisible(drawerEl.hidden);
+      });
+    }
+    if (drawerHideBtn && drawerEl) {
+      drawerHideBtn.addEventListener("click", () => {
+        setDrawerVisible(false);
+      });
     }
 
     function setDrawerTab(tabName) {
@@ -770,6 +794,8 @@
           wsSocket.close();
           return;
         }
+        setDrawerVisible(true);
+        setDrawerTab("terminal");
         const tResp = await fetch(`${mount}/api/workspaces/${wid}/ws-ticket`, {
           method: "POST",
           headers: csrfHeaders,

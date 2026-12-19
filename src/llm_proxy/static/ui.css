@@ -4973,6 +4973,14 @@ body.vscode-workbench #notebook-right-toggle {
   background: var(--surface);
   flex-shrink: 0;
 }
+.workspace-drawer[hidden] {
+  display: none;
+}
+.workspace-drawer-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 
 .workspace-drawer-header {
   display: flex;
