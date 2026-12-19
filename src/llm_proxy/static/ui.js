@@ -1698,6 +1698,20 @@
               }
               scrollBottom(false);
             }
+            var mutatedWorkspace = resList.some(function (tr) {
+              return (
+                tr &&
+                tr.status === "ok" &&
+                (tr.name === "write_file" ||
+                  tr.name === "patch_file" ||
+                  tr.name === "delete_file" ||
+                  tr.name === "move_file" ||
+                  tr.name === "run_command")
+              );
+            });
+            if (mutatedWorkspace) {
+              window.dispatchEvent(new CustomEvent("llm-proxy:workspace-files-changed"));
+            }
           } else if (evtName === "notebook_source_updated") {
             if (UI.handleExternalSourceUpdates) {
               UI.handleExternalSourceUpdates(payload.notebook_id, payload.source_ids || []);

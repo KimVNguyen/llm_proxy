@@ -1039,23 +1039,80 @@
       });
     }
 
+    let syncInFlight = false;
+
+    async function syncWorkspaceSilently() {
+      if (syncInFlight || !document.body.contains(panel)) return;
+      if (document.visibilityState === "hidden") return;
+      const wid = currentWsId();
+      if (!wid) return;
+      syncInFlight = true;
+      try {
+        const resp = await fetch(`${mount}/api/workspaces/${wid}/files`);
+        if (resp.ok) {
+          const data = await resp.json();
+          const nextFiles = data.files || [];
+          if (
+            nextFiles.length !== allFiles.length ||
+            nextFiles.some((f, i) => f !== allFiles[i])
+          ) {
+            allFiles = nextFiles;
+            renderFileTree();
+          }
+        }
+        if (activePath && getEditorValue() === savedContent) {
+          const rd = await fetch(
+            `${mount}/api/workspaces/${wid}/files/read?path=${encodeURIComponent(activePath)}`
+          );
+          if (rd.ok) {
+            const fileData = await rd.json();
+            const nextContent = fileData.content || "";
+            if (nextContent !== savedContent) {
+              savedContent = nextContent;
+              setEditorContent(activePath, savedContent);
+              setDirty(false);
+            }
+          } else if (rd.status === 404) {
+            activePath = "";
+            savedContent = "";
+            setEditorContent("", "");
+            setDirty(false);
+            if (activeFileEl) activeFileEl.textContent = "No file selected";
+            renderFileTree();
+          }
+        }
+      } catch {
+        // Ignore transient background sync failures.
+      } finally {
+        syncInFlight = false;
+      }
+    }
+
+    const syncIntervalId = window.setInterval(syncWorkspaceSilently, 2500);
+    const onWindowFocusOrVisible = () => {
+      if (document.visibilityState !== "hidden") {
+        syncWorkspaceSilently();
+      }
+    };
+    window.addEventListener("focus", onWindowFocusOrVisible);
+    document.addEventListener("visibilitychange", onWindowFocusOrVisible);
+
     window.addEventListener("llm-proxy:workspace-review-updated", () => {
       if (!document.body.contains(panel)) return;
       loadFiles();
     });
 
-    window.addEventListener("llm-proxy:workspace-files-changed", (evt) => {
+    window.addEventListener("llm-proxy:workspace-files-changed", () => {
       if (!document.body.contains(panel)) return;
-      loadFiles();
-      const detail = evt && evt.detail ? evt.detail : {};
-      if (activePath && (!detail.path || detail.path === activePath) && getEditorValue() === savedContent) {
-        openFile(activePath);
-      }
+      syncWorkspaceSilently();
     });
 
     document.addEventListener("htmx:beforeSwap", (evt) => {
       const target = evt && evt.detail ? evt.detail.target : null;
       if (target && target.id === "tab-content" && document.body.contains(panel)) {
+        window.clearInterval(syncIntervalId);
+        window.removeEventListener("focus", onWindowFocusOrVisible);
+        document.removeEventListener("visibilitychange", onWindowFocusOrVisible);
         if (typeof UI.clearWorkspaceReviewTray === "function") {
           UI.clearWorkspaceReviewTray();
         }
