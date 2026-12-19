@@ -1933,13 +1933,27 @@ async def test_playwright_workspace_ide_terminal_and_auto_file_sync(
                         timeout=8000,
                     )
 
-                    # 4. Settings -> IDE & Command Whitelist render cleanly with zero JS errors
+                    # 4. Settings -> IDE includes editor settings + Command Whitelist (with inline Edit)
                     await page.click("#sidebar-settings-link")
                     await page.wait_for_selector("#settings-panel", timeout=5000)
                     await page.click("#settings-panel .settings-tab-link:has-text('IDE')")
                     await page.wait_for_selector("#settings-ide-panel", timeout=5000)
-                    await page.click("#settings-panel .settings-tab-link:has-text('Command Whitelist')")
                     await page.wait_for_selector("#settings-whitelist-panel", timeout=5000)
+                    assert not await page.locator("#settings-whitelist-error").is_visible()
+
+                    await page.fill("#settings-whitelist-input", "pytest")
+                    await page.click("#settings-whitelist-form button[type='submit']")
+                    await page.wait_for_selector(
+                        "#settings-whitelist-list .workspace-whitelist-chip code:has-text('pytest')",
+                        timeout=5000,
+                    )
+                    await page.click("#settings-whitelist-list .workspace-whitelist-edit")
+                    await page.fill("#settings-whitelist-list .workspace-whitelist-edit-input", "pytest -q")
+                    await page.click("#settings-whitelist-list button:has-text('Save')")
+                    await page.wait_for_selector(
+                        "#settings-whitelist-list .workspace-whitelist-chip code:has-text('pytest -q')",
+                        timeout=5000,
+                    )
 
                     assert page_errors == []
                 finally:

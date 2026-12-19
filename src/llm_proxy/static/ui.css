@@ -1662,6 +1662,9 @@ body {
   margin-bottom: 14px;
   font-size: 0.9rem;
 }
+.alert[hidden] {
+  display: none;
+}
 
 .alert-row {
   display: flex;
@@ -5301,17 +5304,39 @@ body.vscode-workbench #notebook-right-toggle {
   background: rgba(255, 255, 255, 0.04);
   font-size: 12px;
 }
+.workspace-whitelist-edit,
 .workspace-whitelist-remove {
   background: none;
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1;
-  padding: 0 2px;
+  padding: 0 3px;
+}
+.workspace-whitelist-edit:hover {
+  color: var(--accent-text);
 }
 .workspace-whitelist-remove:hover {
   color: var(--danger, #f87171);
+}
+.workspace-whitelist-chip-editing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.workspace-whitelist-edit-input {
+  flex: 1 1 auto;
+  min-width: 180px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
 }
 
 .workspace-file-subtree {

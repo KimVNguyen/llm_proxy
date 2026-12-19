@@ -40,19 +40,34 @@ def test_settings_whitelist_section_and_ide_cleanup(tmp_path: Path) -> None:
     ).json()
     assert ws["id"] >= 1
 
-    settings_wl = client.get("/ui/partials/settings?section=whitelist")
-    assert settings_wl.status_code == 200
-    assert 'id="settings-whitelist-panel"' in settings_wl.text
-    assert 'id="settings-whitelist-workspace"' in settings_wl.text
-    assert 'id="settings-whitelist-form"' in settings_wl.text
-    assert 'id="settings-whitelist-list"' in settings_wl.text
-    assert "wl-proj" in settings_wl.text
-
     settings_ide = client.get("/ui/partials/settings?section=ide")
     assert settings_ide.status_code == 200
     assert 'id="settings-ide-panel"' in settings_ide.text
     assert 'id="setting-editor-autosave"' in settings_ide.text
     assert 'id="setting-editor-autocomplete"' in settings_ide.text
+    assert 'id="settings-whitelist-panel"' in settings_ide.text
+    assert 'id="settings-whitelist-workspace"' in settings_ide.text
+    assert 'id="settings-whitelist-form"' in settings_ide.text
+    assert 'id="settings-whitelist-list"' in settings_ide.text
+    assert "wl-proj" in settings_ide.text
+    assert "section=whitelist" not in settings_ide.text
+
+    # Add and modify a whitelisted command via POST + PATCH
+    add_r = client.post(
+        f"/ui/api/workspaces/{ws['id']}/whitelist",
+        json={"pattern": "pytest"},
+        headers=csrf,
+    )
+    assert add_r.status_code == 200
+    assert add_r.json()["command_whitelist"] == ["pytest"]
+
+    patch_r = client.patch(
+        f"/ui/api/workspaces/{ws['id']}/whitelist",
+        json={"old_pattern": "pytest", "new_pattern": "pytest -q"},
+        headers=csrf,
+    )
+    assert patch_r.status_code == 200
+    assert patch_r.json()["command_whitelist"] == ["pytest -q"]
 
     settings_general = client.get("/ui/partials/settings?section=general")
     assert settings_general.status_code == 200

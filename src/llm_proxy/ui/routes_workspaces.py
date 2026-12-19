@@ -155,6 +155,11 @@ class WhitelistPatternPayload(BaseModel):
     pattern: str = Field(min_length=1, max_length=200)
 
 
+class WhitelistUpdatePayload(BaseModel):
+    old_pattern: str = Field(min_length=1, max_length=200)
+    new_pattern: str = Field(min_length=1, max_length=200)
+
+
 class ReviewActionPayload(BaseModel):
     path: str | None = Field(default=None, max_length=400)
 
@@ -484,6 +489,35 @@ def register_workspace_routes(
         updated = list(ws.command_whitelist)
         if pattern not in updated:
             updated.append(pattern)
+        saved = await db.update_workspace(workspace_id, command_whitelist=updated)  # type: ignore[attr-defined]
+        assert saved is not None
+        return {"workspace_id": saved.id, "command_whitelist": saved.command_whitelist}
+
+    @router.patch("/api/workspaces/{workspace_id}/whitelist")
+    async def api_update_workspace_whitelist(
+        workspace_id: int, payload: WhitelistUpdatePayload
+    ) -> dict[str, Any]:
+        from llm_proxy.ui.policy_engine import normalize_whitelist_pattern
+
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        old_target = " ".join(payload.old_pattern.strip().split())
+        try:
+            new_pattern = normalize_whitelist_pattern(payload.new_pattern)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updated: list[str] = []
+        replaced = False
+        for existing in ws.command_whitelist:
+            if existing == old_target:
+                if not replaced and new_pattern not in updated:
+                    updated.append(new_pattern)
+                    replaced = True
+            elif existing not in updated:
+                updated.append(existing)
+        if not replaced and new_pattern not in updated:
+            updated.append(new_pattern)
         saved = await db.update_workspace(workspace_id, command_whitelist=updated)  # type: ignore[attr-defined]
         assert saved is not None
         return {"workspace_id": saved.id, "command_whitelist": saved.command_whitelist}

@@ -2200,40 +2200,125 @@
       items.forEach(function (pat) {
         var li = document.createElement("li");
         li.className = "workspace-whitelist-chip";
-        var code = document.createElement("code");
-        code.textContent = pat;
-        var rmBtn = document.createElement("button");
-        rmBtn.type = "button";
-        rmBtn.className = "workspace-whitelist-remove";
-        rmBtn.setAttribute("aria-label", "Remove whitelisted command " + pat);
-        rmBtn.title = "Remove";
-        rmBtn.textContent = "×";
-        rmBtn.addEventListener("click", async function () {
-          var wid = currentWsId();
-          if (!wid) return;
-          setError("");
-          var resp = await fetch(
-            baseMount + "/api/workspaces/" + encodeURIComponent(wid) + "/whitelist",
-            {
-              method: "DELETE",
-              headers: csrfHeaders,
-              body: JSON.stringify({ pattern: pat }),
+
+        function renderReadMode() {
+          li.className = "workspace-whitelist-chip";
+          li.textContent = "";
+          var code = document.createElement("code");
+          code.textContent = pat;
+          var editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "workspace-whitelist-edit";
+          editBtn.setAttribute("aria-label", "Edit whitelisted command " + pat);
+          editBtn.title = "Edit";
+          editBtn.textContent = "Edit";
+          editBtn.addEventListener("click", renderEditMode);
+
+          var rmBtn = document.createElement("button");
+          rmBtn.type = "button";
+          rmBtn.className = "workspace-whitelist-remove";
+          rmBtn.setAttribute("aria-label", "Remove whitelisted command " + pat);
+          rmBtn.title = "Remove";
+          rmBtn.textContent = "×";
+          rmBtn.addEventListener("click", async function () {
+            var wid = currentWsId();
+            if (!wid) return;
+            setError("");
+            var resp = await fetch(
+              baseMount + "/api/workspaces/" + encodeURIComponent(wid) + "/whitelist",
+              {
+                method: "DELETE",
+                headers: csrfHeaders,
+                body: JSON.stringify({ pattern: pat }),
+              }
+            );
+            if (!resp.ok) {
+              var errMsg = "Failed to remove whitelist entry.";
+              try {
+                var errBody = await resp.json();
+                if (errBody && errBody.detail) errMsg = String(errBody.detail);
+              } catch (_ignore) {}
+              setError(errMsg);
+              return;
             }
-          );
-          if (!resp.ok) {
-            var errMsg = "Failed to remove whitelist entry.";
-            try {
-              var errBody = await resp.json();
-              if (errBody && errBody.detail) errMsg = String(errBody.detail);
-            } catch (_ignore) {}
-            setError(errMsg);
-            return;
+            var data = await resp.json();
+            renderWhitelist(data.command_whitelist || []);
+          });
+          li.appendChild(code);
+          li.appendChild(editBtn);
+          li.appendChild(rmBtn);
+        }
+
+        function renderEditMode() {
+          li.className = "workspace-whitelist-chip workspace-whitelist-chip-editing";
+          li.textContent = "";
+          var editInput = document.createElement("input");
+          editInput.type = "text";
+          editInput.maxLength = 200;
+          editInput.className = "workspace-whitelist-edit-input";
+          editInput.value = pat;
+          editInput.setAttribute("aria-label", "Modify whitelisted command " + pat);
+
+          var saveBtn = document.createElement("button");
+          saveBtn.type = "button";
+          saveBtn.className = "btn btn-primary btn-sm";
+          saveBtn.textContent = "Save";
+
+          var cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "btn btn-secondary btn-sm";
+          cancelBtn.textContent = "Cancel";
+          cancelBtn.addEventListener("click", renderReadMode);
+
+          async function commitEdit() {
+            var wid = currentWsId();
+            if (!wid) return;
+            var nextPat = editInput.value.trim();
+            if (!nextPat) return;
+            if (nextPat === pat) {
+              renderReadMode();
+              return;
+            }
+            setError("");
+            var resp = await fetch(
+              baseMount + "/api/workspaces/" + encodeURIComponent(wid) + "/whitelist",
+              {
+                method: "PATCH",
+                headers: csrfHeaders,
+                body: JSON.stringify({ old_pattern: pat, new_pattern: nextPat }),
+              }
+            );
+            if (!resp.ok) {
+              var errMsg = "Failed to update whitelist entry.";
+              try {
+                var errBody = await resp.json();
+                if (errBody && errBody.detail) errMsg = String(errBody.detail);
+              } catch (_ignore) {}
+              setError(errMsg);
+              return;
+            }
+            var data = await resp.json();
+            renderWhitelist(data.command_whitelist || []);
           }
-          var data = await resp.json();
-          renderWhitelist(data.command_whitelist || []);
-        });
-        li.appendChild(code);
-        li.appendChild(rmBtn);
+
+          saveBtn.addEventListener("click", commitEdit);
+          editInput.addEventListener("keydown", function (evt) {
+            if (evt.key === "Enter") {
+              evt.preventDefault();
+              commitEdit();
+            } else if (evt.key === "Escape") {
+              evt.preventDefault();
+              renderReadMode();
+            }
+          });
+
+          li.appendChild(editInput);
+          li.appendChild(saveBtn);
+          li.appendChild(cancelBtn);
+          editInput.focus();
+        }
+
+        renderReadMode();
         listEl.appendChild(li);
       });
     }
