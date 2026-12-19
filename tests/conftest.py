@@ -325,6 +325,7 @@ class FakeDatabase:
         system_prompt: str = "",
         temperature: float = 0.7,
         notebook_id: int | None = None,
+        workspace_id: int | None = None,
     ) -> ChatConversation:
         now = self.now_fn()
         conv_id = self._next_conv_id
@@ -336,6 +337,7 @@ class FakeDatabase:
             system_prompt=system_prompt,
             temperature=temperature,
             notebook_id=notebook_id,
+            workspace_id=workspace_id,
             created_at=now,
             updated_at=now,
         )
@@ -349,6 +351,7 @@ class FakeDatabase:
         offset: int = 0,
         query: str | None = None,
         notebook_id: int | None = None,
+        workspace_id: int | None = None,
         standalone_only: bool = False,
     ) -> list[ChatConversation]:
         items = sorted(
@@ -358,8 +361,12 @@ class FakeDatabase:
         )
         if notebook_id is not None:
             items = [c for c in items if c.notebook_id == notebook_id]
+        elif workspace_id is not None:
+            items = [c for c in items if c.workspace_id == workspace_id]
         elif standalone_only:
-            items = [c for c in items if c.notebook_id is None]
+            items = [
+                c for c in items if c.notebook_id is None and c.workspace_id is None
+            ]
         q = (query or "").strip().lower()
         if q:
             items = [c for c in items if q in c.title.lower()]

@@ -41,7 +41,7 @@ _REQUEST_COLUMNS = """
 
 _CHAT_CONV_COLUMNS = """
     id, title, model, system_prompt, temperature, summary, summary_through_message_id,
-    notebook_id, created_at, updated_at
+    notebook_id, workspace_id, created_at, updated_at
 """.strip()
 
 _CHAT_MSG_COLUMNS = """
@@ -198,6 +198,10 @@ ALTER TABLE llm_chat_conversations
     ADD COLUMN IF NOT EXISTS summary_through_message_id BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE llm_chat_conversations
     ADD COLUMN IF NOT EXISTS notebook_id BIGINT;
+ALTER TABLE llm_chat_conversations
+    ADD COLUMN IF NOT EXISTS workspace_id BIGINT;
+CREATE INDEX IF NOT EXISTS ix_llm_chat_conversations_workspace_id
+    ON llm_chat_conversations (workspace_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS llm_chat_messages (
     id BIGSERIAL PRIMARY KEY,
@@ -573,8 +577,9 @@ def _row_to_chat_conversation(row: tuple[Any, ...]) -> ChatConversation:
         summary=str(row[5] or ""),
         summary_through_message_id=int(row[6] or 0),
         notebook_id=int(row[7]) if row[7] is not None else None,
-        created_at=row[8],
-        updated_at=row[9],
+        workspace_id=int(row[8]) if row[8] is not None else None,
+        created_at=row[9],
+        updated_at=row[10],
     )
 
 

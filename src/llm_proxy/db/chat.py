@@ -32,13 +32,14 @@ class ChatRepositoryMixin:
         system_prompt: str = "",
         temperature: float = 0.7,
         notebook_id: int | None = None,
+        workspace_id: int | None = None,
     ) -> ChatConversation:
         """Create and persist a new chat conversation."""
         sql = f"""
         INSERT INTO llm_chat_conversations (
-            title, model, system_prompt, temperature, notebook_id
+            title, model, system_prompt, temperature, notebook_id, workspace_id
         )
-        VALUES (%s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING {_CHAT_CONV_COLUMNS}
         """
         async with self._require_pool().connection() as conn:
@@ -51,6 +52,7 @@ class ChatRepositoryMixin:
                         system_prompt,
                         temperature,
                         notebook_id,
+                        workspace_id,
                     ),
                 )
                 row = await cur.fetchone()
@@ -65,6 +67,7 @@ class ChatRepositoryMixin:
         offset: int = 0,
         query: str | None = None,
         notebook_id: int | None = None,
+        workspace_id: int | None = None,
         standalone_only: bool = False,
     ) -> list[ChatConversation]:
         """List recent chat conversations ordered by most recently updated."""
@@ -74,8 +77,11 @@ class ChatRepositoryMixin:
         if notebook_id is not None:
             where_parts.append("notebook_id = %s")
             param_list.append(notebook_id)
+        elif workspace_id is not None:
+            where_parts.append("workspace_id = %s")
+            param_list.append(workspace_id)
         elif standalone_only:
-            where_parts.append("notebook_id IS NULL")
+            where_parts.append("notebook_id IS NULL AND workspace_id IS NULL")
         if cleaned_q:
             where_parts.append("title ILIKE %s")
             param_list.append(f"%{cleaned_q}%")

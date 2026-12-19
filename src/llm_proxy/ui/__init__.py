@@ -186,6 +186,8 @@ def mount_ui(
         notebook_id: int | None = None,
         workspace_id: int | None = None,
         view: str = "chat",
+        new: int = 0,
+        new_chat: int = 0,
     ) -> HTMLResponse:
         active_tab = (
             tab
@@ -273,26 +275,20 @@ def mount_ui(
                 )
             )
         elif active_tab == "workspace":
-            from llm_proxy.ui.routes_workspaces import pick_default_strata_model
+            from llm_proxy.ui.routes_workspaces import build_workspace_page_context
 
-            ws_ctx, sb_ctx = await asyncio.gather(
-                build_chat_context(
+            context.update(
+                await build_workspace_page_context(
                     db,
-                    None,
+                    workspace_id=workspace_id,
+                    conversation_id=conversation_id,
+                    new=new,
+                    new_chat=new_chat,
                     mount_path=mount_path,
                     status_cache=status_cache,
                     settings=settings,
-                ),
-                build_sidebar_context(db),
+                )
             )
-            context.update(ws_ctx)
-            context.update(sb_ctx)
-            context["active_tab"] = "workspace"
-            context["default_agent_model"] = pick_default_strata_model(
-                ws_ctx.get("model_options", [])
-            )
-            context["agent_allow_terminal"] = settings.agent_allow_terminal
-            context["workspaces"] = sb_ctx.get("workspaces", [])
         return templates.TemplateResponse(
             request=request, name="base.html", context=context
         )

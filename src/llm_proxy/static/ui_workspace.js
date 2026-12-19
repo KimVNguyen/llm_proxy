@@ -532,10 +532,12 @@
           selector.appendChild(opt);
           selector.value = String(ws.id);
         }
+        if (chatWsIdEl) chatWsIdEl.value = String(ws.id);
+        if (chatConvIdEl) chatConvIdEl.value = "";
         createForm.hidden = true;
         if (newWsBtn) newWsBtn.setAttribute("aria-expanded", "false");
         if (window.htmx && typeof window.htmx.ajax === "function") {
-          window.htmx.ajax("GET", `${mount}/partials/chat/sidebar`, {
+          window.htmx.ajax("GET", `${mount}/partials/chat/sidebar?active_workspace_id=${encodeURIComponent(ws.id)}`, {
             target: "#sidebar-chats",
             swap: "outerHTML",
           });
@@ -625,45 +627,6 @@
         const wid = currentWsId();
         if (!wid) return;
         clearError();
-        if (agentToggleBtn && agentPane) {
-      agentToggleBtn.addEventListener("click", () => {
-        const nextHidden = !agentPane.hidden;
-        agentPane.hidden = nextHidden;
-        agentToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
-        agentToggleBtn.classList.toggle("active", !nextHidden);
-      });
-    }
-
-    if (agentNewChatBtn) {
-      agentNewChatBtn.addEventListener("click", () => {
-        if (chatConvIdEl) chatConvIdEl.value = "";
-        if (chatMessagesEl) {
-          chatMessagesEl.textContent = "";
-          const hint = document.createElement("p");
-          hint.className = "vscode-empty-hint workspace-agent-empty";
-          hint.textContent =
-            "Ask the coding agent to inspect files, write code, or run checks in the active project.";
-          chatMessagesEl.appendChild(hint);
-        }
-      });
-    }
-
-    if (chatStatusEl) {
-      let wasStreaming = false;
-      const statusObserver = new MutationObserver(() => {
-        const txt = (chatStatusEl.textContent || "").trim().toLowerCase();
-        if (txt.includes("streaming") || txt.includes("thinking") || txt.includes("running")) {
-          wasStreaming = true;
-        } else if (wasStreaming && (txt === "ready" || txt === "idle")) {
-          wasStreaming = false;
-          loadFiles();
-        }
-      });
-      statusObserver.observe(chatStatusEl, { childList: true, characterData: true, subtree: true });
-    }
-
-    updateLineNumbers();
-    setDrawerTab("terminal");
         if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
           wsSocket.close();
           return;
@@ -753,7 +716,19 @@
     mountMonacoIfAvailable();
     setDrawerTab("terminal");
     if (selector) {
-      selector.addEventListener("change", loadFiles);
+      selector.addEventListener("change", () => {
+        const wid = currentWsId();
+        if (chatWsIdEl) chatWsIdEl.value = wid || "";
+        if (wid && window.htmx && typeof window.htmx.ajax === "function") {
+          const url = `${mount}/partials/workspace?workspace_id=${encodeURIComponent(wid)}`;
+          window.htmx.ajax("GET", url, { target: "#tab-content", swap: "innerHTML" });
+          if (window.history && typeof window.history.pushState === "function") {
+            window.history.pushState({}, "", `${mount}/?tab=workspace&workspace_id=${encodeURIComponent(wid)}`);
+          }
+          return;
+        }
+        loadFiles();
+      });
       loadFiles();
     }
 

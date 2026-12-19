@@ -1,3 +1,8 @@
+{% from "_chat_turn_body.html" import render_assistant_body %}
+{% if oob %}
+  {% include "_sidebar_chats.html" %}
+{% endif %}
+
 <section id="workspace-ide-panel"
          class="chat-viewport workspace-ide-panel"
          data-mount-path="{{ mount_path }}"
@@ -148,10 +153,42 @@
       </div>
       <div id="chat-error" class="alert alert-error workspace-agent-alert" role="alert" style="display: none;"></div>
       <div id="chat-messages" class="chat-thread workspace-agent-messages" role="log" aria-live="polite" aria-relevant="additions text">
-        <p class="vscode-empty-hint workspace-agent-empty">Ask the coding agent to inspect files, write code, or run checks in the active project.</p>
+        {% if messages %}
+          {% for msg in messages %}
+            <article class="chat-turn chat-turn-{{ msg.role }}"
+                     data-message-id="{{ msg.id }}"
+                     {% if msg.role == "assistant" and msg.status == "streaming" %}data-streaming-message-id="{{ msg.id }}"{% endif %}>
+              {% if msg.role == "user" %}
+                <div class="chat-user-wrap">
+                  <div class="chat-user-bubble">{{ msg.content }}</div>
+                </div>
+              {% else %}
+                <div class="chat-assistant-wrap">
+                  <div class="chat-turn-header">
+                    <span class="chat-turn-author">{{ msg.model or "Assistant" }}</span>
+                    {% if msg.node_name %}
+                      {% if msg.status == 'streaming' %}
+                        <span class="badge badge-online chat-node-badge">{{ msg.node_name }} &middot; Streaming</span>
+                      {% elif msg.status == 'stopped' %}
+                        <span class="badge badge-sleeping chat-node-badge">{{ msg.node_name }} &middot; Stopped</span>
+                      {% elif msg.status == 'failed' %}
+                        <span class="badge badge-sleeping chat-node-badge">{{ msg.node_name }} &middot; Error</span>
+                      {% else %}
+                        <span class="badge badge-healthy chat-node-badge">{{ msg.node_name }}</span>
+                      {% endif %}
+                    {% endif %}
+                  </div>
+                  {{ render_assistant_body(msg) }}
+                </div>
+              {% endif %}
+            </article>
+          {% endfor %}
+        {% else %}
+          <p class="vscode-empty-hint workspace-agent-empty">Ask the coding agent to inspect files, write code, or run checks in the active project.</p>
+        {% endif %}
       </div>
       <form id="chat-form" class="chat-composer-wrap workspace-agent-composer">
-        <input type="hidden" id="chat_conv_id" name="conversation_id" value="">
+        <input type="hidden" id="chat_conv_id" name="conversation_id" value="{{ active_conversation.id if active_conversation else '' }}">
         <input type="hidden" id="workspace_chat_id" name="workspace_id" value="{{ active_workspace_id or '' }}">
         <input type="hidden" id="chat_system_prompt" name="system_prompt" value="">
         <input type="hidden" name="temperature" value="0.2">

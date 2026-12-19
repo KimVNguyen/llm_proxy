@@ -15,7 +15,7 @@
            hx-swap="outerHTML"
            hx-sync="this:replace"
            hx-trigger="input changed delay:300ms, search"
-           hx-vals='{"active_id": "{{ active_conversation.id if active_conversation else "" }}", "active_notebook_id": "{{ active_notebook.id if active_notebook else "" }}", "limit": "{{ chat_limit or 50 }}"}'>
+           hx-vals='{"active_id": "{{ active_conversation.id if active_conversation else "" }}", "active_notebook_id": "{{ active_notebook.id if active_notebook else "" }}", "active_workspace_id": "{{ active_workspace_id if active_workspace_id is defined and active_workspace_id else "" }}", "limit": "{{ chat_limit or 50 }}"}'>
     <details id="sidebar-new-menu" class="sidebar-new-menu vscode-new-menu">
       <summary class="vscode-icon-btn sidebar-new-summary" title="New chat or notebook" aria-label="Create new chat or notebook">
         {{ plus_icon(15) }}
@@ -436,20 +436,59 @@
         <div class="sidebar-chat-list vscode-tree-list" role="list" aria-label="Workspace projects">
           {% for ws in workspaces %}
             {% set is_active_ws = active_workspace_id is defined and active_workspace_id and ws.id == active_workspace_id %}
-            <div class="sidebar-chat-item vscode-tree-row {% if is_active_ws %}active{% endif %}" role="listitem">
-              <a href="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}"
-                 class="sidebar-chat-link vscode-tree-link"
-                 {% if is_active_ws %}aria-current="page"{% endif %}
-                 hx-get="{{ mount_path }}/partials/workspace?workspace_id={{ ws.id }}"
-                 hx-target="#tab-content"
-                 hx-push-url="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="16 18 22 12 16 6"></polyline>
-                  <polyline points="8 6 2 12 8 18"></polyline>
-                </svg>
-                <span class="vscode-tree-label">{{ ws.name }}</span>
-                <span class="sidebar-project-trust">{{ ws.trust_preset }}</span>
-              </a>
+            <div class="sidebar-notebook-accordion{% if is_active_ws %} is-open{% endif %}" role="listitem" data-project-accordion="{{ ws.id }}">
+              <div class="sidebar-chat-item vscode-tree-row {% if is_active_ws %}active{% endif %}">
+                <a href="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}"
+                   class="sidebar-chat-link vscode-tree-link"
+                   {% if is_active_ws %}aria-current="page"{% endif %}
+                   hx-get="{{ mount_path }}/partials/workspace?workspace_id={{ ws.id }}"
+                   hx-target="#tab-content"
+                   hx-push-url="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="16 18 22 12 16 6"></polyline>
+                    <polyline points="8 6 2 12 8 18"></polyline>
+                  </svg>
+                  <span class="vscode-tree-label">{{ ws.name }}</span>
+                  <span class="sidebar-project-trust">{{ ws.trust_preset }}</span>
+                </a>
+                <a href="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}&amp;new_chat=1"
+                   class="vscode-icon-btn"
+                   title="New chat in {{ ws.name }}"
+                   aria-label="New chat in {{ ws.name }}"
+                   hx-get="{{ mount_path }}/partials/workspace?workspace_id={{ ws.id }}&amp;new_chat=1"
+                   hx-target="#tab-content"
+                   hx-push-url="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}&amp;new_chat=1">{{ plus_icon(13) }}</a>
+              </div>
+              {% if is_active_ws %}
+                <div class="sidebar-notebook-children vscode-tree-children" role="group" aria-label="{{ ws.name }} chats">
+                  <div class="sidebar-notebook-chat-sublist sidebar-project-chat-sublist">
+                    {% if workspace_conversations %}
+                      {% for conv in workspace_conversations %}
+                        {% set is_active_ws_conv = active_tab == 'workspace' and active_conversation and conv.id == active_conversation.id %}
+                        <div class="sidebar-chat-item sidebar-notebook-chat-item vscode-tree-row {% if is_active_ws_conv %}active{% endif %}">
+                          <a href="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}&amp;conversation_id={{ conv.id }}"
+                             class="sidebar-chat-link sidebar-notebook-chat-link vscode-tree-link"
+                             {% if is_active_ws_conv %}aria-current="page"{% endif %}
+                             hx-get="{{ mount_path }}/partials/workspace?workspace_id={{ ws.id }}&amp;conversation_id={{ conv.id }}"
+                             hx-target="#tab-content"
+                             hx-push-url="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ ws.id }}&amp;conversation_id={{ conv.id }}">
+                            {{ chat_icon(13) }}
+                            <span class="vscode-tree-label">{{ conv.title }}</span>
+                          </a>
+                          <button type="button"
+                                  class="sidebar-chat-rename"
+                                  title="Rename chat"
+                                  aria-label="Rename chat: {{ conv.title }}"
+                                  data-conv-id="{{ conv.id }}"
+                                  data-conv-title="{{ conv.title }}">{{ pencil_icon() }}</button>
+                        </div>
+                      {% endfor %}
+                    {% else %}
+                      <p class="vscode-empty-hint">No project chats yet.</p>
+                    {% endif %}
+                  </div>
+                </div>
+              {% endif %}
             </div>
           {% endfor %}
         </div>

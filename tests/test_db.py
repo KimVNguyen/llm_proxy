@@ -880,7 +880,7 @@ async def test_database_notebooks_sources_notes_crud_sql_paths() -> None:
 async def test_database_chat_conversations_and_messages_crud_sql_paths() -> None:
     """Database chat conversation and message repository methods cover full CRUD SQL paths."""
     now = datetime(2026, 12, 14, tzinfo=UTC)
-    conv_row = (10, "Lore Chat", "qwen-32b", "", 0.7, "", 0, None, now, now)
+    conv_row = (10, "Lore Chat", "qwen-32b", "", 0.7, "", 0, None, None, now, now)
     conv_updated_row = (
         10,
         "Renamed Chat",
@@ -890,10 +890,11 @@ async def test_database_chat_conversations_and_messages_crud_sql_paths() -> None
         "sum",
         2,
         None,
+        None,
         now,
         now,
     )
-    conv_nb_row = (10, "Renamed Chat", "qwen-32b", "", 0.5, "sum", 2, 4, now, now)
+    conv_nb_row = (10, "Renamed Chat", "qwen-32b", "", 0.5, "sum", 2, 4, None, now, now)
     msg_row = (20, 10, "user", "Hello", "", "completed", "qwen-32b", "", now)
     msg_updated_row = (
         20,

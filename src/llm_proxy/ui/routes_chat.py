@@ -108,6 +108,7 @@ def register_chat_routes(
         request: Request,
         active_id: int | None = None,
         active_notebook_id: int | None = None,
+        active_workspace_id: int | None = None,
         limit: int = 50,
         q: str = "",
     ) -> HTMLResponse:
@@ -119,24 +120,33 @@ def register_chat_routes(
         sidebar_ctx = await build_sidebar_context(
             db,
             active_notebook=active_notebook,
+            active_workspace_id=active_workspace_id,
             chat_limit=limit,
             chat_query=q,
         )
         conversations = sidebar_ctx["conversations"]
         nb_convs = sidebar_ctx["notebook_conversations"]
+        ws_convs = sidebar_ctx["workspace_conversations"]
         if active_id is not None:
             active_conv = await db.get_conversation(active_id)
         elif active_notebook is not None:
             active_conv = nb_convs[0] if nb_convs else None
+        elif active_workspace_id is not None:
+            active_conv = ws_convs[0] if ws_convs else None
         else:
             active_conv = conversations[0] if conversations else None
         sidebar_ctx["active_conversation"] = active_conv
+        resolved_tab = (
+            "notebooks"
+            if active_notebook is not None
+            else ("workspace" if active_workspace_id is not None else "chat")
+        )
         return templates.TemplateResponse(
             request=request,
             name="_sidebar_chats.html",
             context={
                 "mount_path": mount_path,
-                "active_tab": "notebooks" if active_notebook is not None else "chat",
+                "active_tab": resolved_tab,
                 **sidebar_ctx,
                 "oob": False,
             },
@@ -366,10 +376,13 @@ def register_chat_routes(
                 if active_source_id.strip().isdigit()
                 else None
             )
+            parsed_ws_id = (
+                int(workspace_id.strip()) if workspace_id.strip().isdigit() else None
+            )
             scoped_ws_root: str | None = None
             effective_builtin_tools = list(builtin_tools) if builtin_tools else []
-            if workspace_id.strip().isdigit() and hasattr(db, "get_workspace"):
-                ws_rec = await db.get_workspace(int(workspace_id.strip()))  # type: ignore[attr-defined]
+            if parsed_ws_id is not None and hasattr(db, "get_workspace"):
+                ws_rec = await db.get_workspace(parsed_ws_id)  # type: ignore[attr-defined]
                 if ws_rec is not None:
                     from llm_proxy.ui.routes_workspaces import _resolve_workspace_dir
 
@@ -390,6 +403,7 @@ def register_chat_routes(
                     system_prompt=system_prompt,
                     temperature=temp_val,
                     notebook_id=parsed_notebook_id,
+                    workspace_id=parsed_ws_id,
                 )
             else:
                 updated_title = (

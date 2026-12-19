@@ -48,17 +48,22 @@ async def build_sidebar_context(
     *,
     active_conversation: ChatConversation | None = None,
     active_notebook: NotebookRecord | None = None,
+    active_workspace_id: int | None = None,
     notebook_conversations: list[ChatConversation] | None = None,
+    workspace_conversations: list[ChatConversation] | None = None,
     notebook_sources: list[Any] | None = None,
     notebook_notes: list[Any] | None = None,
     all_notebooks: list[NotebookRecord] | None = None,
     chat_limit: int = 50,
     chat_query: str = "",
 ) -> dict[str, Any]:
-    """Assemble standalone conversations, active-notebook tree (chats, sources, notes), and Notebooks for #sidebar-chats."""
+    """Assemble standalone conversations, active-notebook tree, active-project chats, and Notebooks/Projects for #sidebar-chats."""
     resolved_limit = max(1, min(500, chat_limit))
     cleaned_q = chat_query.strip()
     need_nb_convs = active_notebook is not None and notebook_conversations is None
+    need_ws_convs = (
+        active_workspace_id is not None and workspace_conversations is None
+    )
     need_nb_sources = active_notebook is not None and notebook_sources is None
     need_nb_notes = active_notebook is not None and notebook_notes is None
     coros: list[Any] = [
@@ -79,6 +84,15 @@ async def build_sidebar_context(
             db.list_conversations(
                 limit=50,
                 notebook_id=active_notebook.id,
+                query=cleaned_q or None,
+            )
+        )
+    if need_ws_convs:
+        assert active_workspace_id is not None
+        coros.append(
+            db.list_conversations(
+                limit=50,
+                workspace_id=active_workspace_id,
                 query=cleaned_q or None,
             )
         )
@@ -109,6 +123,15 @@ async def build_sidebar_context(
         resolved_nb_convs = (
             list(notebook_conversations)
             if active_notebook is not None and notebook_conversations is not None
+            else []
+        )
+    if need_ws_convs:
+        resolved_ws_convs = results[idx]
+        idx += 1
+    else:
+        resolved_ws_convs = (
+            list(workspace_conversations)
+            if active_workspace_id is not None and workspace_conversations is not None
             else []
         )
     if need_nb_sources:
@@ -148,6 +171,8 @@ async def build_sidebar_context(
         "chat_has_more": chat_has_more,
         "notebooks": notebooks,
         "workspaces": workspaces,
+        "active_workspace_id": active_workspace_id,
+        "workspace_conversations": resolved_ws_convs,
         "notebook_conversations": resolved_nb_convs,
         "notebook_sources": resolved_nb_sources,
         "notebook_notes": resolved_nb_notes,

@@ -587,6 +587,7 @@ class ChatConversation(BaseModel):
     summary: str = ""
     summary_through_message_id: int = 0
     notebook_id: int | None = None
+    workspace_id: int | None = None
     created_at: datetime
     updated_at: datetime
 

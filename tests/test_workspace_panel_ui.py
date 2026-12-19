@@ -196,3 +196,95 @@ def test_workspace_agent_defaults_to_first_strata_model() -> None:
     assert pick_default_strata_model(opts) == "strata::qwen4-35b-a3b"
     assert pick_default_strata_model([opts[0]]) == "bosgame::gemma-4"
     assert pick_default_strata_model([]) == ""
+
+
+def test_per_project_chat_history_and_isolation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Project chats are stored per workspace_id, excluded from standalone Chats, and load in Workspace IDE."""
+    dir_a = tmp_path / "proj-a"
+    dir_b = tmp_path / "proj-b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    db = FakeDatabase()
+    settings = Settings(
+        _env_file=None,
+        ui_require_auth=False,
+        agent_workspace_root=str(tmp_path),
+    )
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=FakePowerManager(db),
+        mount_ui_app=True,
+    )
+    client = TestClient(app)
+    csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
+    ws_a = client.post(
+        "/ui/api/workspaces",
+        json={"name": "proj-a", "root_path": str(dir_a), "trust_preset": "balanced"},
+        headers=csrf,
+    ).json()
+    ws_b = client.post(
+        "/ui/api/workspaces",
+        json={"name": "proj-b", "root_path": str(dir_b), "trust_preset": "balanced"},
+        headers=csrf,
+    ).json()
+
+    from llm_proxy.ui.chat_runner import ChatTurnRunner
+
+    async def _fake_run(self, job, **kwargs):  # type: ignore[no-untyped-def]
+        self.chat_manager.publish(job, "done", {"status": "completed"})
+
+    monkeypatch.setattr(ChatTurnRunner, "run", _fake_run)
+
+    import json
+    import re
+
+    r_a = client.post(
+        "/ui/chat/send",
+        data={"message": "Inspect alpha module", "workspace_id": str(ws_a["id"])},
+        headers=csrf,
+    )
+    assert r_a.status_code == 200
+    m_a = re.search(r"event:\s*conversation\s*\ndata:\s*(\{[^\n]+\})", r_a.text)
+    assert m_a is not None
+    conv_a_id = json.loads(m_a.group(1))["id"]
+
+    r_b = client.post(
+        "/ui/chat/send",
+        data={"message": "Inspect beta module", "workspace_id": str(ws_b["id"])},
+        headers=csrf,
+    )
+    assert r_b.status_code == 200
+    m_b = re.search(r"event:\s*conversation\s*\ndata:\s*(\{[^\n]+\})", r_b.text)
+    assert m_b is not None
+    conv_b_id = json.loads(m_b.group(1))["id"]
+
+    # Standalone Chats tab must not mix in project chats
+    standalone_html = client.get("/ui/?tab=chat").text
+    assert f"conversation_id={conv_a_id}" not in standalone_html
+    assert f"conversation_id={conv_b_id}" not in standalone_html
+
+    # Workspace A loads its own chat history and shows it in Projects sidebar
+    ws_a_html = client.get(f"/ui/partials/workspace?workspace_id={ws_a['id']}").text
+    assert "Inspect alpha module" in ws_a_html
+    assert "Inspect beta module" not in ws_a_html
+    assert f'value="{conv_a_id}"' in ws_a_html
+    assert f"workspace_id={ws_a['id']}&amp;conversation_id={conv_a_id}" in ws_a_html
+
+    # new_chat=1 opens a fresh blank chat in Workspace A
+    new_chat_html = client.get(
+        f"/ui/partials/workspace?workspace_id={ws_a['id']}&new_chat=1"
+    ).text
+    assert 'id="chat_conv_id" name="conversation_id" value=""' in new_chat_html
+    assert 'class="chat-user-bubble">Inspect alpha module' not in new_chat_html
+    assert 'class="vscode-empty-hint workspace-agent-empty"' in new_chat_html
+
+    # Sidebar partial with active_workspace_id lists project chats for that project
+    sb_html = client.get(
+        f"/ui/partials/chat/sidebar?active_workspace_id={ws_a['id']}"
+    ).text
+    assert f"workspace_id={ws_a['id']}&amp;conversation_id={conv_a_id}" in sb_html
+    assert f"conversation_id={conv_b_id}" not in sb_html
+

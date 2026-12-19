@@ -191,6 +191,87 @@ def pick_default_strata_model(model_options: list[dict[str, str]]) -> str:
     return str(model_options[0].get("id") or "") if model_options else ""
 
 
+async def build_workspace_page_context(
+    db: DatabaseProtocol,
+    *,
+    workspace_id: int | None = None,
+    conversation_id: int | None = None,
+    new: int = 0,
+    new_chat: int = 0,
+    mount_path: str = "/ui",
+    status_cache: Any = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Build template context for the Workspace IDE, including per-project chat history."""
+    from llm_proxy.catalog import build_model_catalog
+    from llm_proxy.ui.builtin_tools import available_builtin_tool_options
+    from llm_proxy.ui.sidebar import build_sidebar_context
+
+    workspaces = await db.list_workspaces()  # type: ignore[attr-defined]
+    effective_ws_id = workspace_id
+    if effective_ws_id is None and workspaces:
+        effective_ws_id = workspaces[0].id
+
+    ws_convs: list[Any] = (
+        await db.list_conversations(limit=50, workspace_id=effective_ws_id)
+        if effective_ws_id is not None
+        else []
+    )
+    active_conv = None
+    if not new_chat:
+        if conversation_id is not None:
+            cand = await db.get_conversation(conversation_id)
+            if cand is not None and (
+                cand.workspace_id is None or cand.workspace_id == effective_ws_id
+            ):
+                active_conv = cand
+        if active_conv is None and ws_convs:
+            active_conv = ws_convs[0]
+
+    instances, sb_ctx, all_mcp_servers = await asyncio.gather(
+        db.list_instances(),
+        build_sidebar_context(
+            db,
+            active_conversation=active_conv,
+            active_workspace_id=effective_ws_id,
+            workspace_conversations=ws_convs,
+        ),
+        db.list_mcp_servers(),
+    )
+    messages = (
+        await db.list_chat_messages(active_conv.id) if active_conv is not None else []
+    )
+    catalog = build_model_catalog(instances, disambiguate_duplicates=True)
+    model_options = [{"id": entry.option_id, "label": entry.label} for entry in catalog]
+    node_status_map: dict[str, tuple[bool, bool]] = {}
+    if status_cache is not None:
+        node_names = {inst.node_name for inst in instances if inst.node_name}
+        node_names.update(m.node_name for m in messages if m.node_name)
+        for n in node_names:
+            snap = status_cache.get(n)
+            if snap is not None:
+                node_status_map[n] = snap
+
+    return {
+        **sb_ctx,
+        "active_tab": "workspace",
+        "workspaces": workspaces,
+        "active_workspace_id": effective_ws_id,
+        "active_conversation": active_conv,
+        "messages": messages,
+        "show_create_form": bool(new),
+        "model_options": model_options,
+        "default_agent_model": pick_default_strata_model(model_options),
+        "node_status_map": node_status_map,
+        "mcp_servers": [s for s in all_mcp_servers if s.enabled and s.cached_tools],
+        "builtin_tool_options": (
+            available_builtin_tool_options(settings) if settings is not None else []
+        ),
+        "agent_allow_terminal": bool(settings.agent_allow_terminal) if settings else False,
+        "mount_path": mount_path,
+    }
+
+
 def register_workspace_routes(
     router: APIRouter,
     *,
@@ -203,38 +284,27 @@ def register_workspace_routes(
 ) -> None:
     """Register coding-agent workspace HTML partial, API endpoints, and WS terminal bridge."""
 
-    async def _build_workspace_context(
-        *, workspace_id: int | None = None, new: int = 0
-    ) -> dict[str, Any]:
-        from llm_proxy.ui.routes_chat import build_chat_context
-
-        workspaces = await db.list_workspaces()  # type: ignore[attr-defined]
-        chat_ctx = await build_chat_context(
+    @router.get("/partials/workspace", response_class=HTMLResponse)
+    async def workspace_panel_partial(
+        request: Request,
+        workspace_id: int | None = None,
+        conversation_id: int | None = None,
+        new: int = 0,
+        new_chat: int = 0,
+    ) -> HTMLResponse:
+        if templates is None:
+            return HTMLResponse('<section id="workspace-ide-panel"></section>')
+        ctx = await build_workspace_page_context(
             db,
-            None,
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            new=new,
+            new_chat=new_chat,
             mount_path=mount_path,
             status_cache=status_cache,
             settings=settings,
         )
-        model_options = chat_ctx.get("model_options", [])
-        return {
-            "workspaces": workspaces,
-            "active_workspace_id": workspace_id,
-            "show_create_form": bool(new),
-            "model_options": model_options,
-            "default_agent_model": pick_default_strata_model(model_options),
-            "builtin_tool_options": chat_ctx.get("builtin_tool_options", []),
-            "agent_allow_terminal": settings.agent_allow_terminal,
-            "mount_path": mount_path,
-        }
-
-    @router.get("/partials/workspace", response_class=HTMLResponse)
-    async def workspace_panel_partial(
-        request: Request, workspace_id: int | None = None, new: int = 0
-    ) -> HTMLResponse:
-        if templates is None:
-            return HTMLResponse('<section id="workspace-ide-panel"></section>')
-        ctx = await _build_workspace_context(workspace_id=workspace_id, new=new)
+        ctx["oob"] = True
         return templates.TemplateResponse(request, "_workspace_panel.html", ctx)
 
     @router.get("/api/workspaces")

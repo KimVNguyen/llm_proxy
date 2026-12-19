@@ -1759,10 +1759,13 @@
             }
             if (window.htmx && convIdInput && convIdInput.value) {
               var nbHidden = form.querySelector('input[name="notebook_id"]');
+              var wsHidden = form.querySelector('input[name="workspace_id"]');
               var curConvId = String(lastConvId || convIdInput.value);
               var listSel = nbHidden && nbHidden.value
                 ? ".sidebar-notebook-chat-list .sidebar-chat-rename"
-                : ".sidebar-chat-list .sidebar-chat-rename";
+                : (wsHidden && wsHidden.value
+                  ? ".sidebar-project-chat-sublist .sidebar-chat-rename"
+                  : ".sidebar-chat-list .sidebar-chat-rename");
               var firstRenameBtn = document.querySelector("#sidebar-chats " + listSel);
               var sidebarMatches = Boolean(
                 firstRenameBtn &&
@@ -1773,6 +1776,8 @@
                 var sbUrl = mountPath + "/partials/chat/sidebar?active_id=" + encodeURIComponent(convIdInput.value);
                 if (nbHidden && nbHidden.value) {
                   sbUrl += "&active_notebook_id=" + encodeURIComponent(nbHidden.value);
+                } else if (wsHidden && wsHidden.value) {
+                  sbUrl += "&active_workspace_id=" + encodeURIComponent(wsHidden.value);
                 }
                 window.htmx.ajax(
                   "GET",
