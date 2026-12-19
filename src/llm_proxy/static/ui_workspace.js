@@ -45,8 +45,6 @@
     const drawerTabs = Array.from(panel.querySelectorAll("[data-drawer-tab]"));
     const diagBtn = document.getElementById("workspace-diagnostics-btn");
     const termBtn = document.getElementById("workspace-terminal-connect-btn");
-    const termForm = document.getElementById("workspace-terminal-form");
-    const termInput = document.getElementById("workspace-terminal-input");
     const agentPane = document.getElementById("workspace-agent-pane");
     const agentResizer = document.getElementById("workspace-resizer-agent");
     const agentToggleBtn = document.getElementById("workspace-agent-toggle-btn");
@@ -358,25 +356,56 @@
         tabBtn.classList.toggle("active", isTarget);
         tabBtn.setAttribute("aria-selected", isTarget ? "true" : "false");
       }
-      if (termForm) termForm.hidden = tabName !== "terminal";
       if (drawerOut) {
         drawerOut.hidden = false;
         drawerOut.textContent = drawerBuffers[tabName] || "";
+        drawerOut.setAttribute(
+          "aria-label",
+          tabName === "terminal" ? "Interactive terminal" : "Workspace problems"
+        );
       }
       if (drawerClearBtn) drawerClearBtn.hidden = false;
     }
 
-    function stripAnsi(text) {
-      return String(text || "")
-        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    function applyTerminalChunk(current, chunk) {
+      let out = String(current || "");
+      let raw = String(chunk || "");
+      // Clear screen sequences (e.g., Ctrl+L / clear)
+      const clearIdx = raw.lastIndexOf("\x1b[2J");
+      if (clearIdx !== -1) {
+        out = "";
+        raw = raw.slice(clearIdx + 4);
+      }
+      // Strip OSC sequences and CSI sequences other than carriage/backspace
+      raw = raw
         .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-        .replace(/\r\n/g, "\n")
-        .replace(/\r/g, "");
+        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+        .replace(/\r\n/g, "\n");
+      for (let i = 0; i < raw.length; i += 1) {
+        const ch = raw[i];
+        if (ch === "\x08" || ch === "\x7f") {
+          if (out.length > 0 && out[out.length - 1] !== "\n") {
+            out = out.slice(0, -1);
+          }
+        } else if (ch === "\r") {
+          const nl = out.lastIndexOf("\n");
+          out = nl === -1 ? "" : out.slice(0, nl + 1);
+        } else {
+          out += ch;
+        }
+      }
+      return out;
     }
 
     function setDrawerText(tabName, text, append) {
-      const cleaned = tabName === "terminal" ? stripAnsi(text) : String(text || "");
-      drawerBuffers[tabName] = append ? (drawerBuffers[tabName] || "") + cleaned : cleaned;
+      if (tabName === "terminal") {
+        drawerBuffers[tabName] = append
+          ? applyTerminalChunk(drawerBuffers[tabName] || "", text)
+          : applyTerminalChunk("", text);
+      } else {
+        const str = String(text || "");
+        drawerBuffers[tabName] = append ? (drawerBuffers[tabName] || "") + str : str;
+      }
       if (activeDrawerTab === tabName && drawerOut) {
         drawerOut.textContent = drawerBuffers[tabName];
         drawerOut.scrollTop = drawerOut.scrollHeight;
@@ -888,7 +917,7 @@
               if (termBtn) termBtn.textContent = "Disconnect";
               setStatus("Terminal Connected", "badge-online");
               setDrawerText("terminal", "Connected to sandboxed PTY.\n", false);
-              if (opts.focus && termInput) termInput.focus();
+              if (opts.focus && drawerOut) drawerOut.focus();
               if (!settled) {
                 settled = true;
                 resolve(true);
@@ -935,17 +964,67 @@
       });
     }
 
-    if (termForm && termInput) {
-      termForm.addEventListener("submit", async (evt) => {
+    if (drawerOut) {
+      drawerOut.addEventListener("click", () => {
+        if (activeDrawerTab !== "terminal") return;
+        drawerOut.focus();
+        if (!wsSocket || wsSocket.readyState !== WebSocket.OPEN) {
+          connectTerminal({ focus: true });
+        }
+      });
+
+      drawerOut.addEventListener("keydown", async (evt) => {
+        if (activeDrawerTab !== "terminal") return;
+        if (evt.metaKey) return;
+        const sel = window.getSelection ? String(window.getSelection() || "") : "";
+        if (evt.ctrlKey && evt.key.toLowerCase() === "c" && sel) {
+          return;
+        }
+        let seq = "";
+        if (evt.ctrlKey && evt.key.toLowerCase() === "c") {
+          seq = "\x03";
+        } else if (evt.ctrlKey && evt.key.toLowerCase() === "d") {
+          seq = "\x04";
+        } else if (evt.ctrlKey && evt.key.toLowerCase() === "l") {
+          seq = "\x0c";
+        } else if (evt.key === "Enter") {
+          seq = "\n";
+        } else if (evt.key === "Backspace") {
+          seq = "\x7f";
+        } else if (evt.key === "Tab") {
+          seq = "\t";
+        } else if (evt.key === "Escape") {
+          seq = "\x1b";
+        } else if (evt.key === "ArrowUp") {
+          seq = "\x1b[A";
+        } else if (evt.key === "ArrowDown") {
+          seq = "\x1b[B";
+        } else if (evt.key === "ArrowRight") {
+          seq = "\x1b[C";
+        } else if (evt.key === "ArrowLeft") {
+          seq = "\x1b[D";
+        } else if (evt.key.length === 1 && !evt.ctrlKey && !evt.altKey) {
+          seq = evt.key;
+        }
+        if (!seq) return;
         evt.preventDefault();
-        const cmd = termInput.value;
-        if (!cmd) return;
         if (!wsSocket || wsSocket.readyState !== WebSocket.OPEN) {
           const ok = await connectTerminal({ focus: true });
           if (!ok || !wsSocket || wsSocket.readyState !== WebSocket.OPEN) return;
         }
-        wsSocket.send(cmd + "\n");
-        termInput.value = "";
+        wsSocket.send(seq);
+      });
+
+      drawerOut.addEventListener("paste", async (evt) => {
+        if (activeDrawerTab !== "terminal") return;
+        const text = evt.clipboardData ? evt.clipboardData.getData("text") : "";
+        if (!text) return;
+        evt.preventDefault();
+        if (!wsSocket || wsSocket.readyState !== WebSocket.OPEN) {
+          const ok = await connectTerminal({ focus: true });
+          if (!ok || !wsSocket || wsSocket.readyState !== WebSocket.OPEN) return;
+        }
+        wsSocket.send(text);
       });
     }
 

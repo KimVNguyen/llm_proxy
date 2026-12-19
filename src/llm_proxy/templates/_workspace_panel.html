@@ -153,13 +153,12 @@
             <button type="button" id="workspace-drawer-hide-btn" class="btn btn-secondary btn-sm" title="Hide terminal panel" aria-label="Hide terminal panel">Hide</button>
           </div>
         </div>
-        <pre id="workspace-drawer-output" class="workspace-drawer-output" role="region" aria-live="polite"></pre>
-        <form id="workspace-terminal-form" class="workspace-terminal-form">
-          <span class="workspace-terminal-prompt" aria-hidden="true">$</span>
-          <label class="sr-only" for="workspace-terminal-input">Terminal command</label>
-          <input id="workspace-terminal-input" type="text" placeholder="Type a shell command and press Enter…" autocomplete="off" />
-          <button type="submit" class="btn btn-primary btn-sm">Send</button>
-        </form>
+        <pre id="workspace-drawer-output"
+             class="workspace-drawer-output workspace-terminal-surface"
+             tabindex="0"
+             role="region"
+             aria-label="Interactive terminal"
+             aria-live="polite"></pre>
       </div>
     </div>
 

@@ -5008,12 +5008,18 @@ body.vscode-workbench #notebook-right-toggle {
   margin: 0;
   padding: 10px 14px;
   overflow-y: auto;
+  background: var(--bg);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   line-height: 1.45;
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
+  cursor: text;
+}
+.workspace-drawer-output:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .workspace-terminal-form {

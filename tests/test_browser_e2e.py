@@ -1914,9 +1914,10 @@ async def test_playwright_workspace_ide_terminal_and_auto_file_sync(
                         timeout=8000,
                     )
 
-                    # 2. Submitting a command in #workspace-terminal-input runs it and renders clean output
-                    await page.fill("#workspace-terminal-input", "echo e2e_terminal_ok")
-                    await page.click("#workspace-terminal-form button[type='submit']")
+                    # 2. Typing directly in the unified terminal window runs the command cleanly
+                    await page.click("#workspace-drawer-output")
+                    await page.keyboard.type("echo e2e_terminal_ok")
+                    await page.keyboard.press("Enter")
                     await page.wait_for_function(
                         "() => (document.getElementById('workspace-drawer-output')?.textContent || '').includes('e2e_terminal_ok')",
                         timeout=8000,
