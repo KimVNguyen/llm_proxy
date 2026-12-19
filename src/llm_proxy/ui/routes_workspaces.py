@@ -312,6 +312,58 @@ def register_workspace_routes(
         ctx["oob"] = True
         return templates.TemplateResponse(request, "_workspace_panel.html", ctx)
 
+    @router.post(
+        "/partials/workspace/{workspace_id}/chats/new",
+        response_class=HTMLResponse,
+    )
+    async def workspace_new_chat_partial(
+        request: Request, workspace_id: int
+    ) -> HTMLResponse:
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        conv = await db.create_conversation(
+            title="New Chat",
+            workspace_id=workspace_id,
+        )
+        if templates is None:
+            return HTMLResponse('<section id="workspace-ide-panel"></section>')
+        ctx = await build_workspace_page_context(
+            db,
+            workspace_id=workspace_id,
+            conversation_id=conv.id,
+            mount_path=mount_path,
+            status_cache=status_cache,
+            settings=settings,
+        )
+        ctx["oob"] = True
+        return templates.TemplateResponse(request, "_workspace_panel.html", ctx)
+
+    @router.post(
+        "/partials/workspace/{workspace_id}/chats/{conversation_id}/delete",
+        response_class=HTMLResponse,
+    )
+    async def workspace_delete_chat_partial(
+        request: Request, workspace_id: int, conversation_id: int
+    ) -> HTMLResponse:
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        conv = await db.get_conversation(conversation_id)
+        if conv is not None and conv.workspace_id == workspace_id:
+            await db.delete_conversation(conversation_id)
+        if templates is None:
+            return HTMLResponse('<section id="workspace-ide-panel"></section>')
+        ctx = await build_workspace_page_context(
+            db,
+            workspace_id=workspace_id,
+            mount_path=mount_path,
+            status_cache=status_cache,
+            settings=settings,
+        )
+        ctx["oob"] = True
+        return templates.TemplateResponse(request, "_workspace_panel.html", ctx)
+
     @router.get("/api/workspaces")
     async def api_list_workspaces() -> dict[str, Any]:
         workspaces = await db.list_workspaces()  # type: ignore[attr-defined]

@@ -158,7 +158,15 @@
           <h2>Agent</h2>
           <span id="chat-status" class="badge badge-checking" role="status" aria-live="polite">Ready</span>
         </div>
-        <button type="button" id="workspace-agent-new-chat-btn" class="btn btn-secondary btn-sm">New Chat</button>
+        <button type="button"
+                id="workspace-agent-new-chat-btn"
+                class="btn btn-secondary btn-sm"
+                {% if active_workspace_id %}
+                hx-post="{{ mount_path }}/partials/workspace/{{ active_workspace_id }}/chats/new"
+                hx-target="#tab-content"
+                hx-push-url="{{ mount_path }}/?tab=workspace&amp;workspace_id={{ active_workspace_id }}"
+                hx-disabled-elt="this"
+                {% endif %}>New Chat</button>
       </div>
       <div id="chat-error" class="alert alert-error workspace-agent-alert" role="alert" style="display: none;"></div>
       <div id="chat-messages" class="chat-thread workspace-agent-messages" role="log" aria-live="polite" aria-relevant="additions text">

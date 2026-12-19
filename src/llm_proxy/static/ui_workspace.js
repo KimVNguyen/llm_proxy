@@ -156,6 +156,7 @@
 
     if (agentNewChatBtn) {
       agentNewChatBtn.addEventListener("click", () => {
+        if (agentNewChatBtn.hasAttribute("hx-post")) return;
         if (chatConvIdEl) chatConvIdEl.value = "";
         if (chatMessagesEl) {
           chatMessagesEl.textContent = "";
@@ -479,6 +480,7 @@
 
     if (agentNewChatBtn) {
       agentNewChatBtn.addEventListener("click", () => {
+        if (agentNewChatBtn.hasAttribute("hx-post")) return;
         if (chatConvIdEl) chatConvIdEl.value = "";
         if (chatMessagesEl) {
           chatMessagesEl.textContent = "";
@@ -777,6 +779,7 @@
 
     if (agentNewChatBtn) {
       agentNewChatBtn.addEventListener("click", () => {
+        if (agentNewChatBtn.hasAttribute("hx-post")) return;
         if (chatConvIdEl) chatConvIdEl.value = "";
         if (chatMessagesEl) {
           chatMessagesEl.textContent = "";

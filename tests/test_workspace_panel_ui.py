@@ -380,3 +380,45 @@ def test_workspace_command_whitelist_crud_and_approval_flow(
     )
 
 
+def test_workspace_chats_new_and_delete_partials(tmp_path: Path) -> None:
+    """Workspace chats can be created and deleted just like notebook chats."""
+    proj_dir = tmp_path / "proj-chats"
+    proj_dir.mkdir()
+    db = FakeDatabase()
+    settings = Settings(
+        _env_file=None,
+        ui_require_auth=False,
+        agent_workspace_root=str(tmp_path),
+    )
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=FakePowerManager(db),
+        mount_ui_app=True,
+    )
+    client = TestClient(app)
+    csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
+    ws = client.post(
+        "/ui/api/workspaces",
+        json={"name": "proj-chats", "root_path": str(proj_dir), "trust_preset": "balanced"},
+        headers=csrf,
+    ).json()
+    wid = ws["id"]
+
+    new_resp = client.post(f"/ui/partials/workspace/{wid}/chats/new", headers=csrf)
+    assert new_resp.status_code == 200
+    assert 'id="sidebar-project-chats-menu"' in new_resp.text
+    convs = [c for c in db.conversations.values() if c.workspace_id == wid]
+    assert len(convs) == 1
+    cid = convs[0].id
+    assert f'value="{cid}"' in new_resp.text
+    assert f"/ui/partials/workspace/{wid}/chats/{cid}/delete" in new_resp.text
+
+    del_resp = client.post(
+        f"/ui/partials/workspace/{wid}/chats/{cid}/delete", headers=csrf
+    )
+    assert del_resp.status_code == 200
+    assert cid not in db.conversations
+
+
+
