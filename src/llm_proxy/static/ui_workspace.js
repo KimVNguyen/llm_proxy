@@ -34,7 +34,10 @@
     const gutterEl = document.getElementById("workspace-editor-gutter");
     const editorEl = document.getElementById("workspace-file-editor");
     const saveBtn = document.getElementById("workspace-save-file-btn");
+    const explorerEl = document.getElementById("workspace-explorer");
+    const explorerResizer = document.getElementById("workspace-resizer-explorer");
     const drawerEl = document.getElementById("workspace-drawer");
+    const drawerResizer = document.getElementById("workspace-resizer-drawer");
     const drawerToggleBtn = document.getElementById("workspace-drawer-toggle-btn");
     const drawerHideBtn = document.getElementById("workspace-drawer-hide-btn");
     const drawerOut = document.getElementById("workspace-drawer-output");
@@ -50,6 +53,7 @@
     const whitelistInput = document.getElementById("workspace-whitelist-input");
     const whitelistList = document.getElementById("workspace-whitelist-list");
     const agentPane = document.getElementById("workspace-agent-pane");
+    const agentResizer = document.getElementById("workspace-resizer-agent");
     const agentToggleBtn = document.getElementById("workspace-agent-toggle-btn");
     const agentNewChatBtn = document.getElementById("workspace-agent-new-chat-btn");
     const chatStatusEl = document.getElementById("chat-status");
@@ -235,12 +239,112 @@
     function setDrawerVisible(visible) {
       if (!drawerEl) return;
       drawerEl.hidden = !visible;
+      if (drawerResizer) drawerResizer.hidden = !visible;
       if (drawerToggleBtn) {
         drawerToggleBtn.setAttribute("aria-expanded", visible ? "true" : "false");
         drawerToggleBtn.classList.toggle("active", visible);
         drawerToggleBtn.textContent = visible ? "Hide Terminal" : "Show Terminal";
       }
     }
+
+    function bindResizer(handle, targetEl, opts) {
+      if (!handle || !targetEl) return;
+      const axis = opts.axis; // "x" or "y"
+      const sign = opts.sign || 1;
+      const minSize = opts.minSize;
+      const maxSize = opts.maxSize;
+      const storageKey = opts.storageKey;
+      const applySize = (px) => {
+        const clamped = Math.max(minSize, Math.min(maxSize, Math.round(px)));
+        if (axis === "x") {
+          targetEl.style.width = `${clamped}px`;
+        } else {
+          targetEl.style.height = `${clamped}px`;
+        }
+        try {
+          window.localStorage.setItem(storageKey, String(clamped));
+        } catch (_err) {
+          // Ignore storage errors in private browsing.
+        }
+        if (monacoEditor) monacoEditor.layout();
+        if (monacoDiffEditor) monacoDiffEditor.layout();
+      };
+
+      try {
+        const saved = Number(window.localStorage.getItem(storageKey) || 0);
+        if (Number.isFinite(saved) && saved >= minSize && saved <= maxSize) {
+          if (axis === "x") targetEl.style.width = `${saved}px`;
+          else targetEl.style.height = `${saved}px`;
+        }
+      } catch (_err) {
+        // Ignore storage errors.
+      }
+
+      handle.addEventListener("pointerdown", (evt) => {
+        if (evt.button !== 0) return;
+        evt.preventDefault();
+        const startPos = axis === "x" ? evt.clientX : evt.clientY;
+        const rect = targetEl.getBoundingClientRect();
+        const startSize = axis === "x" ? rect.width : rect.height;
+        handle.classList.add("dragging");
+        document.body.classList.add("workspace-resizing");
+        if (typeof handle.setPointerCapture === "function") {
+          handle.setPointerCapture(evt.pointerId);
+        }
+
+        const onMove = (moveEvt) => {
+          const curPos = axis === "x" ? moveEvt.clientX : moveEvt.clientY;
+          applySize(startSize + (curPos - startPos) * sign);
+        };
+        const onUp = () => {
+          handle.classList.remove("dragging");
+          document.body.classList.remove("workspace-resizing");
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+
+      handle.addEventListener("keydown", (evt) => {
+        const step = evt.shiftKey ? 40 : 16;
+        const rect = targetEl.getBoundingClientRect();
+        const cur = axis === "x" ? rect.width : rect.height;
+        if (axis === "x" && (evt.key === "ArrowLeft" || evt.key === "ArrowRight")) {
+          evt.preventDefault();
+          const delta = (evt.key === "ArrowRight" ? step : -step) * sign;
+          applySize(cur + delta);
+        } else if (axis === "y" && (evt.key === "ArrowUp" || evt.key === "ArrowDown")) {
+          evt.preventDefault();
+          const delta = (evt.key === "ArrowDown" ? step : -step) * sign;
+          applySize(cur + delta);
+        }
+      });
+    }
+
+    bindResizer(explorerResizer, explorerEl, {
+      axis: "x",
+      sign: 1,
+      minSize: 160,
+      maxSize: 520,
+      storageKey: "llm_proxy_ws_explorer_w",
+    });
+    bindResizer(drawerResizer, drawerEl, {
+      axis: "y",
+      sign: -1,
+      minSize: 110,
+      maxSize: 520,
+      storageKey: "llm_proxy_ws_drawer_h",
+    });
+    bindResizer(agentResizer, agentPane, {
+      axis: "x",
+      sign: -1,
+      minSize: 260,
+      maxSize: 680,
+      storageKey: "llm_proxy_ws_agent_w",
+    });
 
     if (drawerToggleBtn && drawerEl) {
       drawerToggleBtn.addEventListener("click", () => {
@@ -595,8 +699,11 @@
       agentToggleBtn.addEventListener("click", () => {
         const nextHidden = !agentPane.hidden;
         agentPane.hidden = nextHidden;
+        if (agentResizer) agentResizer.hidden = nextHidden;
         agentToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
         agentToggleBtn.classList.toggle("active", !nextHidden);
+        if (monacoEditor) monacoEditor.layout();
+        if (monacoDiffEditor) monacoDiffEditor.layout();
       });
     }
 
@@ -896,8 +1003,11 @@
       agentToggleBtn.addEventListener("click", () => {
         const nextHidden = !agentPane.hidden;
         agentPane.hidden = nextHidden;
+        if (agentResizer) agentResizer.hidden = nextHidden;
         agentToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
         agentToggleBtn.classList.toggle("active", !nextHidden);
+        if (monacoEditor) monacoEditor.layout();
+        if (monacoDiffEditor) monacoDiffEditor.layout();
       });
     }
 

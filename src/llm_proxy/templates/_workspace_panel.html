@@ -76,7 +76,7 @@
   </form>
 
   <div class="workspace-ide-body">
-    <aside class="workspace-explorer" aria-label="Workspace Explorer">
+    <aside id="workspace-explorer" class="workspace-explorer" aria-label="Workspace Explorer">
       <div class="workspace-explorer-header">
         <h2>Explorer</h2>
         <span id="workspace-file-count" class="workspace-file-count">0</span>
@@ -103,6 +103,12 @@
       </div>
       <ul id="workspace-file-tree" class="workspace-file-tree" role="tree" aria-label="Workspace files"></ul>
     </aside>
+    <div id="workspace-resizer-explorer"
+         class="workspace-resizer workspace-resizer-vertical"
+         role="separator"
+         aria-orientation="vertical"
+         aria-label="Resize Explorer panel"
+         tabindex="0"></div>
 
     <div class="workspace-editor-column">
       <div class="workspace-editor-bar">
@@ -131,6 +137,12 @@
                   placeholder="Select a file from Explorer to inspect or edit…"></textarea>
       </div>
 
+      <div id="workspace-resizer-drawer"
+           class="workspace-resizer workspace-resizer-horizontal"
+           role="separator"
+           aria-orientation="horizontal"
+           aria-label="Resize Terminal panel"
+           tabindex="0"></div>
       <div id="workspace-drawer" class="workspace-drawer" aria-label="Workspace Drawer">
         <div class="workspace-drawer-header">
           <div class="segmented-nav workspace-drawer-tabs" role="tablist">
@@ -162,6 +174,12 @@
       </div>
     </div>
 
+    <div id="workspace-resizer-agent"
+         class="workspace-resizer workspace-resizer-vertical"
+         role="separator"
+         aria-orientation="vertical"
+         aria-label="Resize Agent Chat panel"
+         tabindex="0"></div>
     <aside id="workspace-agent-pane" class="workspace-agent-pane" aria-label="Coding Agent Chat">
       <div class="workspace-agent-header">
         <div class="workspace-agent-title-group">

@@ -5383,3 +5383,41 @@ body.vscode-workbench #notebook-right-toggle {
 .workspace-tree-badge-add {
   color: #73c991;
 }
+
+.workspace-resizer {
+  flex: 0 0 auto;
+  background: transparent;
+  transition: background 0.12s ease;
+  z-index: 4;
+}
+.workspace-resizer[hidden] {
+  display: none;
+}
+.workspace-resizer-horizontal {
+  height: 5px;
+  width: 100%;
+  cursor: row-resize;
+}
+.workspace-resizer-vertical {
+  display: none;
+}
+@media (min-width: 900px) {
+  .workspace-resizer-vertical {
+    display: block;
+    width: 5px;
+    height: 100%;
+    cursor: col-resize;
+  }
+  .workspace-resizer-vertical[hidden] {
+    display: none;
+  }
+}
+.workspace-resizer:hover,
+.workspace-resizer.dragging,
+.workspace-resizer:focus-visible {
+  background: var(--primary, #0078d4);
+  outline: none;
+}
+body.workspace-resizing {
+  user-select: none;
+}
