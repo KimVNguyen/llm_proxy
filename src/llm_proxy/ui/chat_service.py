@@ -165,6 +165,7 @@ class PendingToolApproval:
     tool_name: str
     arguments: dict[str, Any]
     workspace_id: int | None = None
+    conversation_id: int | None = None
     event: asyncio.Event = field(default_factory=asyncio.Event)
     approved: bool = False
     feedback: str = ""
@@ -176,6 +177,24 @@ class ChatStreamManager:
     def __init__(self) -> None:
         self._jobs: dict[int, ChatStreamJob] = {}
         self._approvals: dict[str, PendingToolApproval] = {}
+        self._always_allow_commands: dict[int, list[str]] = {}
+
+    def get_approval_conversation_id(self, approval_id: str) -> int | None:
+        """Return the conversation ID associated with a pending tool approval, if any."""
+        entry = self._approvals.get(approval_id)
+        return entry.conversation_id if entry is not None else None
+
+    def add_always_allow_command(self, conversation_id: int, pattern: str) -> None:
+        """Record a session-level always-allow command pattern for a conversation."""
+        rules = self._always_allow_commands.setdefault(conversation_id, [])
+        if pattern not in rules:
+            rules.append(pattern)
+            if len(rules) > 100:
+                del rules[: len(rules) - 100]
+
+    def get_always_allow_commands(self, conversation_id: int) -> list[str]:
+        """Return session-level always-allow command patterns for a conversation."""
+        return list(self._always_allow_commands.get(conversation_id, []))
 
     def create_approval(
         self,
@@ -184,6 +203,7 @@ class ChatStreamManager:
         arguments: dict[str, Any],
         *,
         workspace_id: int | None = None,
+        conversation_id: int | None = None,
     ) -> PendingToolApproval:
         """Register a pending approval request for an in-flight tool call."""
         aid = uuid4().hex[:16]
@@ -193,6 +213,7 @@ class ChatStreamManager:
             tool_name=tool_name,
             arguments=arguments,
             workspace_id=workspace_id,
+            conversation_id=conversation_id,
         )
         self._approvals[aid] = entry
         return entry

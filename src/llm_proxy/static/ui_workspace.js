@@ -252,7 +252,7 @@
       if (!items || !items.length) {
         const empty = document.createElement("li");
         empty.className = "vscode-empty-hint";
-        empty.textContent = "No whitelisted commands yet. Add one above or click Approve & Whitelist on a command card.";
+        empty.textContent = "No whitelisted commands yet. Add one above or click Always Allow on a command card.";
         whitelistList.appendChild(empty);
         return;
       }
@@ -981,6 +981,11 @@
         closeWorkspaceReviewDiff();
       });
     }
+
+    window.addEventListener("llm-proxy:workspace-whitelist-changed", () => {
+      if (!document.body.contains(panel)) return;
+      loadWhitelist();
+    });
 
     window.addEventListener("llm-proxy:workspace-files-changed", (evt) => {
       if (!document.body.contains(panel)) return;

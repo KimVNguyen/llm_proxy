@@ -798,9 +798,10 @@ def register_chat_routes(
         decision: str = Form("deny"),
         feedback: str = Form(""),
         whitelist: str = Form(""),
+        always_allow: str = Form(""),
         whitelist_pattern: str = Form(""),
     ) -> dict[str, Any]:
-        """Approve, deny, or send revision feedback for a pending tool call (with optional command whitelist)."""
+        """Approve, deny, or send revision feedback for a pending tool call (with optional always-allow)."""
         clean_feedback = feedback.strip()[:2000]
         approved = decision.strip().lower() == "approve"
         entry = chat_manager.get_approval(approval_id)
@@ -809,16 +810,12 @@ def register_chat_routes(
                 status_code=404, detail="Tool approval request not found"
             )
         whitelisted_pattern = ""
-        wants_whitelist = _is_form_flag_enabled(whitelist) or bool(
-            whitelist_pattern.strip()
+        wants_whitelist = (
+            _is_form_flag_enabled(whitelist)
+            or _is_form_flag_enabled(always_allow)
+            or bool(whitelist_pattern.strip())
         )
-        if (
-            approved
-            and wants_whitelist
-            and entry.tool_name == "run_command"
-            and entry.workspace_id is not None
-            and hasattr(db, "get_workspace")
-        ):
+        if approved and wants_whitelist and entry.tool_name == "run_command":
             from llm_proxy.ui.policy_engine import normalize_whitelist_pattern
 
             raw_cmd = whitelist_pattern.strip() or str(
@@ -828,15 +825,19 @@ def register_chat_routes(
                 whitelisted_pattern = normalize_whitelist_pattern(raw_cmd)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            ws_rec = await db.get_workspace(entry.workspace_id)  # type: ignore[attr-defined]
-            if ws_rec is not None:
-                updated_wl = list(ws_rec.command_whitelist)
-                if whitelisted_pattern not in updated_wl:
-                    updated_wl.append(whitelisted_pattern)
-                await db.update_workspace(  # type: ignore[attr-defined]
-                    entry.workspace_id,
-                    command_whitelist=updated_wl,
-                )
+            conv_id = chat_manager.get_approval_conversation_id(approval_id)
+            if conv_id is not None:
+                chat_manager.add_always_allow_command(conv_id, whitelisted_pattern)
+            if entry.workspace_id is not None and hasattr(db, "get_workspace"):
+                ws_rec = await db.get_workspace(entry.workspace_id)  # type: ignore[attr-defined]
+                if ws_rec is not None:
+                    updated_wl = list(ws_rec.command_whitelist)
+                    if whitelisted_pattern not in updated_wl:
+                        updated_wl.append(whitelisted_pattern)
+                    await db.update_workspace(  # type: ignore[attr-defined]
+                        entry.workspace_id,
+                        command_whitelist=updated_wl,
+                    )
         resolved = chat_manager.resolve_approval(
             approval_id,
             approved=approved,

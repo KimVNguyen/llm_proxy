@@ -1343,6 +1343,12 @@ class ChatTurnRunner:
                 guard_reason="Blocked by static destructive-command policy.",
             )
 
+        session_rules = self.chat_manager.get_always_allow_commands(
+            assistant_msg.conversation_id
+        )
+        if session_rules and is_command_whitelisted(cmd, session_rules):
+            return True, ""
+
         if workspace_id is not None and hasattr(self.db, "get_workspace"):
             ws_rec = await self.db.get_workspace(workspace_id)  # type: ignore[attr-defined]
             if ws_rec is not None and is_command_whitelisted(
@@ -1411,6 +1417,7 @@ class ChatTurnRunner:
             tool_name,
             args,
             workspace_id=workspace_id,
+            conversation_id=assistant_msg.conversation_id,
         )
         if prepared_preview is not None:
             preview, is_diff = prepared_preview

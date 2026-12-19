@@ -271,16 +271,37 @@
     card.appendChild(fbWrap);
 
     var isRunCommand = String(payload.name || "") === "run_command";
+    var rawCmdText =
+      isRunCommand && payload.arguments && payload.arguments.command
+        ? String(payload.arguments.command).trim()
+        : "";
+    var baseCmdToken = "";
+    if (
+      rawCmdText &&
+      !/(&&|\|\||[;|><`]|\$\()/.test(rawCmdText)
+    ) {
+      var cmdParts = rawCmdText.split(/\s+/);
+      if (cmdParts.length > 1 && /^[A-Za-z0-9_./-]+$/.test(cmdParts[0])) {
+        baseCmdToken = cmdParts[0];
+      }
+    }
     var approveBtn = document.createElement("button");
     approveBtn.type = "button";
     approveBtn.className = "btn btn-primary btn-sm";
     approveBtn.textContent = isSourceInlineDiff ? "Keep" : "Approve";
     var whitelistBtn = null;
+    var alwaysAllowCmdBtn = null;
     if (isRunCommand) {
       whitelistBtn = document.createElement("button");
       whitelistBtn.type = "button";
       whitelistBtn.className = "btn btn-secondary btn-sm";
-      whitelistBtn.textContent = "Approve & Whitelist";
+      whitelistBtn.textContent = "Always Allow";
+      if (baseCmdToken) {
+        alwaysAllowCmdBtn = document.createElement("button");
+        alwaysAllowCmdBtn.type = "button";
+        alwaysAllowCmdBtn.className = "btn btn-secondary btn-sm";
+        alwaysAllowCmdBtn.textContent = 'Always Allow "' + baseCmdToken + '"';
+      }
     }
     var fbBtn = document.createElement("button");
     fbBtn.type = "button";
@@ -307,6 +328,7 @@
 
     btnRow.appendChild(approveBtn);
     if (whitelistBtn) btnRow.appendChild(whitelistBtn);
+    if (alwaysAllowCmdBtn) btnRow.appendChild(alwaysAllowCmdBtn);
     btnRow.appendChild(denyBtn);
     btnRow.appendChild(fbBtn);
     card.appendChild(btnRow);
@@ -317,6 +339,7 @@
       if (decided) return;
       decided = true;
       var useWhitelist = Boolean(opts && opts.whitelist);
+      var whitelistPattern = opts && opts.whitelistPattern ? String(opts.whitelistPattern) : "";
       if (aid && pendingSourceApprovals.has(aid)) {
         pendingSourceApprovals.delete(aid);
         renderCopilotReviewTray();
@@ -329,13 +352,18 @@
       }
       approveBtn.disabled = true;
       if (whitelistBtn) whitelistBtn.disabled = true;
+      if (alwaysAllowCmdBtn) alwaysAllowCmdBtn.disabled = true;
       fbBtn.disabled = true;
       denyBtn.disabled = true;
       fbInput.disabled = true;
       var body = new FormData();
       body.append("decision", decision);
       if (feedbackText) body.append("feedback", feedbackText);
-      if (useWhitelist) body.append("whitelist", "1");
+      if (useWhitelist) {
+        body.append("whitelist", "1");
+        body.append("always_allow", "1");
+      }
+      if (whitelistPattern) body.append("whitelist_pattern", whitelistPattern);
       fetch(mountPath + "/chat/tool-approval/" + encodeURIComponent(aid), {
         method: "POST",
         headers: { "X-Requested-With": "fetch" },
@@ -343,6 +371,11 @@
       }).then(function (resp) {
         return resp.ok ? resp.json().catch(function () { return {}; }) : {};
       }).then(function (resJson) {
+        if (resJson && resJson.whitelisted_pattern) {
+          window.dispatchEvent(new CustomEvent("llm-proxy:workspace-whitelist-changed", {
+            detail: { pattern: resJson.whitelisted_pattern }
+          }));
+        }
         var badge = document.createElement("span");
         badge.className =
           "badge " +
@@ -352,7 +385,7 @@
         badge.textContent =
           decision === "approve"
             ? (resJson && resJson.whitelisted_pattern
-                ? "Approved & Whitelisted"
+                ? "Always Allowed (" + resJson.whitelisted_pattern + ")"
                 : (isSourceInlineDiff ? "Kept" : "Approved"))
             : (decision === "feedback" ? "Feedback sent" : (isSourceInlineDiff ? "Undone" : "Denied"));
         btnRow.innerHTML = "";
@@ -400,6 +433,11 @@
     if (whitelistBtn) {
       whitelistBtn.addEventListener("click", function () {
         sendDecision("approve", "", { whitelist: true });
+      });
+    }
+    if (alwaysAllowCmdBtn) {
+      alwaysAllowCmdBtn.addEventListener("click", function () {
+        sendDecision("approve", "", { whitelist: true, whitelistPattern: baseCmdToken });
       });
     }
     fbBtn.addEventListener("click", function () {

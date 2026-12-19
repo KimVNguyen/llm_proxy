@@ -422,3 +422,38 @@ def test_workspace_chats_new_and_delete_partials(tmp_path: Path) -> None:
 
 
 
+
+def test_command_always_allow_session_and_prefix_whitelist() -> None:
+    """Always Allow works for non-workspace chats via session rules and supports prefix patterns."""
+    db = FakeDatabase()
+    settings = Settings(_env_file=None, ui_require_auth=False)
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=FakePowerManager(db),
+        mount_ui_app=True,
+    )
+    client = TestClient(app)
+    csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
+
+    chat_mgr = app.state.chat_manager
+    pending = chat_mgr.create_approval(
+        777,
+        "run_command",
+        {"command": "pytest -q tests/test_ui.py"},
+        workspace_id=None,
+        conversation_id=42,
+    )
+    resp = client.post(
+        f"/ui/chat/tool-approval/{pending.approval_id}",
+        data={
+            "decision": "approve",
+            "always_allow": "1",
+            "whitelist_pattern": "pytest",
+        },
+        headers=csrf,
+    )
+    assert resp.status_code == 200
+    assert resp.json()["approved"] is True
+    assert resp.json()["whitelisted_pattern"] == "pytest"
+    assert chat_mgr.get_always_allow_commands(42) == ["pytest"]
