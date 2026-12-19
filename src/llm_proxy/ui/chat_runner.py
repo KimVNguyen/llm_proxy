@@ -192,6 +192,7 @@ class ChatTurnRunner:
         actor: str = "ui",
         notebook_id: int | None = None,
         active_source_id: int | None = None,
+        workspace_id: int | None = None,
         workspace_root: str | None = None,
         fast_write_finish: bool = False,
     ) -> None:
@@ -630,6 +631,20 @@ class ChatTurnRunner:
                             tuple[str, str], tuple[str, bool, dict[str, Any] | None]
                         ] = round_previews,
                     ) -> tuple[bool, str]:
+                        if (
+                            tool_name == "run_command"
+                            and workspace_id is not None
+                            and hasattr(self.db, "get_workspace")
+                        ):
+                            ws_rec = await self.db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+                            if ws_rec is not None:
+                                from llm_proxy.ui.policy_engine import (
+                                    is_command_whitelisted,
+                                )
+
+                                cmd = str(args.get("command") or "")
+                                if is_command_whitelisted(cmd, ws_rec.command_whitelist):
+                                    return True, ""
                         cached = _previews.pop(_cache_key(tool_name, args), None)
                         cached_preview = (
                             (cached[0], cached[1]) if cached is not None else None
@@ -642,6 +657,7 @@ class ChatTurnRunner:
                             tool_name=tool_name,
                             args=args,
                             notebook_id=notebook_id,
+                            workspace_id=workspace_id,
                             workspace_root=effective_ws_root,
                             flush_partial=_flush_partial,
                             prepared_preview=cached_preview,
@@ -1154,13 +1170,19 @@ class ChatTurnRunner:
         tool_name: str,
         args: dict[str, Any],
         notebook_id: int | None,
+        workspace_id: int | None = None,
         workspace_root: str | None = None,
         flush_partial: Callable[..., Awaitable[None]],
         prepared_preview: tuple[str, bool] | None = None,
         prepared_diff_meta: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Emit an approval card, persist its state in segments, and wait for user decision/feedback."""
-        entry = self.chat_manager.create_approval(assistant_msg.id, tool_name, args)
+        entry = self.chat_manager.create_approval(
+            assistant_msg.id,
+            tool_name,
+            args,
+            workspace_id=workspace_id,
+        )
         if prepared_preview is not None:
             preview, is_diff = prepared_preview
         else:

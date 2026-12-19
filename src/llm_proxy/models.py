@@ -915,13 +915,14 @@ class QueueJobRecord(BaseModel):
 
 
 class WorkspaceRecord(BaseModel):
-    """Registered coding-agent workspace with trust preset and optional linked Notebook."""
+    """Registered coding-agent workspace with trust preset, command whitelist, and optional linked Notebook."""
 
     id: int
     name: str
     root_path: str
     trust_preset: Literal["strict", "balanced", "autonomous"] = "balanced"
     linked_notebook_id: int | None = None
+    command_whitelist: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

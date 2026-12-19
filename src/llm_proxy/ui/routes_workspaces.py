@@ -100,6 +100,11 @@ class WorkspaceCreatePayload(BaseModel):
 class WorkspaceUpdatePayload(BaseModel):
     trust_preset: Literal["strict", "balanced", "autonomous"] | None = None
     linked_notebook_id: int | None = None
+    command_whitelist: list[str] | None = None
+
+
+class WhitelistPatternPayload(BaseModel):
+    pattern: str = Field(min_length=1, max_length=200)
 
 
 class WorkspaceFileWritePayload(BaseModel):
@@ -329,14 +334,67 @@ def register_workspace_routes(
     async def api_update_workspace(
         workspace_id: int, payload: WorkspaceUpdatePayload
     ) -> dict[str, Any]:
+        normalized_wl: list[str] | None = None
+        if payload.command_whitelist is not None:
+            from llm_proxy.ui.policy_engine import normalize_whitelist_pattern
+
+            normalized_wl = []
+            for raw in payload.command_whitelist:
+                try:
+                    pat = normalize_whitelist_pattern(raw)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                if pat not in normalized_wl:
+                    normalized_wl.append(pat)
         ws = await db.update_workspace(  # type: ignore[attr-defined]
             workspace_id,
             trust_preset=payload.trust_preset,
             linked_notebook_id=payload.linked_notebook_id,
+            command_whitelist=normalized_wl,
         )
         if ws is None:
             raise HTTPException(status_code=404, detail="Workspace not found.")
         return ws.model_dump(mode="json")
+
+    @router.get("/api/workspaces/{workspace_id}/whitelist")
+    async def api_get_workspace_whitelist(workspace_id: int) -> dict[str, Any]:
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        return {"workspace_id": ws.id, "command_whitelist": ws.command_whitelist}
+
+    @router.post("/api/workspaces/{workspace_id}/whitelist")
+    async def api_add_workspace_whitelist(
+        workspace_id: int, payload: WhitelistPatternPayload
+    ) -> dict[str, Any]:
+        from llm_proxy.ui.policy_engine import normalize_whitelist_pattern
+
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        try:
+            pattern = normalize_whitelist_pattern(payload.pattern)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updated = list(ws.command_whitelist)
+        if pattern not in updated:
+            updated.append(pattern)
+        saved = await db.update_workspace(workspace_id, command_whitelist=updated)  # type: ignore[attr-defined]
+        assert saved is not None
+        return {"workspace_id": saved.id, "command_whitelist": saved.command_whitelist}
+
+    @router.delete("/api/workspaces/{workspace_id}/whitelist")
+    async def api_delete_workspace_whitelist(
+        workspace_id: int, payload: WhitelistPatternPayload
+    ) -> dict[str, Any]:
+        ws = await db.get_workspace(workspace_id)  # type: ignore[attr-defined]
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        target = " ".join(payload.pattern.strip().split())
+        updated = [p for p in ws.command_whitelist if p != target]
+        saved = await db.update_workspace(workspace_id, command_whitelist=updated)  # type: ignore[attr-defined]
+        assert saved is not None
+        return {"workspace_id": saved.id, "command_whitelist": saved.command_whitelist}
 
     @router.get("/api/workspaces/{workspace_id}/files")
     async def api_workspace_files(workspace_id: int) -> dict[str, Any]:

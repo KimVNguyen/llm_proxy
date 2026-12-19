@@ -37,6 +37,10 @@
     const termBtn = document.getElementById("workspace-terminal-connect-btn");
     const termForm = document.getElementById("workspace-terminal-form");
     const termInput = document.getElementById("workspace-terminal-input");
+    const whitelistPane = document.getElementById("workspace-whitelist-pane");
+    const whitelistForm = document.getElementById("workspace-whitelist-form");
+    const whitelistInput = document.getElementById("workspace-whitelist-input");
+    const whitelistList = document.getElementById("workspace-whitelist-list");
     const agentPane = document.getElementById("workspace-agent-pane");
     const agentToggleBtn = document.getElementById("workspace-agent-toggle-btn");
     const agentNewChatBtn = document.getElementById("workspace-agent-new-chat-btn");
@@ -260,7 +264,68 @@
         tabBtn.setAttribute("aria-selected", isTarget ? "true" : "false");
       }
       if (termForm) termForm.hidden = tabName !== "terminal";
-      if (drawerOut) drawerOut.textContent = drawerBuffers[tabName] || "";
+      if (whitelistPane) whitelistPane.hidden = tabName !== "whitelist";
+      if (drawerOut) {
+        drawerOut.hidden = tabName === "whitelist";
+        drawerOut.textContent = drawerBuffers[tabName] || "";
+      }
+      if (drawerClearBtn) drawerClearBtn.hidden = tabName === "whitelist";
+      if (tabName === "whitelist") loadWhitelist();
+    }
+
+    function renderWhitelist(items) {
+      if (!whitelistList) return;
+      whitelistList.textContent = "";
+      if (!items || !items.length) {
+        const empty = document.createElement("li");
+        empty.className = "vscode-empty-hint";
+        empty.textContent = "No whitelisted commands yet. Add one above or click Approve & Whitelist on a command card.";
+        whitelistList.appendChild(empty);
+        return;
+      }
+      for (const pat of items) {
+        const li = document.createElement("li");
+        li.className = "workspace-whitelist-chip";
+        const code = document.createElement("code");
+        code.textContent = pat;
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "workspace-whitelist-remove";
+        rmBtn.setAttribute("aria-label", `Remove whitelisted command ${pat}`);
+        rmBtn.title = "Remove";
+        rmBtn.textContent = "×";
+        rmBtn.addEventListener("click", async () => {
+          const wid = currentWsId();
+          if (!wid) return;
+          clearError();
+          const resp = await fetch(`${mount}/api/workspaces/${wid}/whitelist`, {
+            method: "DELETE",
+            headers: csrfHeaders,
+            body: JSON.stringify({ pattern: pat }),
+          });
+          if (!resp.ok) {
+            showError(await readJsonError(resp, "Failed to remove whitelist entry."));
+            return;
+          }
+          const data = await resp.json();
+          renderWhitelist(data.command_whitelist || []);
+        });
+        li.appendChild(code);
+        li.appendChild(rmBtn);
+        whitelistList.appendChild(li);
+      }
+    }
+
+    async function loadWhitelist() {
+      const wid = currentWsId();
+      if (!wid) {
+        renderWhitelist([]);
+        return;
+      }
+      const resp = await fetch(`${mount}/api/workspaces/${wid}/whitelist`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      renderWhitelist(data.command_whitelist || []);
     }
 
     function setDrawerText(tabName, text, append) {
@@ -672,6 +737,32 @@
           wsSocket.send(termInput.value + "\n");
           termInput.value = "";
         }
+      });
+    }
+
+    if (whitelistForm && whitelistInput) {
+      whitelistForm.addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        const wid = currentWsId();
+        if (!wid) {
+          showError("Create or select a workspace first.");
+          return;
+        }
+        const pattern = whitelistInput.value.trim();
+        if (!pattern) return;
+        clearError();
+        const resp = await fetch(`${mount}/api/workspaces/${wid}/whitelist`, {
+          method: "POST",
+          headers: csrfHeaders,
+          body: JSON.stringify({ pattern }),
+        });
+        if (!resp.ok) {
+          showError(await readJsonError(resp, "Failed to add whitelist entry."));
+          return;
+        }
+        const data = await resp.json();
+        whitelistInput.value = "";
+        renderWhitelist(data.command_whitelist || []);
       });
     }
 

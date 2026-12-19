@@ -268,10 +268,18 @@
     fbWrap.appendChild(fbInput);
     card.appendChild(fbWrap);
 
+    var isRunCommand = String(payload.name || "") === "run_command";
     var approveBtn = document.createElement("button");
     approveBtn.type = "button";
     approveBtn.className = "btn btn-primary btn-sm";
     approveBtn.textContent = isSourceInlineDiff ? "Keep" : "Approve";
+    var whitelistBtn = null;
+    if (isRunCommand) {
+      whitelistBtn = document.createElement("button");
+      whitelistBtn.type = "button";
+      whitelistBtn.className = "btn btn-secondary btn-sm";
+      whitelistBtn.textContent = "Approve & Whitelist";
+    }
     var fbBtn = document.createElement("button");
     fbBtn.type = "button";
     fbBtn.className = "btn btn-secondary btn-sm";
@@ -296,15 +304,17 @@
     }
 
     btnRow.appendChild(approveBtn);
+    if (whitelistBtn) btnRow.appendChild(whitelistBtn);
     btnRow.appendChild(denyBtn);
     btnRow.appendChild(fbBtn);
     card.appendChild(btnRow);
     wrap.appendChild(card);
 
     var decided = false;
-    function sendDecision(decision, feedbackText) {
+    function sendDecision(decision, feedbackText, opts) {
       if (decided) return;
       decided = true;
+      var useWhitelist = Boolean(opts && opts.whitelist);
       if (aid && pendingSourceApprovals.has(aid)) {
         pendingSourceApprovals.delete(aid);
         renderCopilotReviewTray();
@@ -316,17 +326,21 @@
         ctx.onDecisionSent(aid);
       }
       approveBtn.disabled = true;
+      if (whitelistBtn) whitelistBtn.disabled = true;
       fbBtn.disabled = true;
       denyBtn.disabled = true;
       fbInput.disabled = true;
       var body = new FormData();
       body.append("decision", decision);
       if (feedbackText) body.append("feedback", feedbackText);
+      if (useWhitelist) body.append("whitelist", "1");
       fetch(mountPath + "/chat/tool-approval/" + encodeURIComponent(aid), {
         method: "POST",
         headers: { "X-Requested-With": "fetch" },
         body: body,
-      }).then(function () {
+      }).then(function (resp) {
+        return resp.ok ? resp.json().catch(function () { return {}; }) : {};
+      }).then(function (resJson) {
         var badge = document.createElement("span");
         badge.className =
           "badge " +
@@ -335,7 +349,9 @@
             : (decision === "feedback" ? "badge-waking" : "badge-sleeping"));
         badge.textContent =
           decision === "approve"
-            ? (isSourceInlineDiff ? "Kept" : "Approved")
+            ? (resJson && resJson.whitelisted_pattern
+                ? "Approved & Whitelisted"
+                : (isSourceInlineDiff ? "Kept" : "Approved"))
             : (decision === "feedback" ? "Feedback sent" : (isSourceInlineDiff ? "Undone" : "Denied"));
         btnRow.innerHTML = "";
         btnRow.appendChild(badge);
@@ -379,6 +395,11 @@
     approveBtn.addEventListener("click", function () {
       sendDecision("approve", "");
     });
+    if (whitelistBtn) {
+      whitelistBtn.addEventListener("click", function () {
+        sendDecision("approve", "", { whitelist: true });
+      });
+    }
     fbBtn.addEventListener("click", function () {
       var txt = (fbInput.value || "").trim();
       if (!txt) {

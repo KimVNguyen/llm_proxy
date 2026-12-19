@@ -130,10 +130,19 @@
             <button type="button" role="tab" id="ws-tab-terminal" data-drawer-tab="terminal" aria-selected="true" class="segmented-btn active">Terminal</button>
             <button type="button" role="tab" id="ws-tab-problems" data-drawer-tab="problems" aria-selected="false" class="segmented-btn">Problems</button>
             <button type="button" role="tab" id="ws-tab-checkpoints" data-drawer-tab="checkpoints" aria-selected="false" class="segmented-btn">Checkpoints</button>
+            <button type="button" role="tab" id="ws-tab-whitelist" data-drawer-tab="whitelist" aria-selected="false" class="segmented-btn">Whitelist</button>
           </div>
           <button type="button" id="workspace-drawer-clear-btn" class="btn btn-secondary btn-sm">Clear</button>
         </div>
         <pre id="workspace-drawer-output" class="workspace-drawer-output" role="region" aria-live="polite"></pre>
+        <div id="workspace-whitelist-pane" class="workspace-whitelist-pane" hidden>
+          <form id="workspace-whitelist-form" class="workspace-whitelist-form">
+            <label class="sr-only" for="workspace-whitelist-input">Whitelist command pattern</label>
+            <input id="workspace-whitelist-input" type="text" maxlength="200" placeholder="Add allowed command or glob (e.g. pytest, uv run pytest*, ruff check*)…" autocomplete="off" />
+            <button type="submit" class="btn btn-primary btn-sm">Add</button>
+          </form>
+          <ul id="workspace-whitelist-list" class="workspace-whitelist-list" aria-label="Whitelisted commands"></ul>
+        </div>
         <form id="workspace-terminal-form" class="workspace-terminal-form">
           <span class="workspace-terminal-prompt" aria-hidden="true">$</span>
           <label class="sr-only" for="workspace-terminal-input">Terminal command</label>

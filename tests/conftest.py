@@ -1428,6 +1428,7 @@ class FakeDatabase:
         root_path: str,
         trust_preset: Literal["strict", "balanced", "autonomous"] = "balanced",
         linked_notebook_id: int | None = None,
+        command_whitelist: list[str] | None = None,
     ) -> WorkspaceRecord:
         now = self.now_fn()
         wid = self._next_workspace_id
@@ -1438,6 +1439,7 @@ class FakeDatabase:
             root_path=root_path.strip(),
             trust_preset=trust_preset,
             linked_notebook_id=linked_notebook_id,
+            command_whitelist=list(command_whitelist or []),
             created_at=now,
             updated_at=now,
         )
@@ -1459,6 +1461,7 @@ class FakeDatabase:
         *,
         trust_preset: Literal["strict", "balanced", "autonomous"] | None = None,
         linked_notebook_id: int | None = None,
+        command_whitelist: list[str] | None = None,
     ) -> WorkspaceRecord | None:
         ws = self.workspaces.get(workspace_id)
         if ws is None:
@@ -1468,6 +1471,8 @@ class FakeDatabase:
             updates["trust_preset"] = trust_preset
         if linked_notebook_id is not None:
             updates["linked_notebook_id"] = linked_notebook_id
+        if command_whitelist is not None:
+            updates["command_whitelist"] = list(command_whitelist)
         updated = ws.model_copy(update=updates)
         self.workspaces[workspace_id] = updated
         return updated

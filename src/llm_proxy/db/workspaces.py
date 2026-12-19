@@ -8,6 +8,25 @@ from typing import Any, Literal
 from llm_proxy.models import AgentApprovalRecord, AgentRunRecord, WorkspaceRecord
 
 
+def _row_to_workspace(row: Any) -> WorkspaceRecord:
+    raw_wl = row[5]
+    whitelist = (
+        [str(item) for item in raw_wl if str(item).strip()]
+        if isinstance(raw_wl, list)
+        else []
+    )
+    return WorkspaceRecord(
+        id=int(row[0]),
+        name=str(row[1]),
+        root_path=str(row[2]),
+        trust_preset=row[3],
+        linked_notebook_id=int(row[4]) if row[4] is not None else None,
+        command_whitelist=whitelist,
+        created_at=row[6],
+        updated_at=row[7],
+    )
+
+
 class WorkspacesRepositoryMixin:
     """CRUD operations for ``llm_workspaces``, ``llm_agent_runs``, and ``llm_agent_approvals``."""
 
@@ -20,36 +39,30 @@ class WorkspacesRepositoryMixin:
         root_path: str,
         trust_preset: Literal["strict", "balanced", "autonomous"] = "balanced",
         linked_notebook_id: int | None = None,
+        command_whitelist: list[str] | None = None,
     ) -> WorkspaceRecord:
         """Create a new workspace record."""
+        wl = list(command_whitelist or [])
         async with self._require_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 """
-                INSERT INTO llm_workspaces (name, root_path, trust_preset, linked_notebook_id)
-                VALUES (%s, %s, %s, %s)
-                RETURNING id, name, root_path, trust_preset, linked_notebook_id, created_at, updated_at
+                INSERT INTO llm_workspaces (name, root_path, trust_preset, linked_notebook_id, command_whitelist)
+                VALUES (%s, %s, %s, %s, %s::jsonb)
+                RETURNING id, name, root_path, trust_preset, linked_notebook_id, command_whitelist, created_at, updated_at
                 """,
-                (name.strip(), root_path.strip(), trust_preset, linked_notebook_id),
+                (name.strip(), root_path.strip(), trust_preset, linked_notebook_id, json.dumps(wl)),
             )
             row = await cur.fetchone()
             await conn.commit()
         assert row is not None
-        return WorkspaceRecord(
-            id=int(row[0]),
-            name=str(row[1]),
-            root_path=str(row[2]),
-            trust_preset=row[3],
-            linked_notebook_id=int(row[4]) if row[4] is not None else None,
-            created_at=row[5],
-            updated_at=row[6],
-        )
+        return _row_to_workspace(row)
 
     async def list_workspaces(self, *, limit: int = 100) -> list[WorkspaceRecord]:
         """List registered workspaces ordered by most recently updated."""
         async with self._require_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 """
-                SELECT id, name, root_path, trust_preset, linked_notebook_id, created_at, updated_at
+                SELECT id, name, root_path, trust_preset, linked_notebook_id, command_whitelist, created_at, updated_at
                 FROM llm_workspaces
                 ORDER BY updated_at DESC, id DESC
                 LIMIT %s
@@ -57,25 +70,14 @@ class WorkspacesRepositoryMixin:
                 (max(1, min(limit, 500)),),
             )
             rows = await cur.fetchall()
-        return [
-            WorkspaceRecord(
-                id=int(r[0]),
-                name=str(r[1]),
-                root_path=str(r[2]),
-                trust_preset=r[3],
-                linked_notebook_id=int(r[4]) if r[4] is not None else None,
-                created_at=r[5],
-                updated_at=r[6],
-            )
-            for r in rows
-        ]
+        return [_row_to_workspace(r) for r in rows]
 
     async def get_workspace(self, workspace_id: int) -> WorkspaceRecord | None:
         """Fetch a single workspace by ID."""
         async with self._require_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 """
-                SELECT id, name, root_path, trust_preset, linked_notebook_id, created_at, updated_at
+                SELECT id, name, root_path, trust_preset, linked_notebook_id, command_whitelist, created_at, updated_at
                 FROM llm_workspaces
                 WHERE id = %s
                 """,
@@ -84,15 +86,7 @@ class WorkspacesRepositoryMixin:
             row = await cur.fetchone()
         if row is None:
             return None
-        return WorkspaceRecord(
-            id=int(row[0]),
-            name=str(row[1]),
-            root_path=str(row[2]),
-            trust_preset=row[3],
-            linked_notebook_id=int(row[4]) if row[4] is not None else None,
-            created_at=row[5],
-            updated_at=row[6],
-        )
+        return _row_to_workspace(row)
 
     async def update_workspace(
         self,
@@ -100,8 +94,9 @@ class WorkspacesRepositoryMixin:
         *,
         trust_preset: Literal["strict", "balanced", "autonomous"] | None = None,
         linked_notebook_id: int | None = None,
+        command_whitelist: list[str] | None = None,
     ) -> WorkspaceRecord | None:
-        """Update workspace trust preset or linked Notebook ID."""
+        """Update workspace trust preset, linked Notebook ID, or command whitelist."""
         sets: list[str] = ["updated_at = NOW()"]
         params: list[Any] = []
         if trust_preset is not None:
@@ -110,6 +105,9 @@ class WorkspacesRepositoryMixin:
         if linked_notebook_id is not None:
             sets.append("linked_notebook_id = %s")
             params.append(linked_notebook_id)
+        if command_whitelist is not None:
+            sets.append("command_whitelist = %s::jsonb")
+            params.append(json.dumps(list(command_whitelist)))
         params.append(workspace_id)
         async with self._require_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(
@@ -117,7 +115,7 @@ class WorkspacesRepositoryMixin:
                 UPDATE llm_workspaces
                 SET {", ".join(sets)}
                 WHERE id = %s
-                RETURNING id, name, root_path, trust_preset, linked_notebook_id, created_at, updated_at
+                RETURNING id, name, root_path, trust_preset, linked_notebook_id, command_whitelist, created_at, updated_at
                 """,
                 tuple(params),
             )
@@ -125,15 +123,7 @@ class WorkspacesRepositoryMixin:
             await conn.commit()
         if row is None:
             return None
-        return WorkspaceRecord(
-            id=int(row[0]),
-            name=str(row[1]),
-            root_path=str(row[2]),
-            trust_preset=row[3],
-            linked_notebook_id=int(row[4]) if row[4] is not None else None,
-            created_at=row[5],
-            updated_at=row[6],
-        )
+        return _row_to_workspace(row)
 
     async def create_agent_run(
         self,

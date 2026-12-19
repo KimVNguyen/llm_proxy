@@ -113,6 +113,48 @@ def classify_command_risk(command: str) -> CommandRisk:
     return "caution"
 
 
+_SHELL_CHAIN_OPERATORS: tuple[str, ...] = ("&&", "||", ";", "|", ">", "`", "$(")
+
+
+def normalize_whitelist_pattern(pattern: str) -> str:
+    """Validate and normalize a command whitelist pattern, rejecting wildcards or destructive patterns."""
+    cleaned = " ".join(pattern.strip().split())
+    if not cleaned:
+        raise ValueError("Whitelist command pattern cannot be empty.")
+    if len(cleaned) > 200:
+        raise ValueError("Whitelist command pattern exceeds 200 characters.")
+    if cleaned in {"*", "**", "* *"} or cleaned.lstrip("*? ") == "":
+        raise ValueError("Bare wildcard patterns are not allowed in command whitelist.")
+    if classify_command_risk(cleaned) == "destructive":
+        raise ValueError("Destructive commands cannot be added to the whitelist.")
+    return cleaned
+
+
+def is_command_whitelisted(command: str, patterns: list[str] | tuple[str, ...]) -> bool:
+    """Return True if a non-destructive command matches any user-configured whitelist pattern."""
+    cleaned = " ".join(command.strip().split())
+    if not cleaned or not patterns:
+        return False
+    if classify_command_risk(cleaned) == "destructive":
+        return False
+    has_chain = any(op in cleaned for op in _SHELL_CHAIN_OPERATORS)
+    for raw in patterns:
+        pat = " ".join(str(raw).strip().split())
+        if not pat or pat in {"*", "**"}:
+            continue
+        if cleaned == pat:
+            return True
+        # Never allow a simple prefix/glob rule to auto-approve a chained shell command.
+        if has_chain and not any(op in pat for op in _SHELL_CHAIN_OPERATORS):
+            continue
+        if any(ch in pat for ch in ("*", "?", "[")):
+            if fnmatch.fnmatch(cleaned, pat):
+                return True
+        elif cleaned.startswith(pat + " "):
+            return True
+    return False
+
+
 def redact_secrets(text: str) -> str:
     """Scrub common API keys, Bearer tokens, and PEM private keys from text."""
     if not text:

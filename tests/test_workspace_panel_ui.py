@@ -288,3 +288,95 @@ def test_per_project_chat_history_and_isolation(
     assert f"workspace_id={ws_a['id']}&amp;conversation_id={conv_a_id}" in sb_html
     assert f"conversation_id={conv_b_id}" not in sb_html
 
+
+def test_workspace_command_whitelist_crud_and_approval_flow(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Command whitelist API validates patterns, and Approve & Whitelist persists and auto-approves."""
+    proj_dir = tmp_path / "proj-wl"
+    proj_dir.mkdir()
+    db = FakeDatabase()
+    settings = Settings(
+        _env_file=None,
+        ui_require_auth=False,
+        agent_workspace_root=str(tmp_path),
+        agent_allow_terminal=True,
+    )
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=FakePowerManager(db),
+        mount_ui_app=True,
+    )
+    client = TestClient(app)
+    csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
+    ws = client.post(
+        "/ui/api/workspaces",
+        json={"name": "proj-wl", "root_path": str(proj_dir), "trust_preset": "balanced"},
+        headers=csrf,
+    ).json()
+    wid = ws["id"]
+
+    # Reject bare wildcard and destructive patterns
+    assert (
+        client.post(
+            f"/ui/api/workspaces/{wid}/whitelist",
+            json={"pattern": "*"},
+            headers=csrf,
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/ui/api/workspaces/{wid}/whitelist",
+            json={"pattern": "rm -rf *"},
+            headers=csrf,
+        ).status_code
+        == 400
+    )
+
+    # Add valid command pattern
+    add_resp = client.post(
+        f"/ui/api/workspaces/{wid}/whitelist",
+        json={"pattern": "pytest -q"},
+        headers=csrf,
+    )
+    assert add_resp.status_code == 200
+    assert add_resp.json()["command_whitelist"] == ["pytest -q"]
+
+    # List whitelist
+    list_resp = client.get(f"/ui/api/workspaces/{wid}/whitelist")
+    assert list_resp.status_code == 200
+    assert list_resp.json()["command_whitelist"] == ["pytest -q"]
+
+    # Remove command pattern
+    del_resp = client.request(
+        "DELETE",
+        f"/ui/api/workspaces/{wid}/whitelist",
+        json={"pattern": "pytest -q"},
+        headers=csrf,
+    )
+    assert del_resp.status_code == 200
+    assert del_resp.json()["command_whitelist"] == []
+
+    # Approve & Whitelist from pending approval card persists pattern to workspace
+    chat_mgr = app.state.chat_manager
+    pending = chat_mgr.create_approval(
+        999,
+        "run_command",
+        {"command": "ruff check src"},
+        workspace_id=wid,
+    )
+    appr_resp = client.post(
+        f"/ui/chat/tool-approval/{pending.approval_id}",
+        data={"decision": "approve", "whitelist": "1"},
+        headers=csrf,
+    )
+    assert appr_resp.status_code == 200
+    assert appr_resp.json()["whitelisted_pattern"] == "ruff check src"
+    assert (
+        client.get(f"/ui/api/workspaces/{wid}/whitelist").json()["command_whitelist"]
+        == ["ruff check src"]
+    )
+
+

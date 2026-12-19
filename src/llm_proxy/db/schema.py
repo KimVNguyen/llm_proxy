@@ -347,9 +347,13 @@ CREATE TABLE IF NOT EXISTS llm_workspaces (
     root_path TEXT NOT NULL,
     trust_preset TEXT NOT NULL DEFAULT 'balanced',
     linked_notebook_id BIGINT REFERENCES llm_notebooks(id) ON DELETE SET NULL,
+    command_whitelist JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE llm_workspaces
+    ADD COLUMN IF NOT EXISTS command_whitelist JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS llm_agent_runs (
     id BIGSERIAL PRIMARY KEY,

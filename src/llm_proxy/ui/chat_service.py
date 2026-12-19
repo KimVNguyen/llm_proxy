@@ -164,6 +164,7 @@ class PendingToolApproval:
     message_id: int
     tool_name: str
     arguments: dict[str, Any]
+    workspace_id: int | None = None
     event: asyncio.Event = field(default_factory=asyncio.Event)
     approved: bool = False
     feedback: str = ""
@@ -181,6 +182,8 @@ class ChatStreamManager:
         message_id: int,
         tool_name: str,
         arguments: dict[str, Any],
+        *,
+        workspace_id: int | None = None,
     ) -> PendingToolApproval:
         """Register a pending approval request for an in-flight tool call."""
         aid = uuid4().hex[:16]
@@ -189,9 +192,14 @@ class ChatStreamManager:
             message_id=message_id,
             tool_name=tool_name,
             arguments=arguments,
+            workspace_id=workspace_id,
         )
         self._approvals[aid] = entry
         return entry
+
+    def get_approval(self, approval_id: str) -> PendingToolApproval | None:
+        """Return an active pending tool approval entry by ID, if present."""
+        return self._approvals.get(approval_id)
 
     def resolve_approval(
         self,

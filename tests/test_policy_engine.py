@@ -98,3 +98,36 @@ def test_redact_secrets_masks_api_keys_tokens_and_private_keys() -> None:
     assert "ghp_1234567890abcdefghijklmnopqrstuvwxyz" not in scrubbed
     assert "BEGIN OPENSSH PRIVATE KEY" not in scrubbed
     assert "[REDACTED" in scrubbed
+
+
+def test_command_whitelist_normalization_and_safe_matching() -> None:
+    """Command whitelist supports exact/prefix/glob matches and blocks chaining or destructive bypasses."""
+    from llm_proxy.ui.policy_engine import (
+        is_command_whitelisted,
+        normalize_whitelist_pattern,
+    )
+
+    assert normalize_whitelist_pattern("  pytest -q  ") == "pytest -q"
+    with pytest.raises(ValueError):
+        normalize_whitelist_pattern("")
+    with pytest.raises(ValueError):
+        normalize_whitelist_pattern("*")
+    with pytest.raises(ValueError):
+        normalize_whitelist_pattern("rm -rf /tmp/*")
+    with pytest.raises(ValueError):
+        normalize_whitelist_pattern("sudo apt update")
+
+    rules = ["pytest", "npm test*", "ruff check src"]
+    assert is_command_whitelisted("pytest", rules) is True
+    assert is_command_whitelisted("pytest -q tests/test_db.py", rules) is True
+    assert is_command_whitelisted("npm test -- --watch", rules) is True
+    assert is_command_whitelisted("ruff check src", rules) is True
+    assert is_command_whitelisted("ruff check tests", rules) is False
+
+    # Shell chaining must NOT slip through a simple command/glob rule
+    assert is_command_whitelisted("pytest && rm -rf /", rules) is False
+    assert is_command_whitelisted("pytest; whoami", rules) is False
+    assert is_command_whitelisted("pytest | cat", rules) is False
+    # Destructive commands are never whitelisted even if rules contain a matching string
+    assert is_command_whitelisted("rm -rf /tmp/a", ["rm -rf *"]) is False
+

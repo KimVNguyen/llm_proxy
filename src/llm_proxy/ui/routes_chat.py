@@ -271,6 +271,7 @@ def register_chat_routes(
         builtin_tools: list[str] | None = None,
         notebook_id: int | None = None,
         active_source_id: int | None = None,
+        workspace_id: int | None = None,
         workspace_root: str | None = None,
         fast_write_finish: bool = False,
     ) -> AsyncIterator[bytes]:
@@ -320,6 +321,7 @@ def register_chat_routes(
                 actor=actor_from_request(request),
                 notebook_id=notebook_id,
                 active_source_id=active_source_id,
+                workspace_id=workspace_id,
                 workspace_root=workspace_root,
                 fast_write_finish=fast_write_finish,
             )
@@ -445,6 +447,7 @@ def register_chat_routes(
                 builtin_tools=effective_builtin_tools or None,
                 notebook_id=conv_notebook_id,
                 active_source_id=parsed_active_source_id,
+                workspace_id=conv.workspace_id,
                 workspace_root=scoped_ws_root,
                 fast_write_finish=_is_form_flag_enabled(fast_write_finish),
             ):
@@ -794,10 +797,46 @@ def register_chat_routes(
         approval_id: str,
         decision: str = Form("deny"),
         feedback: str = Form(""),
+        whitelist: str = Form(""),
+        whitelist_pattern: str = Form(""),
     ) -> dict[str, Any]:
-        """Approve, deny, or send revision feedback for a pending tool call."""
+        """Approve, deny, or send revision feedback for a pending tool call (with optional command whitelist)."""
         clean_feedback = feedback.strip()[:2000]
         approved = decision.strip().lower() == "approve"
+        entry = chat_manager.get_approval(approval_id)
+        if entry is None:
+            raise HTTPException(
+                status_code=404, detail="Tool approval request not found"
+            )
+        whitelisted_pattern = ""
+        wants_whitelist = _is_form_flag_enabled(whitelist) or bool(
+            whitelist_pattern.strip()
+        )
+        if (
+            approved
+            and wants_whitelist
+            and entry.tool_name == "run_command"
+            and entry.workspace_id is not None
+            and hasattr(db, "get_workspace")
+        ):
+            from llm_proxy.ui.policy_engine import normalize_whitelist_pattern
+
+            raw_cmd = whitelist_pattern.strip() or str(
+                entry.arguments.get("command") or ""
+            )
+            try:
+                whitelisted_pattern = normalize_whitelist_pattern(raw_cmd)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            ws_rec = await db.get_workspace(entry.workspace_id)  # type: ignore[attr-defined]
+            if ws_rec is not None:
+                updated_wl = list(ws_rec.command_whitelist)
+                if whitelisted_pattern not in updated_wl:
+                    updated_wl.append(whitelisted_pattern)
+                await db.update_workspace(  # type: ignore[attr-defined]
+                    entry.workspace_id,
+                    command_whitelist=updated_wl,
+                )
         resolved = chat_manager.resolve_approval(
             approval_id,
             approved=approved,
@@ -807,4 +846,9 @@ def register_chat_routes(
             raise HTTPException(
                 status_code=404, detail="Tool approval request not found"
             )
-        return {"ok": True, "approved": approved, "feedback": clean_feedback}
+        return {
+            "ok": True,
+            "approved": approved,
+            "feedback": clean_feedback,
+            "whitelisted_pattern": whitelisted_pattern,
+        }
