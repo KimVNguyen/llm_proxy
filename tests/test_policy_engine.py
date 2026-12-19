@@ -131,3 +131,16 @@ def test_command_whitelist_normalization_and_safe_matching() -> None:
     # Destructive commands are never whitelisted even if rules contain a matching string
     assert is_command_whitelisted("rm -rf /tmp/a", ["rm -rf *"]) is False
 
+    # Wildcard pattern matches single commands AND && chains whose other segments are safe
+    uv_rules = ["uv add *"]
+    assert is_command_whitelisted("uv add pandas", uv_rules) is True
+    assert (
+        is_command_whitelisted(
+            "uv add pandas && echo '--- pyproject.toml ---' && cat pyproject.toml",
+            uv_rules,
+        )
+        is True
+    )
+    assert is_command_whitelisted("uv add pandas && python -c 'print(1)'", uv_rules) is False
+    assert is_command_whitelisted("uv add pandas && rm -rf /", uv_rules) is False
+

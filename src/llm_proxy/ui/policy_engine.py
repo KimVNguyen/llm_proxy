@@ -130,6 +130,59 @@ def normalize_whitelist_pattern(pattern: str) -> str:
     return cleaned
 
 
+def _split_and_chain(command: str) -> list[str] | None:
+    """Split a command on unquoted ``&&`` if no other chaining/redirection operators exist."""
+    parts: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if command.startswith("&&", i):
+                seg = " ".join("".join(buf).strip().split())
+                if not seg:
+                    return None
+                parts.append(seg)
+                buf.clear()
+                i += 2
+                continue
+            if ch in (";", "|", ">", "`") or command.startswith("$(", i):
+                return None
+        buf.append(ch)
+        i += 1
+    if in_single or in_double:
+        return None
+    tail = " ".join("".join(buf).strip().split())
+    if not tail:
+        return None
+    parts.append(tail)
+    return parts if len(parts) > 1 else None
+
+
 def is_command_whitelisted(command: str, patterns: list[str] | tuple[str, ...]) -> bool:
     """Return True if a non-destructive command matches any user-configured whitelist pattern."""
     cleaned = " ".join(command.strip().split())
@@ -152,6 +205,14 @@ def is_command_whitelisted(command: str, patterns: list[str] | tuple[str, ...]) 
                 return True
         elif cleaned.startswith(pat + " "):
             return True
+    if has_chain:
+        and_parts = _split_and_chain(cleaned)
+        if and_parts is not None:
+            return all(
+                is_command_whitelisted(part, patterns)
+                or classify_command_risk(part) == "safe"
+                for part in and_parts
+            )
     return False
 
 
