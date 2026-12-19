@@ -651,7 +651,7 @@ class ChatTurnRunner:
                                 flush_partial=_flush_partial,
                             )
                         if (
-                            tool_name in {"write_file", "patch_file"}
+                            tool_name in {"write_file", "patch_file", "delete_file"}
                             and workspace_id is not None
                             and effective_ws_root
                         ):

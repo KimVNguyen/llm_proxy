@@ -5333,6 +5333,9 @@ body.vscode-workbench #notebook-right-toggle {
   gap: 6px;
   margin-right: 8px;
 }
+.workspace-diff-actions[hidden] {
+  display: none;
+}
 .btn-xs {
   padding: 2px 8px;
   font-size: 11px;
