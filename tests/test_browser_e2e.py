@@ -1916,6 +1916,7 @@ async def test_playwright_workspace_ide_terminal_and_auto_file_sync(
 
                     # 2. Typing directly in the unified terminal window runs the command cleanly
                     await page.click("#workspace-drawer-output")
+                    assert await page.locator("#workspace-drawer-output .workspace-terminal-cursor").count() == 1
                     await page.keyboard.type("echo e2e_terminal_ok")
                     await page.keyboard.press("Enter")
                     await page.wait_for_function(

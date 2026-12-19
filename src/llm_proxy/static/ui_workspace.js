@@ -358,13 +358,29 @@
       }
       if (drawerOut) {
         drawerOut.hidden = false;
-        drawerOut.textContent = drawerBuffers[tabName] || "";
+        renderDrawerOut(tabName);
         drawerOut.setAttribute(
           "aria-label",
           tabName === "terminal" ? "Interactive terminal" : "Workspace problems"
         );
       }
       if (drawerClearBtn) drawerClearBtn.hidden = false;
+    }
+
+    function renderDrawerOut(tabName) {
+      if (!drawerOut) return;
+      const text = drawerBuffers[tabName] || "";
+      if (tabName === "terminal") {
+        drawerOut.textContent = "";
+        drawerOut.appendChild(document.createTextNode(text));
+        const cursor = document.createElement("span");
+        cursor.className = "workspace-terminal-cursor";
+        cursor.setAttribute("aria-hidden", "true");
+        drawerOut.appendChild(cursor);
+      } else {
+        drawerOut.textContent = text;
+      }
+      drawerOut.scrollTop = drawerOut.scrollHeight;
     }
 
     function applyTerminalChunk(current, chunk) {
@@ -407,8 +423,7 @@
         drawerBuffers[tabName] = append ? (drawerBuffers[tabName] || "") + str : str;
       }
       if (activeDrawerTab === tabName && drawerOut) {
-        drawerOut.textContent = drawerBuffers[tabName];
-        drawerOut.scrollTop = drawerOut.scrollHeight;
+        renderDrawerOut(tabName);
       }
     }
 
