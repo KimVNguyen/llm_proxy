@@ -39,6 +39,7 @@ from llm_proxy.ui.agent_engine import (
     AgentLoopGuard,
     PlanState,
     StreamRepetitionDetector,
+    filter_tools_for_mode,
 )
 from llm_proxy.ui.builtin_tools import (
     build_openai_builtin_tools,
@@ -79,6 +80,11 @@ from llm_proxy.ui.mcp_tools import (
 from llm_proxy.ui.notebook_tools import (
     prepare_notebook_source_diff_meta,
     prepare_notebook_source_patch_with_meta,
+)
+from llm_proxy.ui.prompt_builder import (
+    AgentMode,
+    build_coding_agent_system_prompt,
+    load_workspace_instructions,
 )
 from llm_proxy.ui.prompt_guard import SessionTaintTracker
 from llm_proxy.upstream import (
@@ -227,6 +233,7 @@ class ChatTurnRunner:
         workspace_id: int | None = None,
         workspace_root: str | None = None,
         fast_write_finish: bool = False,
+        agent_mode: str = "build",
     ) -> None:
         """Execute target selection, wake, context compaction, streaming, and DB finalization."""
         effective_ws_root = (
@@ -234,13 +241,25 @@ class ChatTurnRunner:
             if workspace_root and workspace_root.strip()
             else self.settings.agent_workspace_root
         )
+        raw_mode = agent_mode.strip().lower()
+        resolved_mode: AgentMode = (
+            raw_mode if raw_mode in ("plan", "build", "ask") else "build"  # type: ignore[assignment]
+        )
+        turn_nonce = secrets.token_hex(12)
         effective_system_prompt = system_prompt
         if workspace_id is not None:
-            effective_system_prompt = (
-                f"{_WORKSPACE_AGENT_SYSTEM_PROMPT}\n\n{system_prompt.strip()}"
-                if system_prompt and system_prompt.strip()
-                else _WORKSPACE_AGENT_SYSTEM_PROMPT
+            ws_instructions = ""
+            if effective_ws_root:
+                ws_dir = Path(effective_ws_root)
+                if ws_dir.is_dir():
+                    ws_instructions = load_workspace_instructions(ws_dir)
+            coding_prompt, turn_nonce = build_coding_agent_system_prompt(
+                mode=resolved_mode,
+                workspace_instructions=ws_instructions,
+                user_system_prompt=system_prompt,
+                nonce=turn_nonce,
             )
+            effective_system_prompt = f"{_WORKSPACE_AGENT_SYSTEM_PROMPT}\n\n{coding_prompt}"
         stack = AsyncExitStack()
         req_record: RequestRecord | None = None
         content_parts: list[str] = []
@@ -372,7 +391,6 @@ class ChatTurnRunner:
                     if builtin_tools
                     else self.settings.mcp_max_tool_rounds
                 )
-                turn_nonce = secrets.token_hex(12)
                 taint_tracker = SessionTaintTracker()
                 plan_state = PlanState() if builtin_tools else None
                 loop_guard = AgentLoopGuard(max_rounds=max_tool_rounds)
@@ -440,6 +458,10 @@ class ChatTurnRunner:
                                 openai_tools = sort_openai_tools(
                                     [*mcp_tool_schemas, *builtin_schemas]
                                 )
+                                if workspace_id is not None and openai_tools:
+                                    openai_tools = filter_tools_for_mode(
+                                        openai_tools, resolved_mode
+                                    )
                                 if openai_tools:
                                     upstream_payload["tools"] = openai_tools
 
@@ -539,11 +561,19 @@ class ChatTurnRunner:
                                                 conversation_id=conv_id,
                                                 exclude_message_id=assistant_msg.id,
                                                 full_notebook_sources_loaded=full_sources_loaded,
+                                                taint_tracker=taint_tracker,
+                                                turn_nonce=turn_nonce,
+                                                plan_state=plan_state,
+                                                workspace_root=effective_ws_root,
                                             )
                                         )
                                         openai_tools = sort_openai_tools(
                                             [*mcp_tool_schemas, *builtin_schemas]
                                         )
+                                        if workspace_id is not None and openai_tools:
+                                            openai_tools = filter_tools_for_mode(
+                                                openai_tools, resolved_mode
+                                            )
                                         upstream_payload["messages"] = api_messages
                                         if openai_tools:
                                             upstream_payload["tools"] = openai_tools

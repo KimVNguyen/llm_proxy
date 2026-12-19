@@ -1914,6 +1914,15 @@ async def test_playwright_workspace_ide_terminal_and_auto_file_sync(
                         timeout=8000,
                     )
 
+                    # 1b. Workspace Agent composer enables web tools and Build/Plan/Ask mode selector
+                    assert (
+                        await page.locator(
+                            "#chat-form input[name='builtin_tools'][value='web']"
+                        ).count()
+                        == 1
+                    )
+                    assert await page.locator("#workspace-agent-mode").input_value() == "build"
+
                     # 2. Typing directly in the unified terminal window runs the command cleanly
                     await page.click("#workspace-drawer-output")
                     assert await page.locator("#workspace-drawer-output .workspace-terminal-cursor").count() == 1

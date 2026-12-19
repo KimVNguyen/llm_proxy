@@ -281,6 +281,7 @@ def register_chat_routes(
         workspace_id: int | None = None,
         workspace_root: str | None = None,
         fast_write_finish: bool = False,
+        agent_mode: str = "build",
     ) -> AsyncIterator[bytes]:
         """Create a fresh assistant message, launch background runner, and yield SSE events."""
         assistant_msg = await db.add_chat_message(
@@ -331,6 +332,7 @@ def register_chat_routes(
                 workspace_id=workspace_id,
                 workspace_root=workspace_root,
                 fast_write_finish=fast_write_finish,
+                agent_mode=agent_mode,
             )
 
         job_ref, queue = chat_manager.start_job(assistant_msg.id, _run_background)
@@ -359,6 +361,7 @@ def register_chat_routes(
         active_source_id: Annotated[str, Form()] = "",
         workspace_id: Annotated[str, Form()] = "",
         fast_write_finish: Annotated[str | None, Form()] = None,
+        agent_mode: Annotated[str, Form()] = "build",
         files: Annotated[list[UploadFile] | None, File()] = None,
     ) -> StreamingResponse:
         user_text = message.strip()
@@ -410,6 +413,8 @@ def register_chat_routes(
                         effective_builtin_tools.append("files")
                     if settings.agent_allow_terminal and "terminal" not in effective_builtin_tools:
                         effective_builtin_tools.append("terminal")
+                    if settings.web_search_provider != "none" and "web" not in effective_builtin_tools:
+                        effective_builtin_tools.append("web")
 
             title_seed = user_text or (
                 str(attachment_segments[0].get("name") or "Attachment")
@@ -473,6 +478,7 @@ def register_chat_routes(
                 workspace_id=conv.workspace_id,
                 workspace_root=scoped_ws_root,
                 fast_write_finish=_is_form_flag_enabled(fast_write_finish),
+                agent_mode=agent_mode,
             ):
                 yield frame
 

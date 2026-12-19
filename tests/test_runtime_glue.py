@@ -14,7 +14,7 @@ from llm_proxy.sandbox.daemon import create_sandbox_app
 from llm_proxy.ui.agent_engine import PlanState
 from llm_proxy.ui.builtin_tools import build_openai_builtin_tools
 from llm_proxy.ui.prompt_guard import SessionTaintTracker
-from tests.conftest import FakeDatabase
+from tests.conftest import FakeDatabase, FakePowerManager
 
 
 @pytest.mark.asyncio
@@ -121,3 +121,122 @@ async def test_builtin_web_and_browser_tools_enforce_exfil_block_and_quarantine(
         assert "UNTRUSTED_DATA_nonce1234567890ab" in out
         assert "SECURITY NOTICE" in out
         assert taint.is_tainted is True
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_runner_wires_rule_one_agents_md_web_tools_and_plan_mode(
+    tmp_path: Path,
+) -> None:
+    """ChatTurnRunner wires Rule #1, AGENTS.md, web/browser tools, and agent_mode filtering."""
+    import json
+    from types import SimpleNamespace
+
+    from llm_proxy.db import NodeSelector
+    from llm_proxy.models import InstanceUpsertRequest, NodeUpsertRequest
+    from llm_proxy.ui.chat_runner import ChatTurnRunner
+    from llm_proxy.ui.chat_service import ChatStreamJob, ChatStreamManager
+
+    (tmp_path / "AGENTS.md").write_text("Always use uv run pytest.", encoding="utf-8")
+    db = FakeDatabase()
+    await db.upsert_node(
+        "n1",
+        NodeUpsertRequest(host="192.168.1.50", llm_base_url="http://upstream.local"),
+        "02:00:00:00:00:01",
+    )
+    await db.upsert_instance(
+        "inst1",
+        InstanceUpsertRequest(
+            node_name="n1",
+            model_name="m1",
+            llm_base_url="http://upstream.local",
+        ),
+    )
+    conv = await db.create_conversation(title="WS", model="m1", workspace_id=1)
+    await db.add_chat_message(conv.id, role="user", content="check docs", status="done")
+
+    captured_payloads: list[dict] = []
+
+    def _mock_upstream(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/chat/completions":
+            captured_payloads.append(json.loads(req.content.decode("utf-8")))
+            sse = (
+                b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+                b"data: [DONE]\n\n"
+            )
+            return httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"})
+        return httpx.Response(404)
+
+    settings = Settings(
+        _env_file=None,
+        agent_workspace_root=str(tmp_path),
+        agent_allow_terminal=True,
+        web_search_provider="duckduckgo",
+        browser_sandbox_url="http://browser.local",
+        browser_sandbox_auth_secret="secret",
+    )
+    chat_mgr = ChatStreamManager()
+    app_state = SimpleNamespace(status_cache=None)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_upstream)) as client:
+        runner = ChatTurnRunner(
+            db=db,
+            power_manager=FakePowerManager(db),
+            chat_manager=chat_mgr,
+            settings=settings,
+            selector=NodeSelector(db),
+            app_state=app_state,
+            http_client=client,
+        )
+        # 1) Build mode: includes Rule #1, AGENTS.md, web_search, fetch_url, browser_extract, and patch_file
+        asst1 = await db.add_chat_message(conv.id, role="assistant", content="", status="streaming")
+        job1 = ChatStreamJob(message_id=asst1.id)
+        await runner.run(
+            job1,
+            conv_id=conv.id,
+            conv_summary="",
+            conv_summary_through=0,
+            assistant_msg=asst1,
+            selected_instance=None,
+            chosen_model="m1",
+            system_prompt="",
+            temperature=0.2,
+            keep_awake=False,
+            builtin_tools=["files", "terminal", "web"],
+            workspace_id=1,
+            workspace_root=str(tmp_path),
+            agent_mode="build",
+        )
+        assert len(captured_payloads) == 1
+        sys_msg = captured_payloads[0]["messages"][0]["content"]
+        assert "Never fully trust training data" in sys_msg
+        assert "Always use uv run pytest." in sys_msg
+        assert "UNTRUSTED_DATA_" in sys_msg
+        tool_names = {t["function"]["name"] for t in captured_payloads[0]["tools"]}
+        assert {"web_search", "fetch_url", "browser_extract", "patch_file", "run_command"}.issubset(
+            tool_names
+        )
+
+        # 2) Plan mode: keeps read_file, web_search, update_plan; strips mutating tools
+        asst2 = await db.add_chat_message(conv.id, role="assistant", content="", status="streaming")
+        job2 = ChatStreamJob(message_id=asst2.id)
+        await runner.run(
+            job2,
+            conv_id=conv.id,
+            conv_summary="",
+            conv_summary_through=0,
+            assistant_msg=asst2,
+            selected_instance=None,
+            chosen_model="m1",
+            system_prompt="",
+            temperature=0.2,
+            keep_awake=False,
+            builtin_tools=["files", "terminal", "web"],
+            workspace_id=1,
+            workspace_root=str(tmp_path),
+            agent_mode="plan",
+        )
+        assert len(captured_payloads) == 2
+        plan_tools = {t["function"]["name"] for t in captured_payloads[1]["tools"]}
+        assert {"read_file", "web_search", "update_plan"}.issubset(plan_tools)
+        assert "patch_file" not in plan_tools
+        assert "run_command" not in plan_tools
