@@ -439,11 +439,20 @@
             li.appendChild(subUl);
           }
         } else {
+          const pendingDiff =
+            typeof UI.getPendingWorkspaceDiff === "function"
+              ? UI.getPendingWorkspaceDiff(node.path)
+              : null;
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "workspace-file-item" + (node.path === activePath ? " active" : "");
+          btn.className =
+            "workspace-file-item" +
+            (node.path === activePath ? " active" : "") +
+            (pendingDiff ? " workspace-file-modified" : "");
           btn.style.paddingLeft = `${22 + depth * 14}px`;
-          btn.title = node.path;
+          btn.title = pendingDiff
+            ? `${node.path} (+${pendingDiff.additions || 0} -${pendingDiff.deletions || 0})`
+            : node.path;
 
           const icon = document.createElement("span");
           icon.className = "workspace-tree-icon";
@@ -456,6 +465,15 @@
 
           btn.appendChild(icon);
           btn.appendChild(label);
+          if (pendingDiff) {
+            const badge = document.createElement("span");
+            badge.className =
+              "workspace-tree-badge " +
+              (pendingDiff.existed ? "workspace-tree-badge-mod" : "workspace-tree-badge-add");
+            badge.textContent = pendingDiff.existed ? "M" : "A";
+            badge.title = "Pending change — click to view diff";
+            btn.appendChild(badge);
+          }
           btn.addEventListener("click", () => openFile(node.path));
           li.appendChild(btn);
         }
@@ -533,10 +551,18 @@
       const data = await resp.json();
       activePath = data.path;
       savedContent = data.content || "";
-      if (activeDiffEntry) closeWorkspaceReviewDiff();
-      if (activeFileEl) activeFileEl.textContent = activePath;
       setEditorContent(activePath, savedContent);
       setDirty(false);
+      const pendingDiff =
+        typeof UI.getPendingWorkspaceDiff === "function"
+          ? UI.getPendingWorkspaceDiff(rel)
+          : null;
+      if (pendingDiff) {
+        openWorkspaceReviewDiff(pendingDiff);
+      } else {
+        if (activeDiffEntry) closeWorkspaceReviewDiff();
+        if (activeFileEl) activeFileEl.textContent = activePath;
+      }
       renderFileTree();
     }
 
@@ -1008,6 +1034,11 @@
       });
     }
 
+    window.addEventListener("llm-proxy:workspace-review-updated", () => {
+      if (!document.body.contains(panel)) return;
+      loadFiles();
+    });
+
     window.addEventListener("llm-proxy:workspace-whitelist-changed", () => {
       if (!document.body.contains(panel)) return;
       loadWhitelist();
@@ -1025,6 +1056,9 @@
     document.addEventListener("htmx:beforeSwap", (evt) => {
       const target = evt && evt.detail ? evt.detail.target : null;
       if (target && target.id === "tab-content" && document.body.contains(panel)) {
+        if (typeof UI.clearWorkspaceReviewTray === "function") {
+          UI.clearWorkspaceReviewTray();
+        }
         if (monacoDiffOrigModel) {
           monacoDiffOrigModel.dispose();
           monacoDiffOrigModel = null;

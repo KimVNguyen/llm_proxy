@@ -5349,3 +5349,37 @@ body.vscode-workbench #notebook-right-toggle {
   font-size: 11px;
   line-height: 1.4;
 }
+
+.copilot-review-tray-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.copilot-review-tray-row .copilot-review-file-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.copilot-review-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.workspace-file-modified .workspace-tree-label {
+  color: #e2c08d;
+}
+.workspace-tree-badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 3px;
+  flex: 0 0 auto;
+}
+.workspace-tree-badge-mod {
+  color: #e2c08d;
+}
+.workspace-tree-badge-add {
+  color: #73c991;
+}

@@ -75,10 +75,14 @@
 
   function renderCopilotReviewTray() {
     var tray = document.getElementById("copilot-review-tray");
-    if (!tray) return;
+    if (!tray) {
+      window.dispatchEvent(new CustomEvent("llm-proxy:workspace-review-updated"));
+      return;
+    }
     var entries = Array.from(pendingSourceApprovals.values());
     if (!entries.length) {
       tray.hidden = true;
+      window.dispatchEvent(new CustomEvent("llm-proxy:workspace-review-updated"));
       return;
     }
     tray.hidden = false;
@@ -111,6 +115,8 @@
     if (filesList) {
       filesList.textContent = "";
       entries.forEach(function (item) {
+        var row = document.createElement("div");
+        row.className = "copilot-review-tray-row";
         var btn = document.createElement("button");
         btn.type = "button";
         btn.className = "copilot-review-file-btn";
@@ -137,9 +143,34 @@
             UI.openPendingApprovalDiff(item);
           }
         });
-        filesList.appendChild(btn);
+        row.appendChild(btn);
+        if (typeof item.onDecision === "function") {
+          var rowActions = document.createElement("span");
+          rowActions.className = "copilot-review-row-actions";
+          var rowKeep = document.createElement("button");
+          rowKeep.type = "button";
+          rowKeep.className = "btn btn-primary btn-xs copilot-keep-btn";
+          rowKeep.textContent = "Keep";
+          rowKeep.title = "Keep changes to " + (item.sourceTitle || "file");
+          rowKeep.addEventListener("click", function () {
+            item.onDecision(true);
+          });
+          var rowUndo = document.createElement("button");
+          rowUndo.type = "button";
+          rowUndo.className = "btn btn-secondary btn-xs copilot-undo-btn";
+          rowUndo.textContent = "Undo";
+          rowUndo.title = "Undo changes to " + (item.sourceTitle || "file");
+          rowUndo.addEventListener("click", function () {
+            item.onDecision(false);
+          });
+          rowActions.appendChild(rowKeep);
+          rowActions.appendChild(rowUndo);
+          row.appendChild(rowActions);
+        }
+        filesList.appendChild(row);
       });
     }
+    window.dispatchEvent(new CustomEvent("llm-proxy:workspace-review-updated"));
 
     var keepAllBtn = document.getElementById("copilot-tray-keep-btn");
     if (keepAllBtn) {
@@ -596,6 +627,13 @@
         if (typeof UI.closeWorkspaceReviewDiff === "function") {
           UI.closeWorkspaceReviewDiff(reviewId, filePath);
         }
+        var nextPending = null;
+        pendingSourceApprovals.forEach(function (entry) {
+          if (!nextPending && entry.filePath) nextPending = entry;
+        });
+        if (nextPending && typeof UI.openWorkspaceReviewDiff === "function") {
+          UI.openWorkspaceReviewDiff(nextPending);
+        }
         window.dispatchEvent(new CustomEvent("llm-proxy:workspace-files-changed", {
           detail: { workspaceId: workspaceId, path: filePath || "", action: action }
         }));
@@ -682,10 +720,35 @@
 
     refreshCardActions();
     renderCopilotReviewTray();
+    var firstPending = null;
+    files.forEach(function (f) {
+      if (!firstPending && (!f.status || f.status === "pending")) {
+        firstPending = pendingSourceApprovals.get("review:" + reviewId + ":" + (f.path || "")) || null;
+      }
+    });
+    if (firstPending && typeof UI.openWorkspaceReviewDiff === "function") {
+      UI.openWorkspaceReviewDiff(firstPending);
+    }
     wrap.appendChild(card);
     if (ctx && typeof ctx.onAfterDomUpdate === "function") {
       ctx.onAfterDomUpdate();
     }
+  }
+
+  function getPendingWorkspaceDiff(filePath) {
+    if (!filePath) return null;
+    var match = null;
+    pendingSourceApprovals.forEach(function (entry) {
+      if (entry && entry.filePath === filePath) {
+        match = entry;
+      }
+    });
+    return match;
+  }
+
+  function clearWorkspaceReviewTray() {
+    pendingSourceApprovals.clear();
+    renderCopilotReviewTray();
   }
 
   UI.createThinkingBlock = createThinkingBlock;
@@ -694,6 +757,8 @@
   UI.appendContent = appendContent;
   UI.renderApprovalCard = renderApprovalCard;
   UI.renderCopilotReviewCard = renderCopilotReviewCard;
+  UI.getPendingWorkspaceDiff = getPendingWorkspaceDiff;
+  UI.clearWorkspaceReviewTray = clearWorkspaceReviewTray;
   UI.appendMetrics = appendMetrics;
   UI.markSegmentBreak = markSegmentBreak;
 })();
