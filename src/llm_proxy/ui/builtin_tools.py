@@ -185,6 +185,7 @@ def build_openai_builtin_tools(
     full_notebook_sources_loaded: bool = False,
     sandbox_client: SandboxClient | None = None,
     browser_client: BrowserSandboxClient | None = None,
+    web_http_client: httpx.AsyncClient | None = None,
     taint_tracker: SessionTaintTracker | None = None,
     turn_nonce: str = "",
     plan_state: PlanState | None = None,
@@ -581,13 +582,29 @@ def build_openai_builtin_tools(
                 return wrapped
             return text
 
+        public_http = web_http_client or http_client
+
         async def _web_search(args: dict[str, Any]) -> str:
-            out = await web_search(
-                str(args.get("query", "")),
-                limit=int(args.get("limit", 5)),
-                settings=settings,
-                http_client=http_client,
-            )
+            query = str(args.get("query", ""))
+            try:
+                out = await web_search(
+                    query,
+                    limit=int(args.get("limit", 5)),
+                    settings=settings,
+                    http_client=public_http,
+                )
+            except httpx.HTTPError:
+                if active_browser is not None and settings.web_search_provider == "duckduckgo":
+                    from urllib.parse import quote_plus
+
+                    ddg_url = f"https://html.duckduckgo.com/html/?q={quote_plus(query)}"
+                    res = await active_browser.extract(ddg_url)
+                    if res.get("status") == "ok":
+                        out = str(res.get("text", "") or "(no search results)")
+                    else:
+                        raise
+                else:
+                    raise
             return _maybe_quarantine(out, "web:search")
 
         async def _fetch_url(args: dict[str, Any]) -> str:
@@ -595,7 +612,18 @@ def build_openai_builtin_tools(
             exfil, reason = detect_outbound_secret_exfil(url)
             if exfil:
                 return f"Blocked: {reason}"
-            out = await fetch_url(url, http_client=http_client)
+            try:
+                out = await fetch_url(url, http_client=public_http)
+            except httpx.HTTPError:
+                if active_browser is not None:
+                    res = await active_browser.extract(url)
+                    if res.get("status") == "blocked_captcha":
+                        return f"Blocked (CAPTCHA): {res.get('message', 'CAPTCHA detected')}"
+                    if res.get("status") != "ok":
+                        return f"Blocked: {res.get('message', 'navigation rejected')}"
+                    out = f"Title: {res.get('title', '')}\n\n{res.get('text', '')}"
+                else:
+                    raise
             return _maybe_quarantine(out, f"web:{url[:80]}")
 
         handlers["web_search"] = _web_search

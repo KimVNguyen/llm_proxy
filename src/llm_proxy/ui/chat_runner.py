@@ -365,6 +365,14 @@ class ChatTurnRunner:
                     ),
                 )
             )
+            web_client = (
+                httpx.AsyncClient(
+                    timeout=httpx.Timeout(20.0, connect=10.0),
+                    follow_redirects=False,
+                )
+                if owns_client
+                else client
+            )
             try:
                 mcp_tool_schemas, tool_registry = (
                     await build_openai_tools_for_servers(self.db, mcp_servers)
@@ -453,6 +461,7 @@ class ChatTurnRunner:
                                         turn_nonce=turn_nonce,
                                         plan_state=plan_state,
                                         workspace_root=effective_ws_root,
+                                        web_http_client=web_client,
                                     )
                                 )
                                 openai_tools = sort_openai_tools(
@@ -565,6 +574,7 @@ class ChatTurnRunner:
                                                 turn_nonce=turn_nonce,
                                                 plan_state=plan_state,
                                                 workspace_root=effective_ws_root,
+                                                web_http_client=web_client,
                                             )
                                         )
                                         openai_tools = sort_openai_tools(
@@ -951,6 +961,7 @@ class ChatTurnRunner:
             finally:
                 if owns_client:
                     await client.aclose()
+                    await web_client.aclose()
 
             assembled_text, summary = acc.finalize()
             final_content = "".join(content_parts) or assembled_text

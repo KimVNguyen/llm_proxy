@@ -240,3 +240,63 @@ async def test_chat_turn_runner_wires_rule_one_agents_md_web_tools_and_plan_mode
         assert {"read_file", "web_search", "update_plan"}.issubset(plan_tools)
         assert "patch_file" not in plan_tools
         assert "run_command" not in plan_tools
+
+
+@pytest.mark.asyncio
+async def test_web_tools_use_public_web_http_client_and_fallback_to_stealth_browser() -> None:
+    """web_search/fetch_url bypass LAN-only upstream client via web_http_client and fall back to Camoufox on 403."""
+    from llm_proxy.net import build_upstream_client
+
+    db = FakeDatabase()
+    settings = Settings(
+        _env_file=None,
+        web_search_provider="duckduckgo",
+        upstream_allowed_cidrs="192.168.0.0/16",
+    )
+
+    def _mock_public(req: httpx.Request) -> httpx.Response:
+        if "duckduckgo.com" in str(req.url):
+            return httpx.Response(
+                200,
+                text='<a class="result__a" href="https://fastapi.tiangolo.com/">FastAPI</a>'
+                '<a class="result__snippet">Modern Python web framework</a>',
+            )
+        return httpx.Response(403, text="Forbidden")
+
+    def _mock_browser(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "ok",
+                "url": "https://fastapi.tiangolo.com/",
+                "title": "FastAPI",
+                "text": "FastAPI framework, high performance",
+            },
+        )
+
+    async with (
+        build_upstream_client(settings, timeout=httpx.Timeout(10.0)) as lan_client,
+        httpx.AsyncClient(transport=httpx.MockTransport(_mock_public)) as public_client,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(_mock_browser), base_url="http://browser.local"
+        ) as br_http,
+    ):
+        br = BrowserSandboxClient(
+            base_url="http://browser.local", auth_secret="secret", http_client=br_http
+        )
+        _schemas, handlers = build_openai_builtin_tools(
+            ["web"],
+            settings=settings,
+            db=db,
+            http_client=lan_client,
+            web_http_client=public_client,
+            browser_client=br,
+            turn_nonce="nonce999",
+        )
+        search_out = await handlers["web_search"]({"query": "fastapi docs"})
+        assert "FastAPI" in search_out
+        assert "UPSTREAM_ALLOWED_CIDRS" not in search_out
+
+        # fetch_url gets 403 from mock_public and falls back to stealth browser Camoufox
+        fetch_out = await handlers["fetch_url"]({"url": "https://fastapi.tiangolo.com/"})
+        assert "FastAPI framework, high performance" in fetch_out
