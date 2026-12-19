@@ -469,3 +469,126 @@ async def test_chat_runner_executes_qwen_inline_xml_tool_calls(
     assert "<tool_call" not in saved.content
     assert "Verified from file." in saved.content
 
+
+@pytest.mark.asyncio
+async def test_chat_runner_executes_qwen_inline_xml_tool_calls_from_reasoning(
+    tmp_path: Path,
+) -> None:
+    """ChatTurnRunner extracts <tool_call> XML when emitted inside reasoning_content / Thinking."""
+    import json
+    from types import SimpleNamespace
+
+    from llm_proxy.db import NodeSelector
+    from llm_proxy.models import InstanceUpsertRequest, NodeUpsertRequest
+    from llm_proxy.ui.chat_runner import ChatTurnRunner
+    from llm_proxy.ui.chat_service import ChatStreamJob, ChatStreamManager
+
+    (tmp_path / "notes.txt").write_text("reasoning tool works", encoding="utf-8")
+    db = FakeDatabase()
+    await db.upsert_node(
+        "n1",
+        NodeUpsertRequest(host="192.168.1.50", llm_base_url="http://upstream.local"),
+        "02:00:00:00:00:01",
+    )
+    await db.upsert_instance(
+        "inst1",
+        InstanceUpsertRequest(
+            node_name="n1",
+            model_name="m1",
+            llm_base_url="http://upstream.local",
+        ),
+    )
+    conv = await db.create_conversation(title="Reasoning Inline Tool", model="m1", workspace_id=1)
+    await db.add_chat_message(conv.id, role="user", content="Read notes.txt", status="done")
+    asst = await db.add_chat_message(conv.id, role="assistant", content="", status="streaming")
+
+    round_num = 0
+    captured_messages: list[list[dict[str, object]]] = []
+
+    def _mock_upstream(req: httpx.Request) -> httpx.Response:
+        nonlocal round_num
+        if req.url.path != "/v1/chat/completions":
+            return httpx.Response(404)
+        body = json.loads(req.content.decode("utf-8"))
+        captured_messages.append(body.get("messages", []))
+        round_num += 1
+        if round_num == 1:
+            xml_reasoning = (
+                "I should read notes.txt first."
+                "<tool_call>\n"
+                "<function=read_file>\n"
+                "<parameter=path>\nnotes.txt\n</parameter>\n"
+                "</function>\n"
+                "</tool_call>"
+            )
+            payload = (
+                b"data: "
+                + json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "delta": {"reasoning_content": xml_reasoning},
+                                "finish_reason": "stop",
+                            }
+                        ]
+                    }
+                ).encode()
+                + b"\n\ndata: [DONE]\n\n"
+            )
+            return httpx.Response(200, content=payload, headers={"content-type": "text/event-stream"})
+        payload = (
+            b"data: "
+            + json.dumps(
+                {"choices": [{"delta": {"content": "Done reading notes."}, "finish_reason": "stop"}]}
+            ).encode()
+            + b"\n\ndata: [DONE]\n\n"
+        )
+        return httpx.Response(200, content=payload, headers={"content-type": "text/event-stream"})
+
+    settings = Settings(
+        _env_file=None,
+        agent_workspace_root=str(tmp_path),
+        agent_allow_terminal=True,
+    )
+    chat_mgr = ChatStreamManager()
+    job = ChatStreamJob(message_id=asst.id)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_upstream)) as client:
+        runner = ChatTurnRunner(
+            db=db,
+            power_manager=FakePowerManager(db),
+            chat_manager=chat_mgr,
+            settings=settings,
+            selector=NodeSelector(db),
+            app_state=SimpleNamespace(status_cache=None),
+            http_client=client,
+        )
+        await runner.run(
+            job,
+            conv_id=conv.id,
+            conv_summary="",
+            conv_summary_through=0,
+            assistant_msg=asst,
+            selected_instance=None,
+            chosen_model="m1",
+            system_prompt="",
+            temperature=0.2,
+            keep_awake=False,
+            builtin_tools=["files"],
+            workspace_id=1,
+            workspace_root=str(tmp_path),
+            agent_mode="build",
+        )
+
+    assert round_num == 2
+    tool_msgs = [m for m in captured_messages[1] if m.get("role") == "tool"]
+    assert len(tool_msgs) == 1
+    assert "reasoning tool works" in str(tool_msgs[0].get("content", ""))
+
+    saved = await db.get_chat_message(asst.id)
+    assert saved is not None
+    assert "<tool_call" not in saved.reasoning
+    assert "<tool_call" not in saved.content
+    assert "I should read notes.txt first." in saved.reasoning
+    assert "Done reading notes." in saved.content
+

@@ -500,6 +500,7 @@ class ChatTurnRunner:
                                     ToolCallAccumulator() if openai_tools else None
                                 )
                                 round_content_start = len(content_parts)
+                                round_reasoning_start = len(reasoning_parts)
                                 exceeded_n_ctx: list[int] = []
                                 outcome = await self._stream_upstream(
                                     client=client,
@@ -651,39 +652,64 @@ class ChatTurnRunner:
                     round_calls = tool_acc.finalize() if tool_acc is not None else []
                     if not round_calls and openai_tools:
                         round_text = "".join(content_parts[round_content_start:])
+                        round_reasoning = "".join(
+                            reasoning_parts[round_reasoning_start:]
+                        )
+                        inline_calls: list[dict[str, Any]] = []
+                        cleaned_round_text = round_text
+                        cleaned_round_reasoning = round_reasoning
                         if "<tool_call" in round_text:
-                            cleaned_round_text, inline_calls = parse_inline_tool_calls(
+                            cleaned_round_text, text_calls = parse_inline_tool_calls(
                                 round_text
                             )
-                            if inline_calls:
+                            inline_calls.extend(text_calls)
+                        if "<tool_call" in round_reasoning:
+                            (
+                                cleaned_round_reasoning,
+                                reason_calls,
+                            ) = parse_inline_tool_calls(round_reasoning)
+                            inline_calls.extend(reason_calls)
+                        if inline_calls:
+                            if "<tool_call" in round_text:
                                 content_parts[round_content_start:] = (
-                                    [cleaned_round_text] if cleaned_round_text else []
+                                    [cleaned_round_text]
+                                    if cleaned_round_text
+                                    else []
                                 )
-                                cleaned_segments: list[dict[str, Any]] = []
-                                for seg in job.segments:
-                                    if seg.get("type") == "content" and "<tool_call" in str(
-                                        seg.get("text") or ""
-                                    ):
-                                        seg_cleaned, _ = parse_inline_tool_calls(
-                                            str(seg.get("text") or "")
+                            if "<tool_call" in round_reasoning:
+                                reasoning_parts[round_reasoning_start:] = (
+                                    [cleaned_round_reasoning]
+                                    if cleaned_round_reasoning
+                                    else []
+                                )
+                            cleaned_segments: list[dict[str, Any]] = []
+                            for seg in job.segments:
+                                if seg.get("type") in {
+                                    "content",
+                                    "thinking",
+                                } and "<tool_call" in str(seg.get("text") or ""):
+                                    seg_cleaned, _ = parse_inline_tool_calls(
+                                        str(seg.get("text") or "")
+                                    )
+                                    if seg_cleaned:
+                                        cleaned_segments.append(
+                                            {**seg, "text": seg_cleaned}
                                         )
-                                        if seg_cleaned:
-                                            cleaned_segments.append(
-                                                {**seg, "text": seg_cleaned}
-                                            )
-                                    else:
-                                        cleaned_segments.append(seg)
-                                job.segments = cleaned_segments
-                                self.chat_manager.publish(
-                                    job,
-                                    "replay_segments",
-                                    {
-                                        "segments": list(job.segments),
-                                        "content": "".join(content_parts),
-                                        "reasoning": "".join(reasoning_parts),
-                                    },
-                                )
-                                round_calls = inline_calls
+                                else:
+                                    cleaned_segments.append(seg)
+                            job.segments = cleaned_segments
+                            self.chat_manager.publish(
+                                job,
+                                "replay_segments",
+                                {
+                                    "segments": list(job.segments),
+                                    "content": "".join(content_parts),
+                                    "reasoning": "".join(reasoning_parts),
+                                },
+                            )
+                            for idx, rc in enumerate(inline_calls):
+                                rc["id"] = f"call_inline_{round_idx}_{idx}"
+                            round_calls = inline_calls
                     if not round_calls:
                         claim_text = "".join(content_parts)
                         if (
