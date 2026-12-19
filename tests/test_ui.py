@@ -2942,8 +2942,8 @@ async def test_phase3_simplified_editing_note_save_quick_source_and_autosave_set
     )
     headers = {"HX-Request": "true"}
     async with app.router.lifespan_context(app), client:
-        # 1. Settings exposes auto-save toggle checked by default
-        settings_r = await client.get("/ui/?tab=settings")
+        # 1. Settings -> IDE exposes auto-save toggle checked by default
+        settings_r = await client.get("/ui/?tab=settings&section=ide")
         assert settings_r.status_code == 200
         assert 'id="setting-editor-autosave" type="checkbox" checked' in settings_r.text
 
@@ -3107,7 +3107,7 @@ async def test_editor_autocomplete_setting_enabled_by_default_and_wired_to_monac
         batch_enqueue=fake_batch_enqueue,
     )
     async with app.router.lifespan_context(app), client:
-        settings_r = await client.get("/ui/?tab=settings")
+        settings_r = await client.get("/ui/?tab=settings&section=ide")
         assert settings_r.status_code == 200
         assert (
             'id="setting-editor-autocomplete" type="checkbox" checked'

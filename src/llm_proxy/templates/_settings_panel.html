@@ -8,6 +8,7 @@
     <nav class="settings-sidebar" aria-label="Settings sections">
       {% for sec_id, sec_label in [
         ("general", "General"),
+        ("ide", "IDE"),
         ("nodes", "Nodes & Power"),
         ("requests", "Request Log"),
         ("batch", "Batch Queue"),
@@ -35,6 +36,26 @@
         {% include "_queues_panel.html" %}
       {% elif cur_section == "mcp" %}
         {% include "_mcp_panel.html" %}
+      {% elif cur_section == "ide" %}
+        <section id="settings-ide-panel" class="card stack" aria-label="IDE Settings">
+          <h2>IDE</h2>
+          <label class="checkbox-field">
+            <input id="setting-editor-autosave" type="checkbox" checked>
+            <span>
+              <strong>Auto-save editor changes</strong>
+              <br>
+              <span class="muted">Automatically save Notebook sources and notes after a 1.5s pause (paused during Inline Diff review; Ctrl+S always saves immediately).</span>
+            </span>
+          </label>
+          <label class="checkbox-field">
+            <input id="setting-editor-autocomplete" type="checkbox" checked>
+            <span>
+              <strong>Editor autocomplete</strong>
+              <br>
+              <span class="muted">Show inline suggestions and word-based completions while typing in the Monaco editor.</span>
+            </span>
+          </label>
+        </section>
       {% elif cur_section == "whitelist" %}
         <section id="settings-whitelist-panel"
                  class="card stack"
@@ -81,22 +102,6 @@
               <strong>Fast finish after saves &amp; patches</strong>
               <br>
               <span class="muted">Complete turns immediately once Notebook/workspace write or patch tools succeed instead of waiting for an extra LLM confirmation round.</span>
-            </span>
-          </label>
-          <label class="checkbox-field">
-            <input id="setting-editor-autosave" type="checkbox" checked>
-            <span>
-              <strong>Auto-save editor changes</strong>
-              <br>
-              <span class="muted">Automatically save Notebook sources and notes after a 1.5s pause (paused during Inline Diff review; Ctrl+S always saves immediately).</span>
-            </span>
-          </label>
-          <label class="checkbox-field">
-            <input id="setting-editor-autocomplete" type="checkbox" checked>
-            <span>
-              <strong>Editor autocomplete</strong>
-              <br>
-              <span class="muted">Show inline suggestions and word-based completions while typing in the Monaco editor.</span>
             </span>
           </label>
         </section>

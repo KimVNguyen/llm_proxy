@@ -139,7 +139,7 @@ def mount_ui(
     async def ui_root_redirect() -> RedirectResponse:
         return RedirectResponse(url=f"{mount_path}/", status_code=307)
 
-    _SETTINGS_SECTIONS = {"general", "nodes", "requests", "batch", "queues", "mcp", "whitelist"}
+    _SETTINGS_SECTIONS = {"general", "ide", "nodes", "requests", "batch", "queues", "mcp", "whitelist"}
 
     async def _load_settings_context(section: str) -> dict[str, Any]:
         resolved = section if section in _SETTINGS_SECTIONS else "general"

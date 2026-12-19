@@ -48,6 +48,17 @@ def test_settings_whitelist_section_and_ide_cleanup(tmp_path: Path) -> None:
     assert 'id="settings-whitelist-list"' in settings_wl.text
     assert "wl-proj" in settings_wl.text
 
+    settings_ide = client.get("/ui/partials/settings?section=ide")
+    assert settings_ide.status_code == 200
+    assert 'id="settings-ide-panel"' in settings_ide.text
+    assert 'id="setting-editor-autosave"' in settings_ide.text
+    assert 'id="setting-editor-autocomplete"' in settings_ide.text
+
+    settings_general = client.get("/ui/partials/settings?section=general")
+    assert settings_general.status_code == 200
+    assert 'id="setting-editor-autosave"' not in settings_general.text
+    assert 'id="setting-editor-autocomplete"' not in settings_general.text
+
     ide_panel = client.get("/ui/partials/workspace")
     assert ide_panel.status_code == 200
     assert 'id="workspace-checkpoint-btn"' not in ide_panel.text
