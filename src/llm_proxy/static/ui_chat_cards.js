@@ -305,10 +305,16 @@
     card.appendChild(fbWrap);
 
     var isRunCommand = String(payload.name || "") === "run_command";
-    var rawCmdText =
-      isRunCommand && payload.arguments && payload.arguments.command
-        ? String(payload.arguments.command).trim()
-        : "";
+    var rawCmdText = "";
+    if (isRunCommand) {
+      if (payload.command) {
+        rawCmdText = String(payload.command).trim();
+      } else if (payload.arguments && payload.arguments.command) {
+        rawCmdText = String(payload.arguments.command).trim();
+      } else if (payload.preview) {
+        rawCmdText = String(payload.preview).replace(/^\[Bosgame Gate:[^\n]*\]\n?/, "").trim();
+      }
+    }
     var baseCmdToken = "";
     if (
       rawCmdText &&
@@ -329,12 +335,14 @@
       whitelistBtn = document.createElement("button");
       whitelistBtn.type = "button";
       whitelistBtn.className = "btn btn-secondary btn-sm";
-      whitelistBtn.textContent = "Always Allow";
+      whitelistBtn.textContent = baseCmdToken ? "Always Allow Exact" : "Always Allow";
+      whitelistBtn.title = rawCmdText ? ("Always allow exact command: " + rawCmdText) : "Always allow exact command";
       if (baseCmdToken) {
         alwaysAllowCmdBtn = document.createElement("button");
         alwaysAllowCmdBtn.type = "button";
         alwaysAllowCmdBtn.className = "btn btn-secondary btn-sm";
         alwaysAllowCmdBtn.textContent = 'Always Allow "' + baseCmdToken + '"';
+        alwaysAllowCmdBtn.title = 'Always allow any "' + baseCmdToken + '" command';
       }
     }
     var fbBtn = document.createElement("button");

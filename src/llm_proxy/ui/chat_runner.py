@@ -1449,6 +1449,10 @@ class ChatTurnRunner:
             "preview": preview,
             "is_diff": is_diff,
         }
+        if tool_name == "run_command":
+            cmd_str = str(args.get("command") or "")
+            approval_seg["command"] = cmd_str
+            sse_payload["command"] = cmd_str
         if tool_name == "patch_notebook_source" and notebook_id is not None:
             diff_meta = prepared_diff_meta
             if diff_meta is None and prepared_preview is None:
