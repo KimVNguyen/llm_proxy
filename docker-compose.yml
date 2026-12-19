@@ -82,6 +82,8 @@ services:
     restart: unless-stopped
     network_mode: host
     user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:-973}"
     command: ["uvicorn", "llm_proxy.server:app", "--host", "${LLM_PROXY_HOST:-0.0.0.0}", "--port", "${LLM_PROXY_PORT:-8004}", "--workers", "1"]
     depends_on:
       db:
@@ -101,11 +103,13 @@ services:
       MAX_UI_BODY_BYTES: ${MAX_UI_BODY_BYTES:-1048576}
       RATE_LIMIT_API_PER_MINUTE: ${RATE_LIMIT_API_PER_MINUTE:-600}
       RATE_LIMIT_UI_PER_MINUTE: ${RATE_LIMIT_UI_PER_MINUTE:-120}
+      DOCKER_CONFIG: /tmp/.docker
     volumes:
       - ${SSH_IDENTITY_HOST_PATH:-~/.ssh/id_ed25519}:/run/ssh/identity:ro
       - ${SSH_KNOWN_HOSTS_HOST_PATH:-~/.ssh/known_hosts}:/run/ssh/known_hosts:ro
       - ${SSH_CONFIG_HOST_PATH:-~/.ssh/config}:/run/ssh/config:ro
       - ${AGENT_WORKSPACE_HOST_PATH:-/home/kimchimik/agent_projects}:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test: ["CMD", "python", "-c", "import os, urllib.request; port = os.environ.get('LLM_PROXY_PORT', '8004'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=3)"]
       interval: 10s
@@ -226,6 +230,8 @@ services:
     profiles: ["sandbox"]
     restart: unless-stopped
     user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:-973}"
     read_only: true
     cap_drop:
       - ALL
@@ -240,8 +246,10 @@ services:
     environment:
       SANDBOX_WORKSPACE_ROOT: /workspace
       SANDBOX_AUTH_SECRET: ${SANDBOX_AUTH_SECRET:-dev-sandbox-secret}
+      DOCKER_CONFIG: /tmp/.docker
     volumes:
       - ${AGENT_WORKSPACE_HOST_PATH:-/home/kimchimik/agent_projects}:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
       interval: 10s
