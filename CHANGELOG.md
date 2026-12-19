@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Added
 - **Coding Agent Foundation, Isolated Sandboxes, Multimodal Vision & 5-Layer Prompt Injection Gates (Epics 0–6):**
   - **Low-Hanging Fruit & DRY Refactoring:** Auto SHA-256 static cache-busting (`static_url`), DRY `x-common-env` Compose anchor with parity test, `@sha256:` pinned `Dockerfile` base images, `node --check` CI gate, auto-synced model vision modalities (`model_modalities` / `supports_vision`), and extracted `static/ui_sse.js`.
