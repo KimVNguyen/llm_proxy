@@ -5288,21 +5288,27 @@ body.vscode-workbench #notebook-right-toggle {
 }
 .workspace-whitelist-list {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 6px;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 .workspace-whitelist-chip {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.04);
   font-size: 12px;
+}
+.workspace-whitelist-chip code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .workspace-whitelist-edit,
 .workspace-whitelist-remove {
