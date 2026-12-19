@@ -1942,6 +1942,18 @@ async def test_playwright_workspace_ide_terminal_and_auto_file_sync(
                         timeout=8000,
                     )
 
+                    # 3b. Sending a chat message in Workspace IDE keeps tab=workspace&workspace_id=... in URL across refresh
+                    await page.fill("#chat_input", "hello workspace")
+                    await page.click("#chat-send-btn")
+                    await page.wait_for_function(
+                        "() => window.location.search.includes('conversation_id=')",
+                        timeout=5000,
+                    )
+                    assert "tab=workspace" in page.url
+                    assert f"workspace_id={ws.id}" in page.url
+                    await page.reload(wait_until="networkidle")
+                    await page.wait_for_selector("#workspace-agent-pane", timeout=5000)
+
                     # 4. Settings -> IDE includes editor settings + Command Whitelist (with inline Edit)
                     await page.click("#sidebar-settings-link")
                     await page.wait_for_selector("#settings-panel", timeout=5000)

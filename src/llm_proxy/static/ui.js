@@ -1728,13 +1728,34 @@
               updateExportLinks(payload.id);
               try {
                 var nbHiddenConv = form.querySelector('input[name="notebook_id"]');
-                var nextUrl = nbHiddenConv && nbHiddenConv.value
-                  ? mountPath +
+                var wsHiddenConv = form.querySelector('input[name="workspace_id"]');
+                var curTabParam = new URLSearchParams(window.location.search).get("tab");
+                var nextUrl;
+                if (nbHiddenConv && nbHiddenConv.value) {
+                  nextUrl =
+                    mountPath +
                     "/?tab=notebooks&notebook_id=" +
                     encodeURIComponent(nbHiddenConv.value) +
                     "&view=chat&conversation_id=" +
-                    encodeURIComponent(payload.id)
-                  : mountPath + "/?tab=chat&conversation_id=" + encodeURIComponent(payload.id);
+                    encodeURIComponent(payload.id);
+                } else if (wsHiddenConv && wsHiddenConv.value) {
+                  nextUrl =
+                    mountPath +
+                    "/?tab=workspace&workspace_id=" +
+                    encodeURIComponent(wsHiddenConv.value) +
+                    "&conversation_id=" +
+                    encodeURIComponent(payload.id);
+                } else if (curTabParam === "workspace") {
+                  nextUrl =
+                    mountPath +
+                    "/?tab=workspace&conversation_id=" +
+                    encodeURIComponent(payload.id);
+                } else {
+                  nextUrl =
+                    mountPath +
+                    "/?tab=chat&conversation_id=" +
+                    encodeURIComponent(payload.id);
+                }
                 if (window.history && window.history.replaceState) {
                   window.history.replaceState(null, "", nextUrl);
                 }
