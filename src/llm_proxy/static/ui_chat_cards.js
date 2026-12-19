@@ -114,6 +114,7 @@
     var filesList = document.getElementById("copilot-review-files");
     if (filesList) {
       filesList.textContent = "";
+      var showPerRowActions = entries.length > 1;
       entries.forEach(function (item) {
         var row = document.createElement("div");
         row.className = "copilot-review-tray-row";
@@ -144,22 +145,24 @@
           }
         });
         row.appendChild(btn);
-        if (typeof item.onDecision === "function") {
+        if (showPerRowActions && typeof item.onDecision === "function") {
           var rowActions = document.createElement("span");
           rowActions.className = "copilot-review-row-actions";
           var rowKeep = document.createElement("button");
           rowKeep.type = "button";
           rowKeep.className = "btn btn-primary btn-xs copilot-keep-btn";
-          rowKeep.textContent = "Keep";
-          rowKeep.title = "Keep changes to " + (item.sourceTitle || "file");
+          rowKeep.textContent = "✓";
+          rowKeep.title = "Keep " + (item.sourceTitle || "file");
+          rowKeep.setAttribute("aria-label", "Keep " + (item.sourceTitle || "file"));
           rowKeep.addEventListener("click", function () {
             item.onDecision(true);
           });
           var rowUndo = document.createElement("button");
           rowUndo.type = "button";
           rowUndo.className = "btn btn-secondary btn-xs copilot-undo-btn";
-          rowUndo.textContent = "Undo";
-          rowUndo.title = "Undo changes to " + (item.sourceTitle || "file");
+          rowUndo.textContent = "↩";
+          rowUndo.title = "Undo " + (item.sourceTitle || "file");
+          rowUndo.setAttribute("aria-label", "Undo " + (item.sourceTitle || "file"));
           rowUndo.addEventListener("click", function () {
             item.onDecision(false);
           });
@@ -525,51 +528,65 @@
     }
 
     var mount = (ctx && ctx.mountPath ? String(ctx.mountPath) : "/ui").replace(/\/$/, "");
-    var card = document.createElement("div");
-    card.className = "chat-approval-card chat-approval-card-compact";
+    var card = document.createElement("details");
+    card.className = "copilot-review-summary-card";
     if (reviewId) card.dataset.reviewId = reviewId;
 
-    var title = document.createElement("div");
-    title.className = "chat-approval-title";
-    title.textContent = "Edited " + files.length + (files.length === 1 ? " file" : " files");
-    card.appendChild(title);
+    var summaryEl = document.createElement("summary");
+    summaryEl.className = "copilot-review-summary-header";
+    var titleSpan = document.createElement("span");
+    titleSpan.textContent = "Edited " + files.length + (files.length === 1 ? " file" : " files");
+    var summaryMeta = document.createElement("span");
+    summaryMeta.className = "copilot-review-summary-meta";
+    var totalAdd = 0;
+    var totalDel = 0;
+    files.forEach(function (f) {
+      totalAdd += Number(f.additions || 0);
+      totalDel += Number(f.deletions || 0);
+    });
+    var totAddSpan = document.createElement("span");
+    totAddSpan.className = "copilot-diff-add";
+    totAddSpan.textContent = "+" + totalAdd;
+    var totDelSpan = document.createElement("span");
+    totDelSpan.className = "copilot-diff-del";
+    totDelSpan.textContent = "-" + totalDel;
+    var overallBadge = document.createElement("span");
+    overallBadge.className = "badge badge-waking";
+    summaryMeta.appendChild(totAddSpan);
+    summaryMeta.appendChild(totDelSpan);
+    summaryMeta.appendChild(overallBadge);
+    summaryEl.appendChild(titleSpan);
+    summaryEl.appendChild(summaryMeta);
+    card.appendChild(summaryEl);
 
     var filesContainer = document.createElement("div");
     filesContainer.className = "copilot-review-card-files";
     card.appendChild(filesContainer);
 
-    var cardActions = document.createElement("div");
-    cardActions.className = "chat-approval-actions copilot-review-card-actions";
-    card.appendChild(cardActions);
-
     var rowMap = new Map();
 
-    function refreshCardActions() {
-      cardActions.textContent = "";
-      var pendingCount = 0;
+    function refreshSummaryBadge() {
+      var pending = 0;
+      var kept = 0;
+      var undone = 0;
       files.forEach(function (f) {
-        if (!f.status || f.status === "pending") pendingCount += 1;
+        if (f.status === "kept") kept += 1;
+        else if (f.status === "undone") undone += 1;
+        else pending += 1;
       });
-      if (pendingCount === 0) return;
-
-      var keepAllBtn = document.createElement("button");
-      keepAllBtn.type = "button";
-      keepAllBtn.className = "btn btn-primary btn-sm copilot-keep-btn";
-      keepAllBtn.textContent = pendingCount > 1 ? "Keep All" : "Keep";
-      keepAllBtn.addEventListener("click", function () {
-        applyDecision(null, "keep");
-      });
-
-      var undoAllBtn = document.createElement("button");
-      undoAllBtn.type = "button";
-      undoAllBtn.className = "btn btn-secondary btn-sm copilot-undo-btn";
-      undoAllBtn.textContent = pendingCount > 1 ? "Undo All" : "Undo";
-      undoAllBtn.addEventListener("click", function () {
-        applyDecision(null, "undo");
-      });
-
-      cardActions.appendChild(keepAllBtn);
-      cardActions.appendChild(undoAllBtn);
+      if (pending > 0) {
+        overallBadge.className = "badge badge-waking";
+        overallBadge.textContent = "Pending";
+      } else if (undone === files.length) {
+        overallBadge.className = "badge badge-sleeping";
+        overallBadge.textContent = "Undone";
+      } else if (kept === files.length) {
+        overallBadge.className = "badge badge-healthy";
+        overallBadge.textContent = "Kept";
+      } else {
+        overallBadge.className = "badge badge-healthy";
+        overallBadge.textContent = kept + " Kept";
+      }
     }
 
     function updateRowStatus(fileEntry) {
@@ -586,9 +603,16 @@
         undoneBadge.className = "badge badge-sleeping";
         undoneBadge.textContent = "Undone";
         rowInfo.statusWrap.appendChild(undoneBadge);
+      } else {
+        var pendBadge = document.createElement("span");
+        pendBadge.className = "badge badge-waking";
+        pendBadge.textContent = "Pending";
+        rowInfo.statusWrap.appendChild(pendBadge);
       }
-      var trayKey = "review:" + reviewId + ":" + fileEntry.path;
-      pendingSourceApprovals.delete(trayKey);
+      if (fileEntry.status === "kept" || fileEntry.status === "undone") {
+        var trayKey = "review:" + reviewId + ":" + fileEntry.path;
+        pendingSourceApprovals.delete(trayKey);
+      }
     }
 
     async function applyDecision(filePath, action) {
@@ -598,8 +622,6 @@
         : files.filter(function (f) { return !f.status || f.status === "pending"; });
       if (!targetFiles.length) return;
 
-      var buttons = card.querySelectorAll("button.copilot-keep-btn, button.copilot-undo-btn");
-      buttons.forEach(function (b) { b.disabled = true; });
       try {
         var resp = await fetch(
           mount + "/api/workspaces/" + encodeURIComponent(String(workspaceId)) +
@@ -613,17 +635,14 @@
             body: JSON.stringify(filePath ? { path: filePath } : {})
           }
         );
-        if (!resp.ok) {
-          buttons.forEach(function (b) { b.disabled = false; });
-          return;
-        }
+        if (!resp.ok) return;
         var nextStatus = action === "keep" ? "kept" : "undone";
         targetFiles.forEach(function (f) {
           f.status = nextStatus;
           updateRowStatus(f);
         });
+        refreshSummaryBadge();
         renderCopilotReviewTray();
-        refreshCardActions();
         if (typeof UI.closeWorkspaceReviewDiff === "function") {
           UI.closeWorkspaceReviewDiff(reviewId, filePath);
         }
@@ -638,7 +657,7 @@
           detail: { workspaceId: workspaceId, path: filePath || "", action: action }
         }));
       } catch (_err) {
-        buttons.forEach(function (b) { b.disabled = false; });
+        // Leave pending if network failed.
       }
     }
 
@@ -695,30 +714,13 @@
       filesContainer.appendChild(row);
       rowMap.set(fileEntry.path, { row: row, statusWrap: statusWrap });
 
-      if (fileEntry.status === "kept" || fileEntry.status === "undone") {
-        updateRowStatus(fileEntry);
-      } else {
-        var keepOne = document.createElement("button");
-        keepOne.type = "button";
-        keepOne.className = "btn btn-primary btn-xs copilot-keep-btn";
-        keepOne.textContent = "Keep";
-        keepOne.addEventListener("click", function () {
-          applyDecision(fileEntry.path, "keep");
-        });
-        var undoOne = document.createElement("button");
-        undoOne.type = "button";
-        undoOne.className = "btn btn-secondary btn-xs copilot-undo-btn";
-        undoOne.textContent = "Undo";
-        undoOne.addEventListener("click", function () {
-          applyDecision(fileEntry.path, "undo");
-        });
-        statusWrap.appendChild(keepOne);
-        statusWrap.appendChild(undoOne);
+      updateRowStatus(fileEntry);
+      if (fileEntry.status !== "kept" && fileEntry.status !== "undone") {
         pendingSourceApprovals.set(trayEntry.approvalId, trayEntry);
       }
     });
 
-    refreshCardActions();
+    refreshSummaryBadge();
     renderCopilotReviewTray();
     var firstPending = null;
     files.forEach(function (f) {
@@ -740,7 +742,7 @@
   }
 
   function hydrateWorkspaceReviewCards(mountPath) {
-    var cards = document.querySelectorAll(".chat-approval-card[data-review-payload]");
+    var cards = document.querySelectorAll("[data-review-payload]");
     if (!cards.length) return;
     cards.forEach(function (card) {
       var raw = card.dataset.reviewPayload || "";

@@ -5421,3 +5421,44 @@ body.vscode-workbench #notebook-right-toggle {
 body.workspace-resizing {
   user-select: none;
 }
+
+.copilot-review-summary-card {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, #252526);
+  font-size: 0.8125rem;
+}
+.copilot-review-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 500;
+}
+.copilot-review-summary-header::before {
+  content: "▸";
+  font-size: 11px;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.copilot-review-summary-card[open] .copilot-review-summary-header::before {
+  content: "▾";
+}
+.copilot-review-summary-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.copilot-review-tray-row {
+  flex-wrap: nowrap;
+}
+.copilot-review-tray-row .copilot-review-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

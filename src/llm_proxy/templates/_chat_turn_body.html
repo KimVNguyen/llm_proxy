@@ -41,12 +41,19 @@
             {% endif %}
           {% endfor %}
         {% endif %}
-        <div class="chat-approval-card chat-approval-card-compact"
-             data-review-id="{{ seg.review_id or '' }}"
-             {% if rev_ns.has_pending %}data-review-payload="{{ seg | tojson | forceescape }}"{% endif %}>
-          <div class="chat-approval-title">
-            Edited {{ (seg.files | length) if seg.files else 0 }} file{{ 's' if (seg.files | length) != 1 else '' }}
-          </div>
+        <details class="copilot-review-summary-card"
+                 data-review-id="{{ seg.review_id or '' }}"
+                 {% if rev_ns.has_pending %}data-review-payload="{{ seg | tojson | forceescape }}"{% endif %}>
+          <summary class="copilot-review-summary-header">
+            <span>Edited {{ (seg.files | length) if seg.files else 0 }} file{{ 's' if (seg.files | length) != 1 else '' }}</span>
+            <span class="copilot-review-summary-meta">
+              {% if rev_ns.has_pending %}
+                <span class="badge badge-waking">Pending</span>
+              {% else %}
+                <span class="badge badge-healthy">Reviewed</span>
+              {% endif %}
+            </span>
+          </summary>
           {% if seg.files %}
             <div class="copilot-review-card-files">
               {% for f in seg.files %}
@@ -65,7 +72,7 @@
               {% endfor %}
             </div>
           {% endif %}
-        </div>
+        </details>
       {% elif seg.type == 'metrics' and seg.text %}
         <div class="chat-turn-metrics">{{ seg.text }}</div>
       {% endif %}
