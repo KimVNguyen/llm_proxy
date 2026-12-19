@@ -48,6 +48,10 @@ from llm_proxy.ui.builtin_tools import (
     preview_file_write,
     preview_notebook_source_patch,
 )
+from llm_proxy.ui.chat_attachments import (
+    build_user_openai_content,
+    model_supports_vision,
+)
 from llm_proxy.ui.chat_runner_helpers import (
     _CONTEXT_LIMIT_RE,
     _TERMINAL_WRITE_TOOLS,
@@ -1022,7 +1026,7 @@ class ChatTurnRunner:
         active_source_id: int | None = None,
         max_context_length: int | None = None,
         reserved_tokens: int = 0,
-    ) -> tuple[list[dict[str, str]], bool]:
+    ) -> tuple[list[dict[str, Any]], bool]:
         context_length = (
             instance.model_context_lengths.get(chosen_model, 8192)
             if instance is not None and chosen_model
@@ -1107,7 +1111,7 @@ class ChatTurnRunner:
                     reserved_tokens=total_reserved,
                 )
 
-        api_messages: list[dict[str, str]] = []
+        api_messages: list[dict[str, Any]] = []
         if system_prompt.strip():
             api_messages.append({"role": "system", "content": system_prompt.strip()})
         if active_summary.strip():
@@ -1135,8 +1139,21 @@ class ChatTurnRunner:
                         ),
                     }
                 )
+        supports_vision = model_supports_vision(instance, chosen_model)
         for msg in kept:
-            api_messages.append({"role": msg.role, "content": msg.content})
+            if msg.role == "user" and msg.segments:
+                api_messages.append(
+                    {
+                        "role": "user",
+                        "content": build_user_openai_content(
+                            msg.content,
+                            msg.segments,
+                            supports_vision=supports_vision,
+                        ),
+                    }
+                )
+            else:
+                api_messages.append({"role": msg.role, "content": msg.content})
         return _normalize_messages_for_chat_template(api_messages), full_sources_loaded
 
     async def _prevalidate_tool_call(

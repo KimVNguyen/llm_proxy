@@ -43,7 +43,7 @@ class Settings(BaseSettings):
         "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7"
     )
     max_request_body_bytes: int = 10 * 1024 * 1024
-    max_ui_body_bytes: int = 1024 * 1024
+    max_ui_body_bytes: int = 10 * 1024 * 1024
     rate_limit_api_per_minute: int = 600
     rate_limit_ui_per_minute: int = 120
     mcp_allow_stdio: bool = False

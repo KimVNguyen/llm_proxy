@@ -193,7 +193,23 @@
                      {% if msg.role == "assistant" and msg.status == "streaming" %}data-streaming-message-id="{{ msg.id }}"{% endif %}>
               {% if msg.role == "user" %}
                 <div class="chat-user-wrap">
-                  <div class="chat-user-bubble">{{ msg.content }}</div>
+                  <div class="chat-user-bubble">
+                    {% if msg.segments %}
+                      {% set att_list = msg.segments | selectattr('type', 'equalto', 'attachment') | list %}
+                      {% if att_list %}
+                        <div class="chat-user-attachments">
+                          {% for att in att_list %}
+                            {% if att.kind == 'image' and att.data_url %}
+                              <img class="chat-user-image" src="{{ att.data_url }}" alt="{{ att.name or 'Attached image' }}" />
+                            {% else %}
+                              <span class="chat-user-file-chip">{{ att.name or 'file' }}</span>
+                            {% endif %}
+                          {% endfor %}
+                        </div>
+                      {% endif %}
+                    {% endif %}
+                    {% if msg.content %}<div>{{ msg.content }}</div>{% endif %}
+                  </div>
                 </div>
               {% else %}
                 <div class="chat-assistant-wrap">
@@ -240,14 +256,28 @@
           <div id="copilot-review-files" class="copilot-review-files"></div>
         </div>
         <div class="chat-composer-pill chat-composer-card">
+          <div id="chat-attachments-preview" class="chat-attachments-preview" hidden aria-label="Pending attachments"></div>
           <textarea id="chat_input"
                     name="message"
                     rows="2"
-                    required
                     aria-label="Message coding agent"
-                    placeholder="Ask the agent to inspect, write, or edit code…"></textarea>
+                    placeholder="Ask the agent or paste/drop files…"></textarea>
           <div class="chat-composer-toolbar">
             <div class="chat-composer-tools">
+              <input id="chat-file-input"
+                     type="file"
+                     multiple
+                     hidden
+                     accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.py,.js,.ts,.tsx,.jsx,.json,.yaml,.yml,.toml,.csv,.html,.css,.sql,.sh,.log,.diff,.patch">
+              <button type="button"
+                      id="chat-attach-btn"
+                      class="composer-chip-btn composer-attach-btn"
+                      title="Upload files or paste images"
+                      aria-label="Attach files">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                </svg>
+              </button>
               <select id="chat_model" name="model" aria-label="Select model" class="model-select composer-model-select">
                 {% if not model_options %}
                   <option value="">Default (auto-select)</option>

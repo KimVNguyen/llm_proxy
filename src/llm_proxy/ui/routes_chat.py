@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, Form, HTTPException, Request, Response
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
@@ -17,6 +17,10 @@ from llm_proxy.db import NodeSelector
 from llm_proxy.protocols import DatabaseProtocol, PowerManagerProtocol
 from llm_proxy.security import actor_from_request
 from llm_proxy.ui.builtin_tools import available_builtin_tool_options
+from llm_proxy.ui.chat_attachments import (
+    AttachmentValidationError,
+    parse_uploaded_attachments,
+)
 from llm_proxy.ui.chat_runner import ChatTurnRunner
 from llm_proxy.ui.chat_service import (
     ChatStreamJob,
@@ -355,8 +359,15 @@ def register_chat_routes(
         active_source_id: Annotated[str, Form()] = "",
         workspace_id: Annotated[str, Form()] = "",
         fast_write_finish: Annotated[str | None, Form()] = None,
+        files: Annotated[list[UploadFile] | None, File()] = None,
     ) -> StreamingResponse:
         user_text = message.strip()
+        attachment_segments: list[dict[str, Any]] = []
+        attachment_error: str | None = None
+        try:
+            attachment_segments = await parse_uploaded_attachments(files)
+        except AttachmentValidationError as exc:
+            attachment_error = str(exc)
         selected_instance, chosen_model = parse_model_selection(model)
         stored_conv_model = (
             f"{selected_instance}::{chosen_model}"
@@ -369,7 +380,10 @@ def register_chat_routes(
             temp_val = 0.7
 
         async def _event_stream() -> AsyncIterator[bytes]:
-            if not user_text:
+            if attachment_error is not None:
+                yield format_sse_event("error", {"message": attachment_error})
+                return
+            if not user_text and not attachment_segments:
                 yield format_sse_event("error", {"message": "Message cannot be empty."})
                 return
 
@@ -397,11 +411,16 @@ def register_chat_routes(
                     if settings.agent_allow_terminal and "terminal" not in effective_builtin_tools:
                         effective_builtin_tools.append("terminal")
 
+            title_seed = user_text or (
+                str(attachment_segments[0].get("name") or "Attachment")
+                if attachment_segments
+                else "New Chat"
+            )
             conv = None
             if conversation_id.strip().isdigit():
                 conv = await db.get_conversation(int(conversation_id.strip()))
             if conv is None:
-                auto_title = user_text[:48] + ("…" if len(user_text) > 48 else "")
+                auto_title = title_seed[:48] + ("…" if len(title_seed) > 48 else "")
                 conv = await db.create_conversation(
                     title=auto_title,
                     model=stored_conv_model,
@@ -412,7 +431,7 @@ def register_chat_routes(
                 )
             else:
                 updated_title = (
-                    user_text[:48] + ("…" if len(user_text) > 48 else "")
+                    title_seed[:48] + ("…" if len(title_seed) > 48 else "")
                     if conv.title == "New Chat"
                     else None
                 )
@@ -434,6 +453,7 @@ def register_chat_routes(
                 role="user",
                 content=user_text,
                 model=chosen_model,
+                segments=attachment_segments,
             )
             conv_notebook_id = (
                 conv.notebook_id if conv.notebook_id is not None else parsed_notebook_id
