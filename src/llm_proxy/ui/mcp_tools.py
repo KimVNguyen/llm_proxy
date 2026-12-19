@@ -210,6 +210,117 @@ class ToolCallAccumulator:
         return out
 
 
+_INLINE_TOOL_CALL_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>")
+_XML_FUNCTION_RE = re.compile(
+    r"<function=([^>\s]+)>\s*([\s\S]*?)\s*</function>"
+)
+_XML_PARAM_RE = re.compile(
+    r"<parameter=([^>\s]+)>\s*([\s\S]*?)\s*</parameter>"
+)
+
+
+def _coerce_xml_param_value(raw: str) -> Any:
+    """Coerce an XML parameter string into JSON types when unambiguous, else keep str."""
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    if stripped in {"true", "false", "null"} or stripped[0] in '{["-0123456789':
+        try:
+            return json.loads(stripped)
+        except ValueError:
+            pass
+    return stripped
+
+
+def parse_inline_tool_calls(text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Extract Qwen XML or JSON ``<tool_call>...</tool_call>`` blocks from assistant text.
+
+    Returns ``(cleaned_text, openai_tool_calls)`` where ``cleaned_text`` has all
+    successfully parsed ``<tool_call>`` blocks stripped so raw XML/JSON is not
+    persisted or shown to the user.
+    """
+    if "<tool_call" not in text:
+        return text, []
+
+    calls: list[dict[str, Any]] = []
+    matched_spans: list[tuple[int, int]] = []
+
+    for block_match in _INLINE_TOOL_CALL_RE.finditer(text):
+        inner = block_match.group(1).strip()
+        if not inner:
+            continue
+        block_calls: list[dict[str, Any]] = []
+
+        # 1) Qwen3/4 XML format: <function=name><parameter=k>v</parameter></function>
+        fn_matches = list(_XML_FUNCTION_RE.finditer(inner))
+        if fn_matches:
+            for fn_match in fn_matches:
+                fn_name = fn_match.group(1).strip().strip("\"'")
+                if not fn_name:
+                    continue
+                body = fn_match.group(2)
+                args_dict: dict[str, Any] = {}
+                for param_match in _XML_PARAM_RE.finditer(body):
+                    param_name = param_match.group(1).strip().strip("\"'")
+                    if param_name:
+                        args_dict[param_name] = _coerce_xml_param_value(
+                            param_match.group(2)
+                        )
+                block_calls.append(
+                    {
+                        "id": f"call_inline_{len(calls) + len(block_calls)}",
+                        "type": "function",
+                        "function": {
+                            "name": fn_name,
+                            "arguments": json.dumps(args_dict),
+                        },
+                    }
+                )
+        else:
+            # 2) JSON format: {"name": "...", "arguments": {...}}
+            repaired = repair_tool_json_arguments(inner)
+            try:
+                parsed = json.loads(repaired)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and isinstance(parsed.get("name"), str):
+                fn_name = parsed["name"].strip()
+                raw_args = parsed.get("arguments", {})
+                if isinstance(raw_args, dict):
+                    args_str = json.dumps(raw_args)
+                elif isinstance(raw_args, str):
+                    args_str = repair_tool_json_arguments(raw_args)
+                else:
+                    args_str = "{}"
+                if fn_name:
+                    block_calls.append(
+                        {
+                            "id": f"call_inline_{len(calls)}",
+                            "type": "function",
+                            "function": {
+                                "name": fn_name,
+                                "arguments": args_str,
+                            },
+                        }
+                    )
+
+        if block_calls:
+            calls.extend(block_calls)
+            matched_spans.append((block_match.start(), block_match.end()))
+
+    if not matched_spans:
+        return text, []
+
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in matched_spans:
+        pieces.append(text[cursor:start])
+        cursor = end
+    pieces.append(text[cursor:])
+    cleaned = re.sub(r"\n{3,}", "\n\n", "".join(pieces)).strip()
+    return cleaned, calls
+
+
 async def _execute_single_tool_call(
     call: dict[str, Any],
     registry: dict[str, tuple[McpServerRecord, str, str]],

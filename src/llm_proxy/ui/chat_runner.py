@@ -76,6 +76,7 @@ from llm_proxy.ui.mcp_tools import (
     ToolCallAccumulator,
     build_openai_tools_for_servers,
     execute_tool_calls,
+    parse_inline_tool_calls,
 )
 from llm_proxy.ui.notebook_tools import (
     prepare_notebook_source_diff_meta,
@@ -498,6 +499,7 @@ class ChatTurnRunner:
                                 tool_acc = (
                                     ToolCallAccumulator() if openai_tools else None
                                 )
+                                round_content_start = len(content_parts)
                                 exceeded_n_ctx: list[int] = []
                                 outcome = await self._stream_upstream(
                                     client=client,
@@ -647,6 +649,41 @@ class ChatTurnRunner:
                         self.chat_manager.publish(job, "error", {"message": client_err})
                         return
                     round_calls = tool_acc.finalize() if tool_acc is not None else []
+                    if not round_calls and openai_tools:
+                        round_text = "".join(content_parts[round_content_start:])
+                        if "<tool_call" in round_text:
+                            cleaned_round_text, inline_calls = parse_inline_tool_calls(
+                                round_text
+                            )
+                            if inline_calls:
+                                content_parts[round_content_start:] = (
+                                    [cleaned_round_text] if cleaned_round_text else []
+                                )
+                                cleaned_segments: list[dict[str, Any]] = []
+                                for seg in job.segments:
+                                    if seg.get("type") == "content" and "<tool_call" in str(
+                                        seg.get("text") or ""
+                                    ):
+                                        seg_cleaned, _ = parse_inline_tool_calls(
+                                            str(seg.get("text") or "")
+                                        )
+                                        if seg_cleaned:
+                                            cleaned_segments.append(
+                                                {**seg, "text": seg_cleaned}
+                                            )
+                                    else:
+                                        cleaned_segments.append(seg)
+                                job.segments = cleaned_segments
+                                self.chat_manager.publish(
+                                    job,
+                                    "replay_segments",
+                                    {
+                                        "segments": list(job.segments),
+                                        "content": "".join(content_parts),
+                                        "reasoning": "".join(reasoning_parts),
+                                    },
+                                )
+                                round_calls = inline_calls
                     if not round_calls:
                         claim_text = "".join(content_parts)
                         if (

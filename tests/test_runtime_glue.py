@@ -300,3 +300,172 @@ async def test_web_tools_use_public_web_http_client_and_fallback_to_stealth_brow
         # fetch_url gets 403 from mock_public and falls back to stealth browser Camoufox
         fetch_out = await handlers["fetch_url"]({"url": "https://fastapi.tiangolo.com/"})
         assert "FastAPI framework, high performance" in fetch_out
+
+
+def test_parse_inline_tool_calls_qwen_xml_and_json() -> None:
+    """parse_inline_tool_calls parses Qwen XML and JSON <tool_call> blocks and strips them from text."""
+    import json
+
+    from llm_proxy.ui.mcp_tools import parse_inline_tool_calls
+
+    xml_text = (
+        "Let me pull both doc sites:\n"
+        "<tool_call>\n"
+        "<function=browser_extract>\n"
+        "<parameter=url>\n"
+        "https://fastapi.tiangolo.com/tutorial/first-steps/\n"
+        "</parameter>\n"
+        "</function>\n"
+        "</tool_call>"
+        "<tool_call>\n"
+        "<function=fetch_url>\n"
+        "<parameter=url>\n"
+        "https://docs.djangoproject.com/en/stable/intro/tutorial01/\n"
+        "</parameter>\n"
+        "<parameter=max_chars>\n"
+        "8000\n"
+        "</parameter>\n"
+        "</function>\n"
+        "</tool_call>"
+    )
+    cleaned, calls = parse_inline_tool_calls(xml_text)
+    assert cleaned == "Let me pull both doc sites:"
+    assert "<tool_call" not in cleaned
+    assert len(calls) == 2
+    assert calls[0]["function"]["name"] == "browser_extract"
+    assert json.loads(calls[0]["function"]["arguments"]) == {
+        "url": "https://fastapi.tiangolo.com/tutorial/first-steps/"
+    }
+    assert calls[1]["function"]["name"] == "fetch_url"
+    assert json.loads(calls[1]["function"]["arguments"]) == {
+        "url": "https://docs.djangoproject.com/en/stable/intro/tutorial01/",
+        "max_chars": 8000,
+    }
+
+    json_text = (
+        '<tool_call>\n{"name": "web_search", "arguments": {"query": "fastapi vs django"}}\n</tool_call>'
+    )
+    cleaned_json, json_calls = parse_inline_tool_calls(json_text)
+    assert cleaned_json == ""
+    assert len(json_calls) == 1
+    assert json_calls[0]["function"]["name"] == "web_search"
+    assert json.loads(json_calls[0]["function"]["arguments"]) == {
+        "query": "fastapi vs django"
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_runner_executes_qwen_inline_xml_tool_calls(
+    tmp_path: Path,
+) -> None:
+    """ChatTurnRunner falls back to parse_inline_tool_calls when model emits <tool_call> XML in content."""
+    import json
+    from types import SimpleNamespace
+
+    from llm_proxy.db import NodeSelector
+    from llm_proxy.models import InstanceUpsertRequest, NodeUpsertRequest
+    from llm_proxy.ui.chat_runner import ChatTurnRunner
+    from llm_proxy.ui.chat_service import ChatStreamJob, ChatStreamManager
+
+    (tmp_path / "demo.txt").write_text("hello from demo", encoding="utf-8")
+    db = FakeDatabase()
+    await db.upsert_node(
+        "n1",
+        NodeUpsertRequest(host="192.168.1.50", llm_base_url="http://upstream.local"),
+        "02:00:00:00:00:01",
+    )
+    await db.upsert_instance(
+        "inst1",
+        InstanceUpsertRequest(
+            node_name="n1",
+            model_name="m1",
+            llm_base_url="http://upstream.local",
+        ),
+    )
+    conv = await db.create_conversation(title="Inline Tool Test", model="m1", workspace_id=1)
+    await db.add_chat_message(conv.id, role="user", content="Read demo.txt", status="done")
+    asst = await db.add_chat_message(conv.id, role="assistant", content="", status="streaming")
+
+    round_num = 0
+    captured_messages: list[list[dict[str, object]]] = []
+
+    def _mock_upstream(req: httpx.Request) -> httpx.Response:
+        nonlocal round_num
+        if req.url.path != "/v1/chat/completions":
+            return httpx.Response(404)
+        body = json.loads(req.content.decode("utf-8"))
+        captured_messages.append(body.get("messages", []))
+        round_num += 1
+        if round_num == 1:
+            xml_call = (
+                "Reading demo.txt:\n"
+                "<tool_call>\n"
+                "<function=read_file>\n"
+                "<parameter=path>\ndemo.txt\n</parameter>\n"
+                "</function>\n"
+                "</tool_call>"
+            )
+            payload = (
+                b"data: "
+                + json.dumps(
+                    {"choices": [{"delta": {"content": xml_call}, "finish_reason": "stop"}]}
+                ).encode()
+                + b"\n\ndata: [DONE]\n\n"
+            )
+            return httpx.Response(200, content=payload, headers={"content-type": "text/event-stream"})
+        payload = (
+            b"data: "
+            + json.dumps(
+                {"choices": [{"delta": {"content": "Verified from file."}, "finish_reason": "stop"}]}
+            ).encode()
+            + b"\n\ndata: [DONE]\n\n"
+        )
+        return httpx.Response(200, content=payload, headers={"content-type": "text/event-stream"})
+
+    settings = Settings(
+        _env_file=None,
+        agent_workspace_root=str(tmp_path),
+        agent_allow_terminal=True,
+    )
+    chat_mgr = ChatStreamManager()
+    job = ChatStreamJob(message_id=asst.id)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_upstream)) as client:
+        runner = ChatTurnRunner(
+            db=db,
+            power_manager=FakePowerManager(db),
+            chat_manager=chat_mgr,
+            settings=settings,
+            selector=NodeSelector(db),
+            app_state=SimpleNamespace(status_cache=None),
+            http_client=client,
+        )
+        await runner.run(
+            job,
+            conv_id=conv.id,
+            conv_summary="",
+            conv_summary_through=0,
+            assistant_msg=asst,
+            selected_instance=None,
+            chosen_model="m1",
+            system_prompt="",
+            temperature=0.2,
+            keep_awake=False,
+            builtin_tools=["files"],
+            workspace_id=1,
+            workspace_root=str(tmp_path),
+            agent_mode="build",
+        )
+
+    assert round_num == 2
+    # Second round must include the tool result from reading demo.txt
+    tool_msgs = [m for m in captured_messages[1] if m.get("role") == "tool"]
+    assert len(tool_msgs) == 1
+    assert "hello from demo" in str(tool_msgs[0].get("content", ""))
+
+    # Saved assistant message must not contain raw <tool_call> XML
+    saved = await db.get_chat_message(asst.id)
+    assert saved is not None
+    assert "<tool_call" not in saved.content
+    assert "Verified from file." in saved.content
+
