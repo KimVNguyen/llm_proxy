@@ -4,6 +4,7 @@ import asyncio
 import codecs
 import json
 import logging
+import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -166,6 +167,22 @@ _MUTATING_WORKSPACE_TOOLS = frozenset(
     {"write_file", "patch_file", "delete_file", "move_file", "run_command"}
 )
 
+_WORKSPACE_AGENT_SYSTEM_PROMPT = (
+    "You are a coding agent operating inside an active project workspace with file and shell tools "
+    "(read_file, write_file, patch_file, delete_file, move_file, run_command). "
+    "Always invoke tools to inspect files, edit code, or install packages (e.g. `uv add <package>`). "
+    "Never claim to have installed a package, edited a file, or run a command unless you actually "
+    "invoked the corresponding tool in this turn and observed its output."
+)
+
+_UNGROUNDED_ACTION_RE = re.compile(
+    r"(?i)(?:\b(?:"
+    r"is now installed|successfully installed|added .+ to pyproject\.toml|"
+    r"pyproject\.toml`? now lists|updated pyproject\.toml|"
+    r"created (?:the )?file|deleted (?:the )?file|patched \S+"
+    r")\b|\bnow lists:)"
+)
+
 
 class ChatTurnRunner:
     """Executes one persistent background chat turn (wake, compact, stream, persist)."""
@@ -217,6 +234,13 @@ class ChatTurnRunner:
             if workspace_root and workspace_root.strip()
             else self.settings.agent_workspace_root
         )
+        effective_system_prompt = system_prompt
+        if workspace_id is not None:
+            effective_system_prompt = (
+                f"{_WORKSPACE_AGENT_SYSTEM_PROMPT}\n\n{system_prompt.strip()}"
+                if system_prompt and system_prompt.strip()
+                else _WORKSPACE_AGENT_SYSTEM_PROMPT
+            )
         stack = AsyncExitStack()
         req_record: RequestRecord | None = None
         content_parts: list[str] = []
@@ -376,7 +400,7 @@ class ChatTurnRunner:
                                     conv_summary=conv_summary,
                                     conv_summary_through=conv_summary_through,
                                     chosen_model=chosen_model,
-                                    system_prompt=system_prompt,
+                                    system_prompt=effective_system_prompt,
                                     instance=instance,
                                     job=job,
                                     notebook_id=notebook_id,
@@ -437,6 +461,8 @@ class ChatTurnRunner:
 
                             touched_files: dict[str, dict[str, Any]] = {}
                             turn_checkpoint_created = False
+                            any_tool_called = False
+                            retried_ungrounded_claim = False
                             while True:
                                 tool_acc = (
                                     ToolCallAccumulator() if openai_tools else None
@@ -495,7 +521,7 @@ class ChatTurnRunner:
                                             conv_summary=conv_summary,
                                             conv_summary_through=conv_summary_through,
                                             chosen_model=chosen_model,
-                                            system_prompt=system_prompt,
+                                            system_prompt=effective_system_prompt,
                                             instance=instance,
                                             job=job,
                                             notebook_id=notebook_id,
@@ -581,7 +607,58 @@ class ChatTurnRunner:
                         self.chat_manager.publish(job, "error", {"message": client_err})
                         return
                     round_calls = tool_acc.finalize() if tool_acc is not None else []
-                    if not round_calls or round_idx >= max_tool_rounds:
+                    if not round_calls:
+                        claim_text = "".join(content_parts)
+                        if (
+                            workspace_id is not None
+                            and openai_tools
+                            and not any_tool_called
+                            and not retried_ungrounded_claim
+                            and _UNGROUNDED_ACTION_RE.search(claim_text)
+                        ):
+                            retried_ungrounded_claim = True
+                            content_parts.clear()
+                            job.segments = [
+                                s for s in job.segments if s.get("type") != "content"
+                            ]
+                            self.chat_manager.publish(
+                                job,
+                                "replay_segments",
+                                {
+                                    "segments": list(job.segments),
+                                    "content": "",
+                                    "reasoning": "".join(reasoning_parts),
+                                },
+                            )
+                            self.chat_manager.publish(
+                                job,
+                                "status",
+                                {
+                                    "text": "Verifying tool execution…",
+                                    "node_name": node.node_name,
+                                    "state": "tool",
+                                },
+                            )
+                            upstream_payload["messages"] = (
+                                _normalize_messages_for_chat_template(
+                                    [
+                                        *upstream_payload["messages"],
+                                        {
+                                            "role": "system",
+                                            "content": (
+                                                "You claimed to have installed packages or modified files without "
+                                                "calling any tool in this turn. Do not fabricate outputs. Invoke the "
+                                                "appropriate tool now (e.g. run_command, patch_file, write_file, "
+                                                "or read_file) to actually perform and verify the action."
+                                            ),
+                                        },
+                                    ]
+                                )
+                            )
+                            continue
+                        break
+                    any_tool_called = True
+                    if round_idx >= max_tool_rounds:
                         break
                     # Check doom-loop guard before executing repeated identical calls.
                     loop_err: str | None = None

@@ -176,3 +176,19 @@ async def test_chat_turn_body_renders_restore_checkpoint_button(tmp_path: Path) 
     assert 'data-checkpoint-ref="snapshot:abc123"' in resp.text
     assert f'data-workspace-id="{ws.id}"' in resp.text
     assert "Restore Checkpoint" in resp.text
+
+
+def test_ungrounded_workspace_action_guard_regex() -> None:
+    """_UNGROUNDED_ACTION_RE catches fabricated install/edit claims without matching normal prose."""
+    from llm_proxy.ui.chat_runner import (
+        _UNGROUNDED_ACTION_RE,
+        _WORKSPACE_AGENT_SYSTEM_PROMPT,
+    )
+
+    assert "Never claim to have installed a package" in _WORKSPACE_AGENT_SYSTEM_PROMPT
+    assert _UNGROUNDED_ACTION_RE.search("Done — **pandas 3.0.5** is now installed:")
+    assert _UNGROUNDED_ACTION_RE.search("And `pyproject.toml` now lists:")
+    assert _UNGROUNDED_ACTION_RE.search("Successfully installed numpy-2.0")
+    assert not _UNGROUNDED_ACTION_RE.search(
+        "Here is how pandas DataFrames work in Python."
+    )
