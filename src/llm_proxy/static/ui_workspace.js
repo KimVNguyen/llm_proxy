@@ -366,8 +366,17 @@
       if (drawerClearBtn) drawerClearBtn.hidden = false;
     }
 
+    function stripAnsi(text) {
+      return String(text || "")
+        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+        .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "");
+    }
+
     function setDrawerText(tabName, text, append) {
-      drawerBuffers[tabName] = append ? (drawerBuffers[tabName] || "") + text : text;
+      const cleaned = tabName === "terminal" ? stripAnsi(text) : String(text || "");
+      drawerBuffers[tabName] = append ? (drawerBuffers[tabName] || "") + cleaned : cleaned;
       if (activeDrawerTab === tabName && drawerOut) {
         drawerOut.textContent = drawerBuffers[tabName];
         drawerOut.scrollTop = drawerOut.scrollHeight;
@@ -835,6 +844,84 @@
       });
     }
 
+    let termConnectPromise = null;
+
+    function connectTerminal(options) {
+      const opts = options || {};
+      const wid = currentWsId();
+      if (!wid) return Promise.resolve(false);
+      if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+        return Promise.resolve(true);
+      }
+      if (termConnectPromise) return termConnectPromise;
+
+      setDrawerVisible(true);
+      setDrawerTab("terminal");
+      termConnectPromise = (async () => {
+        try {
+          const tResp = await fetch(`${mount}/api/workspaces/${wid}/ws-ticket`, {
+            method: "POST",
+            headers: csrfHeaders,
+          });
+          if (!tResp.ok) {
+            const msg = await readJsonError(tResp, "Failed to open terminal session.");
+            showError(msg);
+            setDrawerText("terminal", `[Terminal error: ${msg}]\n`, true);
+            return false;
+          }
+          const { ticket } = await tResp.json();
+          const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+          if (wsSocket) {
+            try {
+              wsSocket.close();
+            } catch {
+              // Ignore close errors.
+            }
+          }
+          return await new Promise((resolve) => {
+            let settled = false;
+            const sock = new WebSocket(
+              `${proto}//${window.location.host}${mount}/api/workspaces/${wid}/terminal?ticket=${encodeURIComponent(ticket)}`
+            );
+            wsSocket = sock;
+            sock.onopen = () => {
+              if (termBtn) termBtn.textContent = "Disconnect";
+              setStatus("Terminal Connected", "badge-online");
+              setDrawerText("terminal", "Connected to sandboxed PTY.\n", false);
+              if (opts.focus && termInput) termInput.focus();
+              if (!settled) {
+                settled = true;
+                resolve(true);
+              }
+            };
+            sock.onmessage = (evt) => {
+              setDrawerText("terminal", evt.data, true);
+            };
+            sock.onerror = () => {
+              showError("Terminal WebSocket error.");
+              if (!settled) {
+                settled = true;
+                resolve(false);
+              }
+            };
+            sock.onclose = () => {
+              if (wsSocket === sock) wsSocket = null;
+              if (termBtn) termBtn.textContent = "Terminal";
+              setStatus("Ready", "badge-healthy");
+              setDrawerText("terminal", "\n[Terminal disconnected]\n", true);
+              if (!settled) {
+                settled = true;
+                resolve(false);
+              }
+            };
+          });
+        } finally {
+          termConnectPromise = null;
+        }
+      })();
+      return termConnectPromise;
+    }
+
     if (termBtn) {
       termBtn.addEventListener("click", async () => {
         const wid = currentWsId();
@@ -844,49 +931,21 @@
           wsSocket.close();
           return;
         }
-        setDrawerVisible(true);
-        setDrawerTab("terminal");
-        const tResp = await fetch(`${mount}/api/workspaces/${wid}/ws-ticket`, {
-          method: "POST",
-          headers: csrfHeaders,
-        });
-        if (!tResp.ok) {
-          showError(await readJsonError(tResp, "Failed to open terminal session."));
-          return;
-        }
-        const { ticket } = await tResp.json();
-        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-        if (wsSocket) wsSocket.close();
-        wsSocket = new WebSocket(
-          `${proto}//${window.location.host}${mount}/api/workspaces/${wid}/terminal?ticket=${encodeURIComponent(ticket)}`
-        );
-        wsSocket.onopen = () => {
-          termBtn.textContent = "Disconnect";
-          setStatus("Terminal Connected", "badge-online");
-          setDrawerText("terminal", "Connected to sandboxed PTY.\n", false);
-          if (termInput) termInput.focus();
-        };
-        wsSocket.onmessage = (evt) => {
-          setDrawerText("terminal", evt.data, true);
-        };
-        wsSocket.onerror = () => {
-          showError("Terminal WebSocket error.");
-        };
-        wsSocket.onclose = () => {
-          termBtn.textContent = "Terminal";
-          setStatus("Ready", "badge-healthy");
-          setDrawerText("terminal", "\n[Terminal disconnected]\n", true);
-        };
+        await connectTerminal({ focus: true });
       });
     }
 
     if (termForm && termInput) {
-      termForm.addEventListener("submit", (evt) => {
+      termForm.addEventListener("submit", async (evt) => {
         evt.preventDefault();
-        if (wsSocket && wsSocket.readyState === WebSocket.OPEN && termInput.value) {
-          wsSocket.send(termInput.value + "\n");
-          termInput.value = "";
+        const cmd = termInput.value;
+        if (!cmd) return;
+        if (!wsSocket || wsSocket.readyState !== WebSocket.OPEN) {
+          const ok = await connectTerminal({ focus: true });
+          if (!ok || !wsSocket || wsSocket.readyState !== WebSocket.OPEN) return;
         }
+        wsSocket.send(cmd + "\n");
+        termInput.value = "";
       });
     }
 
@@ -937,8 +996,15 @@
       UI.hydrateWorkspaceReviewCards(mount);
     }
     setDrawerTab("terminal");
+    if (currentWsId() && drawerEl && !drawerEl.hidden) {
+      connectTerminal({ focus: false });
+    }
     if (selector) {
       selector.addEventListener("change", () => {
+        if (wsSocket) {
+          wsSocket.close();
+          wsSocket = null;
+        }
         const wid = currentWsId();
         if (chatWsIdEl) chatWsIdEl.value = wid || "";
         if (wid && window.htmx && typeof window.htmx.ajax === "function") {

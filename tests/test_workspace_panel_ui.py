@@ -490,3 +490,41 @@ def test_workspace_terminal_drawer_toggle_controls_rendered(tmp_path: Path) -> N
     assert 'id="workspace-resizer-explorer"' in resp.text
     assert 'id="workspace-resizer-drawer"' in resp.text
     assert 'id="workspace-resizer-agent"' in resp.text
+
+
+def test_workspace_terminal_ws_ticket_and_pty_roundtrip(tmp_path: Path) -> None:
+    """Valid ws-ticket connects to workspace PTY and echoes command output."""
+    proj_dir = tmp_path / "proj-pty"
+    proj_dir.mkdir()
+    db = FakeDatabase()
+    settings = Settings(
+        _env_file=None,
+        ui_require_auth=False,
+        agent_workspace_root=str(tmp_path),
+    )
+    app = create_app(
+        settings=settings,
+        db=db,
+        power_manager=FakePowerManager(db),
+        mount_ui_app=True,
+    )
+    client = TestClient(app)
+    csrf = {"Origin": "http://testserver", "X-Requested-With": "fetch"}
+    ws = client.post(
+        "/ui/api/workspaces",
+        json={"name": "proj-pty", "root_path": str(proj_dir), "trust_preset": "balanced"},
+        headers=csrf,
+    ).json()
+    wid = ws["id"]
+    ticket_resp = client.post(f"/ui/api/workspaces/{wid}/ws-ticket", headers=csrf)
+    assert ticket_resp.status_code == 200
+    ticket = ticket_resp.json()["ticket"]
+
+    with client.websocket_connect(f"/ui/api/workspaces/{wid}/terminal?ticket={ticket}") as ws_conn:
+        ws_conn.send_text("echo hello_pty\n")
+        collected = ""
+        for _ in range(15):
+            collected += ws_conn.receive_text()
+            if "hello_pty" in collected:
+                break
+        assert "hello_pty" in collected
