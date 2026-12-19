@@ -1865,3 +1865,80 @@ async def test_playwright_notebook_collapsible_tree_inline_diff_and_piecemeal_co
                     assert page_errors == []
                 finally:
                     await browser.close()
+
+
+@pytest.mark.e2e
+async def test_playwright_workspace_ide_terminal_and_auto_file_sync(
+    test_settings: Settings,
+    fake_db: FakeDatabase,
+    fake_power_manager: FakePowerManager,
+    fake_batch_enqueue: FakeBatchEnqueue,
+    tmp_path: Any,
+) -> None:
+    """Verify real browser IDE Terminal auto-connects, executes commands, strips ANSI, and auto-syncs file changes."""
+    playwright_async = pytest.importorskip("playwright.async_api")
+    async_playwright = playwright_async.async_playwright
+
+    ws_dir = tmp_path / "e2e_ws"
+    ws_dir.mkdir()
+    (ws_dir / "initial.py").write_text("print('init')\n", encoding="utf-8")
+
+    ws = await fake_db.create_workspace(name="e2e-proj", root_path=str(ws_dir))
+    ui_settings = test_settings.model_copy(
+        update={"ui_require_auth": False, "agent_workspace_root": str(tmp_path)}
+    )
+
+    async with httpx.AsyncClient() as client:
+        with _running_isolated_server(
+            settings=ui_settings,
+            db=fake_db,
+            pm=fake_power_manager,
+            batch_enqueue=fake_batch_enqueue,
+            http_client=client,
+        ) as base_url:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                try:
+                    page = await browser.new_page(viewport={"width": 1280, "height": 860})
+                    page_errors: list[str] = []
+                    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+                    await page.goto(
+                        f"{base_url}/ui/?tab=workspace&workspace_id={ws.id}",
+                        wait_until="networkidle",
+                    )
+
+                    # 1. Terminal auto-connects without clicking the topbar Terminal button
+                    await page.wait_for_function(
+                        "() => (document.getElementById('workspace-drawer-output')?.textContent || '').includes('Connected to sandboxed PTY.')",
+                        timeout=8000,
+                    )
+
+                    # 2. Submitting a command in #workspace-terminal-input runs it and renders clean output
+                    await page.fill("#workspace-terminal-input", "echo e2e_terminal_ok")
+                    await page.click("#workspace-terminal-form button[type='submit']")
+                    await page.wait_for_function(
+                        "() => (document.getElementById('workspace-drawer-output')?.textContent || '').includes('e2e_terminal_ok')",
+                        timeout=8000,
+                    )
+                    term_text = await page.locator("#workspace-drawer-output").text_content() or ""
+                    assert "\x1b[" not in term_text
+
+                    # 3. Creating a file on disk auto-updates Explorer without clicking Refresh
+                    (ws_dir / "e2e_created.txt").write_text("hello\n", encoding="utf-8")
+                    await page.wait_for_function(
+                        "() => (document.getElementById('workspace-file-tree')?.textContent || '').includes('e2e_created.txt')",
+                        timeout=8000,
+                    )
+
+                    # 4. Settings -> IDE & Command Whitelist render cleanly with zero JS errors
+                    await page.click("#sidebar-settings-link")
+                    await page.wait_for_selector("#settings-panel", timeout=5000)
+                    await page.click("#settings-panel .settings-tab-link:has-text('IDE')")
+                    await page.wait_for_selector("#settings-ide-panel", timeout=5000)
+                    await page.click("#settings-panel .settings-tab-link:has-text('Command Whitelist')")
+                    await page.wait_for_selector("#settings-whitelist-panel", timeout=5000)
+
+                    assert page_errors == []
+                finally:
+                    await browser.close()
