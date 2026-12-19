@@ -487,6 +487,7 @@ def test_workspace_terminal_drawer_toggle_controls_rendered(tmp_path: Path) -> N
     assert 'id="workspace-drawer"' in resp.text
     assert 'id="workspace-drawer-toggle-btn"' in resp.text
     assert 'id="workspace-drawer-hide-btn"' in resp.text
+    assert 'id="workspace-diagnostics-btn"' not in resp.text
     assert 'id="workspace-resizer-explorer"' in resp.text
     assert 'id="workspace-resizer-drawer"' in resp.text
     assert 'id="workspace-resizer-agent"' in resp.text

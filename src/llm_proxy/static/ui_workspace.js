@@ -43,7 +43,6 @@
     const drawerOut = document.getElementById("workspace-drawer-output");
     const drawerClearBtn = document.getElementById("workspace-drawer-clear-btn");
     const drawerTabs = Array.from(panel.querySelectorAll("[data-drawer-tab]"));
-    const diagBtn = document.getElementById("workspace-diagnostics-btn");
     const termBtn = document.getElementById("workspace-terminal-connect-btn");
     const agentPane = document.getElementById("workspace-agent-pane");
     const agentResizer = document.getElementById("workspace-resizer-agent");
@@ -853,38 +852,40 @@
       });
     }
 
+    async function loadProblemsDiagnostics() {
+      const wid = currentWsId();
+      if (!wid) return;
+      clearError();
+      setDrawerText("problems", "Running diagnostics…\n", false);
+      const resp = await fetch(`${mount}/api/workspaces/${wid}/diagnostics`);
+      if (!resp.ok) {
+        showError(await readJsonError(resp, "Failed to run diagnostics."));
+        return;
+      }
+      const data = await resp.json();
+      const lines = (data.diagnostics || []).map(
+        (d) => `${d.path}:${d.line}:${d.col} [${d.code}] ${d.message}`
+      );
+      setDrawerText(
+        "problems",
+        lines.length ? lines.join("\n") + "\n" : "No diagnostics found.\n",
+        false
+      );
+    }
+
     for (const tabBtn of drawerTabs) {
       tabBtn.addEventListener("click", () => {
-        setDrawerTab(tabBtn.dataset.drawerTab || "terminal");
+        const nextTab = tabBtn.dataset.drawerTab || "terminal";
+        setDrawerTab(nextTab);
+        if (nextTab === "problems") {
+          loadProblemsDiagnostics();
+        }
       });
     }
 
     if (drawerClearBtn) {
       drawerClearBtn.addEventListener("click", () => {
         setDrawerText(activeDrawerTab, "", false);
-      });
-    }
-
-    if (diagBtn) {
-      diagBtn.addEventListener("click", async () => {
-        const wid = currentWsId();
-        if (!wid) return;
-        clearError();
-        setDrawerTab("problems");
-        const resp = await fetch(`${mount}/api/workspaces/${wid}/diagnostics`);
-        if (!resp.ok) {
-          showError(await readJsonError(resp, "Failed to run diagnostics."));
-          return;
-        }
-        const data = await resp.json();
-        const lines = (data.diagnostics || []).map(
-          (d) => `${d.path}:${d.line}:${d.col} [${d.code}] ${d.message}`
-        );
-        setDrawerText(
-          "problems",
-          lines.length ? lines.join("\n") + "\n" : "No diagnostics found.\n",
-          false
-        );
       });
     }
 
