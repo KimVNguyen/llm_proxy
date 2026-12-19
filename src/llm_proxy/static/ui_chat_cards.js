@@ -315,16 +315,156 @@
         rawCmdText = String(payload.preview).replace(/^\[Bosgame Gate:[^\n]*\]\n?/, "").trim();
       }
     }
-    var baseCmdToken = "";
-    if (
-      rawCmdText &&
-      !/(&&|\|\||[;|><`]|\$\()/.test(rawCmdText)
-    ) {
-      var cmdParts = rawCmdText.split(/\s+/);
-      if (cmdParts.length > 1 && /^[A-Za-z0-9_./-]+$/.test(cmdParts[0])) {
-        baseCmdToken = cmdParts[0];
+    var SUBCOMMAND_CLIS = {
+      uv: true,
+      git: true,
+      docker: true,
+      npm: true,
+      npx: true,
+      pnpm: true,
+      yarn: true,
+      pip: true,
+      pip3: true,
+      poetry: true,
+      cargo: true,
+      go: true,
+      ruff: true,
+      kubectl: true,
+      helm: true,
+      systemctl: true,
+      apt: true,
+      "apt-get": true,
+      brew: true,
+      conda: true,
+      mamba: true,
+      python: true,
+      python3: true
+    };
+    function splitAndChainSegments(cmdText) {
+      var parts = [];
+      var buf = "";
+      var inSingle = false;
+      var inDouble = false;
+      var escaped = false;
+      for (var i = 0; i < cmdText.length; i += 1) {
+        var ch = cmdText[i];
+        if (escaped) {
+          buf += ch;
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\" && !inSingle) {
+          buf += ch;
+          escaped = true;
+          continue;
+        }
+        if (ch === "'" && !inDouble) {
+          inSingle = !inSingle;
+          buf += ch;
+          continue;
+        }
+        if (ch === '"' && !inSingle) {
+          inDouble = !inDouble;
+          buf += ch;
+          continue;
+        }
+        if (!inSingle && !inDouble) {
+          if (cmdText.slice(i, i + 2) === "&&") {
+            var seg = buf.trim();
+            if (!seg) return [];
+            parts.push(seg);
+            buf = "";
+            i += 1;
+            continue;
+          }
+          if (ch === ";" || ch === "|" || ch === ">" || ch === "<" || ch === "`" || cmdText.slice(i, i + 2) === "$(") {
+            return [];
+          }
+        }
+        buf += ch;
       }
+      if (inSingle || inDouble) return [];
+      var tail = buf.trim();
+      if (!tail) return [];
+      parts.push(tail);
+      return parts;
     }
+    function tokenizeCommandHead(segment) {
+      var tokens = [];
+      var cur = "";
+      var inSingle = false;
+      var inDouble = false;
+      var escaped = false;
+      for (var i = 0; i < segment.length; i += 1) {
+        var ch = segment[i];
+        if (escaped) {
+          cur += ch;
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\" && !inSingle) {
+          cur += ch;
+          escaped = true;
+          continue;
+        }
+        if (ch === "'" && !inDouble) {
+          inSingle = !inSingle;
+          cur += ch;
+          continue;
+        }
+        if (ch === '"' && !inSingle) {
+          inDouble = !inDouble;
+          cur += ch;
+          continue;
+        }
+        if (!inSingle && !inDouble && /\s/.test(ch)) {
+          if (cur) {
+            tokens.push(cur);
+            cur = "";
+            if (tokens.length >= 3) break;
+          }
+          continue;
+        }
+        cur += ch;
+      }
+      if (cur && tokens.length < 3) tokens.push(cur);
+      return tokens;
+    }
+    function extractBaseWhitelistPatterns(cmdText) {
+      if (!cmdText) return [];
+      var segments = splitAndChainSegments(cmdText);
+      if (!segments.length) return [];
+      var patterns = [];
+      var seen = {};
+      for (var i = 0; i < segments.length; i += 1) {
+        var tokens = tokenizeCommandHead(segments[i]);
+        if (!tokens.length || !/^[A-Za-z0-9_./-]+$/.test(tokens[0])) {
+          return [];
+        }
+        var pat = "";
+        var exeName = tokens[0].split("/").pop().toLowerCase();
+        if (
+          SUBCOMMAND_CLIS[exeName] &&
+          tokens.length >= 2 &&
+          /^[a-z][a-z0-9_-]*$/.test(tokens[1])
+        ) {
+          pat = tokens.length >= 3
+            ? (tokens[0] + " " + tokens[1] + " *")
+            : (tokens[0] + " " + tokens[1]);
+        } else if (tokens.length >= 2) {
+          pat = tokens[0] + " *";
+        } else {
+          pat = tokens[0];
+        }
+        if (!seen[pat]) {
+          seen[pat] = true;
+          patterns.push(pat);
+        }
+      }
+      return patterns;
+    }
+    var basePatterns = extractBaseWhitelistPatterns(rawCmdText);
+    var hasBaseWildcardBtn = basePatterns.length > 0 && !(basePatterns.length === 1 && basePatterns[0] === rawCmdText);
     var approveBtn = document.createElement("button");
     approveBtn.type = "button";
     approveBtn.className = "btn btn-primary btn-sm";
@@ -335,14 +475,22 @@
       whitelistBtn = document.createElement("button");
       whitelistBtn.type = "button";
       whitelistBtn.className = "btn btn-secondary btn-sm";
-      whitelistBtn.textContent = baseCmdToken ? "Always Allow Exact" : "Always Allow";
+      whitelistBtn.textContent = hasBaseWildcardBtn ? "Always Allow Exact" : "Always Allow";
       whitelistBtn.title = rawCmdText ? ("Always allow exact command: " + rawCmdText) : "Always allow exact command";
-      if (baseCmdToken) {
+      if (hasBaseWildcardBtn) {
         alwaysAllowCmdBtn = document.createElement("button");
         alwaysAllowCmdBtn.type = "button";
         alwaysAllowCmdBtn.className = "btn btn-secondary btn-sm";
-        alwaysAllowCmdBtn.textContent = 'Always Allow "' + baseCmdToken + '"';
-        alwaysAllowCmdBtn.title = 'Always allow any "' + baseCmdToken + '" command';
+        if (basePatterns.length === 1) {
+          alwaysAllowCmdBtn.textContent = 'Always Allow "' + basePatterns[0] + '"';
+          alwaysAllowCmdBtn.title = 'Always allow commands matching "' + basePatterns[0] + '"';
+        } else if (basePatterns.length <= 3) {
+          alwaysAllowCmdBtn.textContent = "Always Allow: " + basePatterns.join(", ");
+          alwaysAllowCmdBtn.title = "Always allow base commands: " + basePatterns.join(", ");
+        } else {
+          alwaysAllowCmdBtn.textContent = "Always Allow " + basePatterns.length + " Base Commands";
+          alwaysAllowCmdBtn.title = "Always allow base commands: " + basePatterns.join(", ");
+        }
       }
     }
     var fbBtn = document.createElement("button");
@@ -382,6 +530,7 @@
       decided = true;
       var useWhitelist = Boolean(opts && opts.whitelist);
       var whitelistPattern = opts && opts.whitelistPattern ? String(opts.whitelistPattern) : "";
+      var whitelistPatterns = opts && Array.isArray(opts.whitelistPatterns) ? opts.whitelistPatterns : null;
       if (aid && pendingSourceApprovals.has(aid)) {
         pendingSourceApprovals.delete(aid);
         renderCopilotReviewTray();
@@ -406,6 +555,9 @@
         body.append("always_allow", "1");
       }
       if (whitelistPattern) body.append("whitelist_pattern", whitelistPattern);
+      if (whitelistPatterns && whitelistPatterns.length) {
+        body.append("whitelist_patterns", JSON.stringify(whitelistPatterns));
+      }
       fetch(mountPath + "/chat/tool-approval/" + encodeURIComponent(aid), {
         method: "POST",
         headers: { "X-Requested-With": "fetch" },
@@ -479,7 +631,11 @@
     }
     if (alwaysAllowCmdBtn) {
       alwaysAllowCmdBtn.addEventListener("click", function () {
-        sendDecision("approve", "", { whitelist: true, whitelistPattern: baseCmdToken });
+        if (basePatterns.length === 1) {
+          sendDecision("approve", "", { whitelist: true, whitelistPattern: basePatterns[0] });
+        } else if (basePatterns.length > 1) {
+          sendDecision("approve", "", { whitelist: true, whitelistPatterns: basePatterns });
+        }
       });
     }
     fbBtn.addEventListener("click", function () {

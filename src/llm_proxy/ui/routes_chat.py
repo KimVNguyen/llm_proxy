@@ -823,6 +823,7 @@ def register_chat_routes(
         whitelist: str = Form(""),
         always_allow: str = Form(""),
         whitelist_pattern: str = Form(""),
+        whitelist_patterns: str = Form(""),
     ) -> dict[str, Any]:
         """Approve, deny, or send revision feedback for a pending tool call (with optional always-allow)."""
         clean_feedback = feedback.strip()[:2000]
@@ -833,30 +834,56 @@ def register_chat_routes(
                 status_code=404, detail="Tool approval request not found"
             )
         whitelisted_pattern = ""
+        whitelisted_patterns_list: list[str] = []
         wants_whitelist = (
             _is_form_flag_enabled(whitelist)
             or _is_form_flag_enabled(always_allow)
             or bool(whitelist_pattern.strip())
+            or bool(whitelist_patterns.strip())
         )
         if approved and wants_whitelist and entry.tool_name == "run_command":
             from llm_proxy.ui.policy_engine import normalize_whitelist_pattern
 
-            raw_cmd = whitelist_pattern.strip() or str(
-                entry.arguments.get("command") or ""
-            )
+            raw_patterns: list[str] = []
+            if whitelist_patterns.strip():
+                try:
+                    parsed = json.loads(whitelist_patterns)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=400, detail="Invalid whitelist_patterns JSON"
+                    ) from exc
+                if not isinstance(parsed, list) or not parsed:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="whitelist_patterns must be a non-empty JSON array",
+                    )
+                raw_patterns = [str(item) for item in parsed if str(item).strip()]
+            else:
+                raw_cmd = whitelist_pattern.strip() or str(
+                    entry.arguments.get("command") or ""
+                )
+                raw_patterns = [raw_cmd]
+
             try:
-                whitelisted_pattern = normalize_whitelist_pattern(raw_cmd)
+                for raw_pat in raw_patterns:
+                    norm = normalize_whitelist_pattern(raw_pat)
+                    if norm not in whitelisted_patterns_list:
+                        whitelisted_patterns_list.append(norm)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            whitelisted_pattern = ", ".join(whitelisted_patterns_list)
+
             conv_id = chat_manager.get_approval_conversation_id(approval_id)
             if conv_id is not None:
-                chat_manager.add_always_allow_command(conv_id, whitelisted_pattern)
+                for pat in whitelisted_patterns_list:
+                    chat_manager.add_always_allow_command(conv_id, pat)
             if entry.workspace_id is not None and hasattr(db, "get_workspace"):
                 ws_rec = await db.get_workspace(entry.workspace_id)  # type: ignore[attr-defined]
                 if ws_rec is not None:
                     updated_wl = list(ws_rec.command_whitelist)
-                    if whitelisted_pattern not in updated_wl:
-                        updated_wl.append(whitelisted_pattern)
+                    for pat in whitelisted_patterns_list:
+                        if pat not in updated_wl:
+                            updated_wl.append(pat)
                     await db.update_workspace(  # type: ignore[attr-defined]
                         entry.workspace_id,
                         command_whitelist=updated_wl,
@@ -875,4 +902,5 @@ def register_chat_routes(
             "approved": approved,
             "feedback": clean_feedback,
             "whitelisted_pattern": whitelisted_pattern,
+            "whitelisted_patterns": whitelisted_patterns_list,
         }

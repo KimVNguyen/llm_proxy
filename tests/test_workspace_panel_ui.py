@@ -458,6 +458,28 @@ def test_command_always_allow_session_and_prefix_whitelist() -> None:
     assert resp.json()["whitelisted_pattern"] == "pytest"
     assert chat_mgr.get_always_allow_commands(42) == ["pytest"]
 
+    # Multiple base command patterns (e.g. from &&-chained command) can be allowed together
+    pending_chain = chat_mgr.create_approval(
+        778,
+        "run_command",
+        {"command": "uv add pandas && echo '--- pyproject.toml ---' && cat pyproject.toml"},
+        workspace_id=None,
+        conversation_id=43,
+    )
+    resp_chain = client.post(
+        f"/ui/chat/tool-approval/{pending_chain.approval_id}",
+        data={
+            "decision": "approve",
+            "always_allow": "1",
+            "whitelist_patterns": '["uv add *", "echo *", "cat *"]',
+        },
+        headers=csrf,
+    )
+    assert resp_chain.status_code == 200
+    assert resp_chain.json()["approved"] is True
+    assert resp_chain.json()["whitelisted_patterns"] == ["uv add *", "echo *", "cat *"]
+    assert chat_mgr.get_always_allow_commands(43) == ["uv add *", "echo *", "cat *"]
+
 
 def test_workspace_terminal_drawer_toggle_controls_rendered(tmp_path: Path) -> None:
     """Workspace IDE renders show/hide controls for the bottom terminal drawer."""

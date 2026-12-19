@@ -210,7 +210,6 @@ def is_command_whitelisted(command: str, patterns: list[str] | tuple[str, ...]) 
         if and_parts is not None:
             return all(
                 is_command_whitelisted(part, patterns)
-                or classify_command_risk(part) == "safe"
                 for part in and_parts
             )
     return False
