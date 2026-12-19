@@ -106,6 +106,26 @@ def test_stream_repetition_detector_catches_phrase_loops_without_false_positives
             break
     assert triggered is True
 
+    # Multi-paragraph block loop (~550 chars repeating 3+ times, like chat 93) must trigger
+    det3 = StreamRepetitionDetector()
+    block = (
+        "He stays inside, his hand on her head, his eyes fixed on her.\n\n"
+        "\"You're my little breeding slut,\" he says, \"and you're going to take every drop.\"\n\n"
+        "He's still pumping, his thick, hard shaft deep inside her, her body tight around him.\n\n"
+        "\"You're my little breeding toy,\" he says, \"and I'm going to breed you.\"\n\n"
+        "She's still on the edge, her eyes cloudy, her face flushed, her skin hot and slick.\n\n"
+        "\"Please, sir... more... more inside me... please,\" she begs, quietly, but clearly.\n\n"
+    )
+    triggered3 = False
+    for _ in range(4):
+        for i in range(0, len(block), 25):
+            if det3.feed(block[i : i + 25]):
+                triggered3 = True
+                break
+        if triggered3:
+            break
+    assert triggered3 is True
+
 
 
 @pytest.mark.asyncio

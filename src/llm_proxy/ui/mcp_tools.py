@@ -15,7 +15,14 @@ from llm_proxy.protocols import DatabaseProtocol
 
 _MAX_TRACE_PREVIEW_CHARS = 500
 _APPROVAL_REQUIRED_TOOLS = frozenset(
-    {"patch_file", "write_file", "run_command", "patch_notebook_source"}
+    {
+        "patch_file",
+        "write_file",
+        "delete_file",
+        "move_file",
+        "run_command",
+        "patch_notebook_source",
+    }
 )
 _READ_ONLY_BUILTIN_TOOLS = frozenset(
     {

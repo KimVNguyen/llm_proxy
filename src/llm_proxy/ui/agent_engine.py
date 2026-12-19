@@ -85,22 +85,29 @@ class AgentLoopGuard:
 
 
 class StreamRepetitionDetector:
-    """Detects degenerate token/phrase repetition loops in a streaming LLM response."""
+    """Detects degenerate token, phrase, and multi-paragraph repetition loops in a streaming LLM response."""
 
     def __init__(
         self,
         *,
-        window_chars: int = 1000,
+        window_chars: int = 4096,
         min_period: int = 12,
-        max_period: int = 160,
+        max_period: int = 1200,
         min_repeats: int = 5,
+        long_block_min_period: int = 161,
+        long_block_min_repeats: int = 3,
         min_total_chars: int = 120,
+        check_stride: int = 24,
     ) -> None:
-        self._window_chars = max(256, window_chars)
+        self._window_chars = max(512, window_chars)
         self._min_period = max(4, min_period)
         self._max_period = max(self._min_period, max_period)
         self._min_repeats = max(3, min_repeats)
+        self._long_block_min_period = max(self._min_period, long_block_min_period)
+        self._long_block_min_repeats = max(3, long_block_min_repeats)
         self._min_total_chars = max(60, min_total_chars)
+        self._check_stride = max(1, check_stride)
+        self._chars_since_check = 0
         self._tail = ""
 
     def feed(self, chunk: str) -> bool:
@@ -108,15 +115,20 @@ class StreamRepetitionDetector:
         if not chunk:
             return False
         self._tail = (self._tail + chunk)[-self._window_chars :]
+        self._chars_since_check += len(chunk)
         tail = self._tail
         n = len(tail)
-        if n < self._min_total_chars:
+        if n < self._min_total_chars or self._chars_since_check < self._check_stride:
             return False
-        max_p = min(self._max_period, n // self._min_repeats)
+        self._chars_since_check = 0
+        max_p = min(self._max_period, n // self._long_block_min_repeats)
         for p in range(self._min_period, max_p + 1):
             if tail[-1] != tail[-1 - p] or tail[-2] != tail[-2 - p]:
                 continue
-            repeats = max(self._min_repeats, (self._min_total_chars + p - 1) // p)
+            if p >= self._long_block_min_period:
+                repeats = self._long_block_min_repeats
+            else:
+                repeats = max(self._min_repeats, (self._min_total_chars + p - 1) // p)
             needed = p * repeats
             if n < needed:
                 continue

@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 import pytest
+import respx
 from fastapi.testclient import TestClient
 
 from llm_proxy.config import Settings
@@ -196,3 +197,142 @@ async def test_workspace_review_keep_and_undo_endpoints(tmp_path: Path) -> None:
     )
     assert undo_main.status_code == 200
     assert existing_file.read_text(encoding="utf-8") == "version = 1\n"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_delete_file_requires_immediate_approval_even_in_workspace(
+    tmp_path: Path,
+) -> None:
+    """delete_file must pause for immediate user approval instead of auto-applying."""
+    import asyncio
+    import json
+
+    proj_dir = tmp_path / "proj-del"
+    proj_dir.mkdir()
+    target_file = proj_dir / ".gitignore"
+    target_file.write_text("__pycache__/\n", encoding="utf-8")
+
+    db = FakeDatabase()
+    from llm_proxy.models import InstanceUpsertRequest, NodeUpsertRequest
+
+    await db.upsert_node(
+        "gpu-1",
+        NodeUpsertRequest(
+            host="192.168.1.150",
+            mac_address="02:00:00:00:00:01",
+            broadcast_ip="192.168.1.255",
+            wol_port=9,
+            idle_seconds=300,
+        ),
+        "02:00:00:00:00:01",
+    )
+    await db.upsert_instance(
+        "del-vllm",
+        InstanceUpsertRequest(
+            node_name="gpu-1",
+            model_name="qwen-32b",
+            llm_base_url="http://192.168.1.150:8000",
+        ),
+    )
+    ws = await db.create_workspace(name="proj-del", root_path=str(proj_dir))
+    conv = await db.create_conversation(
+        title="Delete test", model="qwen-32b", workspace_id=ws.id
+    )
+    await db.add_chat_message(
+        conv.id, role="user", content="delete .gitignore"
+    )
+    assistant_msg = await db.add_chat_message(
+        conv.id, role="assistant", content="", status="streaming"
+    )
+    settings = Settings(
+        _env_file=None,
+        agent_workspace_root=str(tmp_path),
+        agent_require_tool_approval=True,
+    )
+    chat_mgr = ChatStreamManager()
+    pm = FakePowerManager(db)
+    selector = NodeSelector(db)
+
+    call_idx = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            tc = {
+                "index": 0,
+                "id": "call_del",
+                "type": "function",
+                "function": {
+                    "name": "delete_file",
+                    "arguments": json.dumps({"path": ".gitignore"}),
+                },
+            }
+            body = (
+                f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [tc]}, 'finish_reason': 'tool_calls'}]})}\n\n"
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=body
+            )
+        body = (
+            'data: {"choices":[{"delta":{"content":"Cancelled deletion."},"finish_reason":"stop"}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=body
+        )
+
+    respx.post("http://192.168.1.150:8000/v1/chat/completions").mock(
+        side_effect=handler
+    )
+    async with httpx.AsyncClient() as client:
+        runner = ChatTurnRunner(
+            db=db,
+            settings=settings,
+            power_manager=pm,
+            selector=selector,
+            chat_manager=chat_mgr,
+            app_state=None,
+            http_client=client,
+        )
+
+        async def _run_turn(j: Any) -> None:
+            await runner.run(
+                job=j,
+                conv_id=conv.id,
+                conv_summary="",
+                conv_summary_through=0,
+                assistant_msg=assistant_msg,
+                selected_instance="del-vllm",
+                chosen_model="qwen-32b",
+                system_prompt="",
+                temperature=0.2,
+                keep_awake=False,
+                builtin_tools=["files"],
+                workspace_id=ws.id,
+                workspace_root=str(proj_dir),
+            )
+
+        job, q = chat_mgr.start_job(assistant_msg.id, _run_turn)
+        approval_ev: dict[str, Any] | None = None
+        seen_events: list[tuple[str, Any]] = []
+        for _ in range(40):
+            item = await asyncio.wait_for(q.get(), timeout=3.0)
+            if item is None:
+                break
+            ev_name, ev_data = item
+            seen_events.append((ev_name, ev_data))
+            if ev_name == "tool_approval":
+                approval_ev = ev_data
+                break
+        assert approval_ev is not None, f"seen={seen_events}"
+        assert approval_ev["name"] == "delete_file"
+        assert "Delete file: .gitignore" in approval_ev["preview"]
+        assert target_file.exists()  # Must not delete before user approves!
+        chat_mgr.resolve_approval(approval_ev["approval_id"], approved=False)
+        assert job.task is not None
+        await asyncio.wait_for(job.task, timeout=3.0)
+
+    assert target_file.exists()

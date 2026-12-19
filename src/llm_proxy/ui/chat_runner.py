@@ -651,7 +651,7 @@ class ChatTurnRunner:
                                 flush_partial=_flush_partial,
                             )
                         if (
-                            tool_name in {"write_file", "patch_file", "delete_file"}
+                            tool_name in {"write_file", "patch_file"}
                             and workspace_id is not None
                             and effective_ws_root
                         ):
@@ -1199,6 +1199,10 @@ class ChatTurnRunner:
                 content=str(args.get("content", "")),
             )
             return preview, is_diff
+        if tool_name == "delete_file":
+            return f"Delete file: {args.get('path', '')}", False
+        if tool_name == "move_file":
+            return f"Move {args.get('src_path', '')} -> {args.get('dst_path', '')}", False
         return (
             f"{args.get('path', '')} ({len(str(args.get('content', '')))} chars)",
             is_diff,
