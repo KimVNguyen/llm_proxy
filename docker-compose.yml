@@ -269,11 +269,16 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 2g
-    pids_limit: 256
+    shm_size: 512m
+    pids_limit: 512
     ports:
       - "127.0.0.1:${BROWSER_SANDBOX_PORT:-8092}:8092"
     environment:
       BROWSER_SANDBOX_AUTH_SECRET: ${BROWSER_SANDBOX_AUTH_SECRET:-dev-browser-secret}
+      MOZ_DISABLE_CONTENT_SANDBOX: "1"
+      MOZ_DISABLE_GMP_SANDBOX: "1"
+      MOZ_DISABLE_RDD_SANDBOX: "1"
+      MOZ_DISABLE_SOCKET_PROCESS_SANDBOX: "1"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/healthz', timeout=3)"]
       interval: 15s
